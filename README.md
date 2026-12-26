@@ -4,6 +4,8 @@ Install **one app at a time** on your UniFi gateway. Already installed? [Update 
 
 [1.7.8 · Stable](https://github.com/jcastro/unifi-app-store/releases/tag/v1.7.8)  [![Installer checks](https://github.com/jcastro/unifi-app-store/actions/workflows/checks.yml/badge.svg?branch=main&event=push)](https://github.com/jcastro/unifi-app-store/actions/workflows/checks.yml)
 
+![UniFi App Store terminal tour showing the four apps, DNS network selection, Tailscale sharing and automatic updates](https://raw.githubusercontent.com/jcastro/unifi-app-store/main/docs/screenshots/menu-tour.gif)
+
 ## Quick start
 
 Back up UniFi and [check compatibility](COMPATIBILITY.md) first. UniFi Network must run on the gateway. This community installer runs as root and may affect your warranty.
