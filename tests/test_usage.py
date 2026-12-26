@@ -116,7 +116,7 @@ class Interactive(unittest.TestCase):
           self.assertRaisesRegex(ValueError,'bad upstream'):
             router.wizard()
         self.assertIsNone(ucg.generated_password)
-        self.assertIn('Automatic updates · On for apps and manager',self.log.getvalue())
+        self.assertIn('Automatic updates · On for the store and all apps',self.log.getvalue())
         self.assertNotIn('Installation complete',self.log.getvalue())
 
     def test_concurrent_install_does_not_print_wrong_password(self):

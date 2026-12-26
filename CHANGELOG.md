@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.7.8](https://github.com/jcastro/unifi-app-store/releases/tag/v1.7.8) · 2026-12-26
+
+**One automatic update setting for the store and every installed app**
+
+- **Updates → Automatic updates** turns daily stable updates on or off for the whole installation. New installations start with updates on. A manual rollback pauses them all.
+- **StopLiga and Movistar Triple VLAN** now update with the store, even when either is the only installed app. The updater keeps the selected apps and checks saved settings before switching versions.
+- **AdGuard Home and Tailscale** keep their official downloads and verification. A failed vendor check can retry independently of the store. List refreshes and VPN policy checks are separate from software updates.
+- **How to upgrade from 1.7.7 or earlier** — With StopLiga or Movistar, rerun [Quick start](https://github.com/jcastro/unifi-app-store/blob/v1.7.8/README.md#quick-start) once and choose **Updates → Update and keep selected apps and data**. Otherwise use **Updates → Manager updates → Check for stable updates → Update**. If the two previous settings differed, choose **Updates → Automatic updates → Enable** after upgrading.
+- Daily checks skip pre-releases. Major version changes require manual review.
+
 ## [1.7.7](https://github.com/jcastro/unifi-app-store/releases/tag/v1.7.7) · 2026-12-26
 
 **Less work on each network check and lower memory use when checking for releases**

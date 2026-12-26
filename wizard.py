@@ -1451,13 +1451,10 @@ class Setup:
                  (' Then open the private sign-in link.' if self.link_name else ''))
         if 'movistar' in self.steps:
             note('Install applies the selected VLANs, routes and firewall rules, including after a reboot.',tone='gold')
-            note('Manager updates pause while Movistar is installed. Other apps keep their update schedule.',tone='muted')
         if 'stopliga' in self.steps:
-            note('Install starts policy sync. Manager updates use the manual installer while StopLiga is installed.',tone='gold')
-        if updates and vendor_updates(self.apps,self.registry):
-            local=(self.registry.local.keys() | NETWORK_APPS) & set(self.registry.members(self.apps))
-            target='apps' if local else 'apps and manager'
-            note('Automatic updates · On for '+target+' · Stable releases every 24 hours',tone='muted')
+            note('Install starts policy sync.',tone='gold')
+        if updates and not self.registry.local:
+            note('Automatic updates · On for the store and all apps · Every 24 hours',tone='muted')
         if preview:note('Preview only. Nothing will be downloaded or installed.',tone='gold')
         return actions('Install')
 
@@ -1664,10 +1661,15 @@ def store_actions(facts,offline):
     updates=[]
     advanced=[('Repair after a reboot or update','repair','REPAIR')]
     if not facts.custom:
+        if facts.unified_updates and not REGISTRY.local:
+            updates.append(('Automatic updates · '+('On' if facts.automatic else 'Off'),'automatic',''))
+        if facts.manager_updates and not REGISTRY.local and (facts.unified_updates or
+                not NETWORK_APPS.intersection(REGISTRY.members(facts.apps))):
+            updates.append(('Manager updates','manager',''))
         if facts.updates and vendor_updates(facts.apps):
-            updates.append(('Update apps and choose frequency · '+('automatic' if facts.app_auto else 'manual'),'apps',''))
-        if facts.manager_updates and not (REGISTRY.local.keys() | NETWORK_APPS) & set(REGISTRY.members(facts.apps)):
-            updates.append(('Manager updates · '+('automatic' if facts.manager_auto else 'manual'),'manager',''))
+            names=' and '.join(REGISTRY.labels[k] for k in REGISTRY.members(facts.apps)
+                               if k in ('adguard','tailscale'))
+            updates.append((names+' updates','apps',''))
         if not offline:
             updates.append(('Update and keep selected apps and data','update','UPDATE'))
         advanced.extend([('Roll back to the previous version','rollback','ROLLBACK'),
@@ -1708,8 +1710,13 @@ def maintenance_choice(facts,offline,can_activate):
             heading('Saved data','SERVICES REMOVED')
             note('Restore or delete the entire saved installation. This affects all listed apps.',tone='gold')
             title=REGISTRY.label(facts.apps)
-        if focus==':updates' and offline and not facts.manager_updates:
-            note('Use the new installer to update the manager.',tone='muted')
+        if focus==':updates':
+            if facts.unified_updates:
+                note('One setting for the store and all installed apps. Stable versions only, every 24 hours.',tone='muted')
+                if facts.app_auto!=facts.manager_auto:
+                    note('Previous settings differed. Automatic updates are off until you enable them.',tone='gold')
+            elif not REGISTRY.local:
+                note('Update the store first to use one schedule for all apps.',tone='muted')
         if focus=='stopliga':
             detail('Original project','Jonatan Castro (@jcastro)')
             note('Not configured' if facts.stopliga_mode=='empty' else 'UniFi policy · Checked every 5 minutes')
@@ -1839,19 +1846,29 @@ def maintenance(ssh,run,facts,host,offline=False,dns_setup=None):
     if act=='panel-access':return change_panel(ssh,facts)
     if act in ('activate','edit-dns','dns-off'):
         return local_dns_action(act,run,facts,dns_setup)
+    if act=='automatic':
+        if not facts.unified_updates or REGISTRY.local:
+            raise ValueError('Update the store first.')
+        enable=not facts.automatic
+        heading('Automatic updates','STORE AND ALL APPS')
+        if enable:
+            note('Install verified stable versions every 24 hours. Updated services may briefly restart.')
+        else:
+            note('Switch to manual updates for the store and all apps. Installed services keep running.')
+        if actions('Enable' if enable else 'Disable',safe_default=True):
+            ucg.execute(ssh,'updates-on' if enable else 'updates-off')
+        return
     if act=='manager':
-        note('Manager updates keep your apps, accounts and settings. Services may restart briefly.')
+        note('Includes installed StopLiga and Movistar updates. Settings are kept. Services may restart briefly.')
         selected=choice('Manager updates',[
             'Check for stable updates',
             'Install the latest stable version now',
-            'Switch to manual updates' if facts.manager_auto else 'Automatically install stable updates every 24 hours',
             'Advanced · install a newer pre-release',
             'Back without changes'])
-        if selected==5:return
-        action=('manager-check','manager-apply','manager-off' if facts.manager_auto else 'manager-on','manager-preview')[selected-1]
-        if selected==4:note('Pre-releases are for testing. Back up your settings first.',tone='gold')
-        button={2:'Update',3:'Disable' if facts.manager_auto else 'Enable',4:'Update'}.get(selected)
-        if button and not actions(button,safe_default=selected in (3,4)):return
+        if selected==4:return
+        action=('manager-check','manager-apply','manager-preview')[selected-1]
+        if selected==3:note('Pre-releases are for testing. Back up your settings first.',tone='gold')
+        if selected!=1 and not actions('Update',safe_default=selected==3):return
         release=ucg.execute(ssh,action)
         if selected==1 and release:
             note('Update the manager to '+release+'?')
@@ -1868,13 +1885,13 @@ def maintenance(ssh,run,facts,host,offline=False,dns_setup=None):
                 ensure_link(facts,run('doctor'))
         return
     if act=='apps':
-        selected=choice('Installed app updates',
-            ['Check for updates without installing','Install stable updates now','Automatic every 24 hours','Manual only','Back without saving'])
-        if selected==5:return
+        selected=choice(label,
+            ['Check for updates without installing','Install stable updates now','Back'])
+        if selected==3:return
         if selected==2:
             note('Services may pause briefly.',tone='gold')
             if not actions('Update'):return
-        run(('updates-check','updates-apply','updates-on','updates-off')[selected-1])
+        run(('updates-check','updates-apply')[selected-1])
         if selected==2:
             run('status')
             ensure_link(facts,run('doctor'))
@@ -2004,7 +2021,7 @@ def main(argv=None):
             brand('PREVIEW',preview=True)
             profile=args[1] if len(args)>1 else 'both'
             demo=ucg.Facts('arm64',{},set(),True,apps=profile,updates=True,ts_options=True,panel_access=True,can_add=True)
-            demo.manager_updates=True
+            demo.unified_updates=demo.manager_updates=True
             demo.manager_auto=demo.app_auto=True
             demo.remove_one=True
             demo.edit_dns=REGISTRY.has(profile,'adguard')

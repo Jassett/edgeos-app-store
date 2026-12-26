@@ -317,6 +317,7 @@ class ManagerUpdates(unittest.TestCase):
         self.current.symlink_to(self.old.name)
         (self.data/'enabled').touch()
         (self.data/'manager-auto').touch()
+        (self.data/'autoupdate').touch()
         for key,value in [('D',self.data),('C',self.current)]:
             p=patch.object(up,key,value)
             p.start()
@@ -461,8 +462,8 @@ class ManagerUpdates(unittest.TestCase):
         site=facts()
         site.manager_updates=True
         for keys,expected in [(['1'],'manager-check'),(['2','1'],'manager-apply'),
-                              (['3','1'],'manager-on'),(['4','1'],'manager-preview'),
-                              (['2',''],None),(['4','UPDATE'],None),(['5'],None)]:
+                              (['3','1'],'manager-preview'),
+                              (['2',''],None),(['3','UPDATE'],None),(['4'],None)]:
             with patch.object(wizard,'maintenance_choice',return_value=('Manager updates','manager','')), \
                  patch.object(wizard.ucg,'execute',return_value=None) as cmd, patch('builtins.input',side_effect=keys), \
                  contextlib.redirect_stdout(io.StringIO()):
@@ -482,22 +483,25 @@ class ManagerUpdates(unittest.TestCase):
         with patch.object(up,'get',self.fetch),self.assertRaisesRegex(ValueError,'published version changed'):
             up.manager('manager-apply','1.4.16')
 
-    def test_manager_can_switch_to_manual_without_changing_app_updates(self):
+    def test_one_action_disables_or_enables_all_automatic_updates(self):
         import wizard
         from test_options import facts
         site=facts()
-        site.manager_updates=site.manager_auto=site.app_auto=True
-        for answer in ('1','2',''):
-            with self.subTest(answer=answer), \
-                 patch.object(wizard,'maintenance_choice',return_value=('Manager updates','manager','')), \
-                 patch.object(wizard.ucg,'execute') as cmd, patch('builtins.input',side_effect=['3',answer]), \
-                 contextlib.redirect_stdout(io.StringIO()) as output:
-                wizard.maintenance([],None,site,'10.24.0.1')
-                self.assertIn('Switch to manual updates',output.getvalue())
-                if answer=='1':cmd.assert_called_once_with([],'manager-off')
-                else:cmd.assert_not_called()
+        site.manager_updates=site.unified_updates=True
+        for previous in (False,True):
+            site.manager_auto=site.app_auto=previous
+            for answer in ('1','2',''):
+                with self.subTest(answer=answer,previous=previous), \
+                     patch.object(wizard,'maintenance_choice',return_value=('Automatic updates','automatic','')), \
+                     patch.object(wizard.ucg,'execute') as cmd, patch('builtins.input',side_effect=[answer]), \
+                     contextlib.redirect_stdout(io.StringIO()) as output:
+                    wizard.maintenance([],None,site,'10.24.0.1')
+                    self.assertIn('STORE AND ALL APPS',output.getvalue())
+                    if answer=='1':cmd.assert_called_once_with([],'updates-off' if previous else 'updates-on')
+                    else:cmd.assert_not_called()
 
-    def test_automatic_schedule_is_independent(self):
+    def test_retry_times_are_independent(self):
+        (self.data/'autoupdate').unlink()
         with patch.object(up.time,'time',return_value=1000):
             up.record(True,'no releases',up.MANAGER_LOG)
             self.assertEqual(up.next_delay(),900)
@@ -513,7 +517,8 @@ class ManagerUpdates(unittest.TestCase):
 
     def test_idle_watcher_dispatches_only_due_channels_and_respects_pauses(self):
         with patch.object(up.time,'time',return_value=1000) as clock:
-            self.assertEqual(up.schedule(),'manager')
+            (self.data/'autoupdate').unlink()
+            self.assertEqual(up.schedule(),900)
             (self.data/'autoupdate').touch()
             self.assertEqual(up.schedule(),'both')
             up.record(True,'no releases',up.MANAGER_LOG)
@@ -529,14 +534,17 @@ class ManagerUpdates(unittest.TestCase):
             self.assertEqual(up.schedule(),'manager')
             for selection in ('adguard+stopliga','movistar+tailscale','movistar+stopliga'):
                 (self.current/'components').write_text(selection)
-                self.assertEqual(up.schedule(),900)
+                self.assertEqual(up.schedule(),'manager')
             clock.return_value=91000
-            self.assertEqual(up.schedule(),'apps')
+            self.assertEqual(up.schedule(),'manager')
+            (self.current/'components').write_text('movistar+stopliga+tailscale')
+            self.assertEqual(up.schedule(),'both')
             (self.data/'autoupdate').unlink()
             self.assertEqual(up.schedule(),900)
 
     def test_schedule_does_not_read_oversized_or_redirected_state(self):
         record=self.data/up.MANAGER_LOG
+        with patch.object(up.time,'time',return_value=1000):up.record(True,'vendor apps')
         record.write_text(json.dumps({'time':1,'ok':True,'summary':'a'*9000}))
         with patch.object(up.time,'time',return_value=1000):
             self.assertEqual(up.schedule(),'manager')

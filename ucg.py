@@ -28,7 +28,7 @@ from profile_import import load_profile, merge, enabled_ids
 ROOT = Path(__file__).resolve().parent
 CACHE = ROOT / ".cache"
 GATEWAY = ROOT / "gateway"
-VERSION = "1.7.7"
+VERSION = "1.7.8"
 generated_password = None
 HELPER_SHA = PLATFORMS["arm64"].helper_digest
 FILTERS = [
@@ -671,10 +671,10 @@ def main(argv=None, connection=None):
         ("ts-resume", "resume Tailscale with the saved settings"),
         ("updates-check", "check for stable versions without installing"),
         ("updates-apply", "check for and install verified app updates"),
-        ("updates-on", "enable app updates every 24 hours"),
-        ("updates-off", "disable automatic app updates"),
-        ("manager-on", "enable stable manager updates every 24 hours"),
-        ("manager-off", "disable automatic manager updates"),
+        ("updates-on", "enable daily stable updates for the store and all apps"),
+        ("updates-off", "disable automatic updates for the store and all apps"),
+        ("manager-on", "alias of updates-on for the store and all apps"),
+        ("manager-off", "alias of updates-off for the store and all apps"),
     ):
         sub=actions.add_parser(action, help=description)
         if action=='update':

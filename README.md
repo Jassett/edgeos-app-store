@@ -2,7 +2,7 @@
 
 Install **one app at a time** on your UniFi gateway. Already installed? [Update from the menu](#update-unifi-app-store).
 
-[1.7.7 · Stable](https://github.com/jcastro/unifi-app-store/releases/tag/v1.7.7)  [![Installer checks](https://github.com/jcastro/unifi-app-store/actions/workflows/checks.yml/badge.svg?branch=main&event=push)](https://github.com/jcastro/unifi-app-store/actions/workflows/checks.yml)
+[1.7.8 · Stable](https://github.com/jcastro/unifi-app-store/releases/tag/v1.7.8)  [![Installer checks](https://github.com/jcastro/unifi-app-store/actions/workflows/checks.yml/badge.svg?branch=main&event=push)](https://github.com/jcastro/unifi-app-store/actions/workflows/checks.yml)
 
 ## Quick start
 
@@ -13,7 +13,7 @@ Back up UniFi and [check compatibility](COMPATIBILITY.md) first. UniFi Network m
 **2.** Paste this command and press **Enter**.
 
 ```sh
-( installer=$(curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 https://raw.githubusercontent.com/jcastro/unifi-app-store/v1.7.7/install.sh) && bash -c "$installer" )
+( installer=$(curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 https://raw.githubusercontent.com/jcastro/unifi-app-store/v1.7.8/install.sh) && bash -c "$installer" )
 ```
 
 **3.** Choose an app, review its options and select **Continue → Install**.
@@ -46,7 +46,7 @@ Select an installed app to manage its settings or remove it.
 
 ## Update UniFi App Store
 
-AdGuard Home and Tailscale default to daily stable updates. The store also updates daily unless you choose manual updates or install Movistar or StopLiga.
+The store and every installed app check for stable updates every 24 hours and install them automatically by default.
 
 Reopen the menu from **Debug** or SSH on your gateway.
 
@@ -56,9 +56,9 @@ unifistore
 
 If the shortcut is unavailable, run `/data/ucg-fiber/current/open`.
 
-- **Update now** — Choose **Updates → Manager updates → Check for stable updates → Update**.
-- **With Movistar or StopLiga installed** — Run the [Quick start command](#quick-start) again and choose **Updates → Update and keep selected apps and data**.
-- **Enable daily updates on an older installation** — Choose **Updates → Manager updates → Automatically install stable updates every 24 hours → Enable**.
+- **Turn updates on or off** — Choose **Updates → Automatic updates → Enable** or **Disable**. One switch covers the store and all installed apps.
+- **Update now** — Choose **Updates → Manager updates → Check for stable updates → Update**. StopLiga and Movistar update with the store. To update AdGuard Home or Tailscale now, open the app and choose **Check for updates**.
+- **Coming from 1.7.7 or earlier with StopLiga or Movistar?** Run [Quick start](#quick-start) once and choose **Updates → Update and keep selected apps and data**. If the two old settings differed, enable automatic updates after upgrading.
 
 Your apps and settings stay in place. Services may restart briefly. [See the update menu](https://github.com/jcastro/unifi-app-store/blob/main/docs/maintenance.md#update-the-manager).
 

@@ -30,14 +30,21 @@ def last(name='last-update.json'):
     except (ValueError,OSError,RecursionError):pass
     return {}
 
+def automatic():
+    # Keep both markers for older watchers and rollback. Mixed preferences fail closed.
+    return all(not p.is_symlink() and p.is_file() for p in (D/'autoupdate',D/'manager-auto'))
+
 def schedule():
-    """Choose due jobs without starting a gateway check for a sleeping channel."""
-    flags=[('apps','autoupdate','last-update.json')]
+    """One preference, independent retries for the store and vendor downloads."""
+    if not automatic():return 900
+    jobs={'manager':MANAGER_LOG}
     components=D/'current/components'
-    if not components.is_file() or not {'movistar','stopliga'}.intersection(components.read_text().strip().split('+')):
-        flags.append(('manager','manager-auto',MANAGER_LOG))
+    if components.is_file() and not components.is_symlink():
+        ids=components.read_text().strip().split('+')
+        if {'adguard','tailscale','both'}.intersection(ids):
+            jobs['apps']='last-update.json'
     now=time.time()
-    delays={job:remaining(now,last(name)) for job,flag,name in flags if (D/flag).is_file()}
+    delays={job:remaining(now,last(name)) for job,name in jobs.items()}
     ready=[job for job,delay in delays.items() if not delay]
     if ready:
         return ready[0] if len(ready)==1 else 'both'
@@ -72,7 +79,7 @@ from dataclasses import dataclass
 C=D/'current'
 RETIRED_FILES={'tsdns.py','tsdns.service'}
 sys.path.insert(0,str(Path(__file__).resolve().parent/'ui'))
-from compat import PLATFORMS,check_binary,REGISTRY,APP_TEMPLATES,sha256_file as sha
+from compat import PLATFORMS,check_binary,REGISTRY,APP_TEMPLATES,NETWORK_APPS,sha256_file as sha
 AGH_API='https://api.github.com/repos/AdguardTeam/AdGuardHome/releases/latest'
 TS_BASE='https://pkgs.tailscale.com/stable/'
 VERSION=r'(?:0|[1-9]\d{0,3})\.(?:0|[1-9]\d{0,3})\.(?:0|[1-9]\d{0,3})'
@@ -581,6 +588,21 @@ def stage_helper(release,member,dest,arch,pin):
             raise
 
 
+def bundled_versions(catalog):
+    """Read only the data declaration from the verified release, never execute it."""
+    def unique(pairs):
+        require(len(dict(pairs))==len(pairs),'Duplicate bundled app')
+        return dict(pairs)
+    lines=[line for line in catalog.decode().splitlines() if line.startswith('BUNDLED_VERSIONS = ')]
+    require(len(lines)==1,'Missing or ambiguous bundled app versions')
+    data=json.loads(lines[0].partition(' = ')[2],object_pairs_hook=unique)
+    require(isinstance(data,dict),'Invalid bundled app versions')
+    for key,value in data.items():
+        require(re.fullmatch(r'[a-z][a-z0-9_-]{0,40}',key),'Invalid bundled app name')
+        version(value)
+    return data
+
+
 def stage_manager(current,archive,number,target):
     """Use only the installed component set. Keep vendor executables byte-for-byte."""
     version(number)
@@ -591,11 +613,20 @@ def stage_manager(current,archive,number,target):
     require(arch in PLATFORMS,'Unknown gateway architecture')
     apps=REGISTRY.members((current/'components').read_text().strip())
     before=(current/'versions').read_text().strip().split(' · ')
-    require(set(apps)<=NAMES.keys() and set(versions(' · '.join(before)))==set(apps),
+    bundled=set(apps) & NETWORK_APPS
+    vendors=set(apps) & NAMES.keys()
+    expected=vendors | {'local:'+key for key in bundled}
+    installed=versions(' · '.join(before))
+    require(bundled | vendors == set(apps) and not REGISTRY.local,
             'Use a reviewed installer for custom apps')
+    require(installed.keys()==expected and len(before)==len(apps)+2 and before[1]==arch,
+            'App versions do not match selection')
+    local_files={'local/'+name:'gateway/'+name for key in bundled for name in APP_TEMPLATES[key]}
+    require(local_files.keys()=={p for p in files if p.startswith('local/')},
+            'Bundled app files do not match selection')
     require(not any(target.iterdir()),'Manager staging directory is not empty')
-    vendor={name for app in apps for name in NAMES[app]}
-    require(vendor.issubset(files),'Missing installed vendor binaries')
+    vendor={name for app in vendors for name in NAMES[app]}
+    require(vendor==VENDOR_FILES.intersection(files),'Installed vendor binaries do not match selection')
     prefix='UniFi-App-Store-'+number+'/'
     with zipfile.ZipFile(archive) as release:
         members=release.infolist()
@@ -617,7 +648,15 @@ def stage_manager(current,archive,number,target):
         require(f'VERSION = "{number}"' in read('ucg.py').decode().splitlines() and
                 'version='+number in read('install.sh').decode().splitlines(),'Manager version mismatch')
         # The candidate manager checks the actual gateway before deployment.
-        read('compat.py')
+        catalog=read('compat.py')
+        if bundled:
+            new=bundled_versions(catalog)
+            for key in bundled:
+                current_version=installed['local:'+key]
+                require(key in new and (new[key]==current_version or available(current_version,new[key])),
+                        'Missing or older bundled app')
+                prefix_line='Local '+key+' '
+                before[before.index(prefix_line+current_version)]=prefix_line+new[key]
         # A previous installation may predate the embedded setup templates.
         for group in APP_TEMPLATES.values():
             for template in group:
@@ -637,6 +676,8 @@ def stage_manager(current,archive,number,target):
                 stage_helper(release,prefix+member,dest,arch,pins[member])
                 dest.chmod(stat.S_IMODE((current/name).stat().st_mode))
                 continue
+            elif name in local_files:
+                body=read(local_files[name])
             elif name.startswith('ui/'):
                 body=read(name[3:])
             else:
@@ -650,7 +691,7 @@ def stage_manager(current,archive,number,target):
 
 def manager(action,expected=None):
     daily=action=='manager-daily'
-    if daily and (not (D/'manager-auto').is_file() or not due(time.time(),last(MANAGER_LOG))):return
+    if daily and (not automatic() or not due(time.time(),last(MANAGER_LOG))):return
     require(action in ('manager-check','manager-apply','manager-preview','manager-daily'),'Unknown manager action')
     require((D/'enabled').is_file() and not (D/'pending').exists() and not (D/'site-dns').exists(),
             'Review the current installation before updating')
@@ -687,7 +728,7 @@ def manager(action,expected=None):
                 target.mkdir()
                 stage_manager(here,archive,number,target)
                 require(os.readlink(C)==old and (D/'enabled').is_file(),'Installation changed during download')
-                if daily:require((D/'manager-auto').is_file(),'Automatic manager updates disabled')
+                if daily:require(automatic(),'Automatic manager updates disabled')
                 sp.run(['./manage','update',old],cwd=target,check=True)
             require((C/'versions').read_text().startswith('UniFi Gateway '+number+' · '),'Manager update not confirmed')
             message='Manager updated to '+number
@@ -698,7 +739,7 @@ def manager(action,expected=None):
 def check(action, selected=None):
     require(action in ('check','apply','daily'),'Unknown action')
     require(selected is None or (selected in NAMES and action != 'daily'), 'Unknown update target')
-    if action=='daily' and (not (D/'autoupdate').is_file() or not due(time.time(),last())):return
+    if action=='daily' and (not automatic() or not due(time.time(),last())):return
     require((D/'enabled').is_file() and not (D/'pending').exists() and not (D/'site-dns').exists(),
             'Pending operation or unmigrated local integration')
     old=os.readlink(C)
@@ -736,7 +777,7 @@ def check(action, selected=None):
         with tempfile.TemporaryDirectory(prefix='.ucgf-update.',dir=D.parent) as tmp:
             stage(here,changes,arch,Path(tmp))
             require(os.readlink(C)==old,'The installation changed during download')
-            if action=='daily':require((D/'autoupdate').is_file(),'Daily updates disabled')
+            if action=='daily':require(automatic(),'Daily updates disabled')
             scope=REGISTRY.encode([item.app for item in changes])
             sp.run(['./manage','update',old,'',scope],cwd=tmp,check=True)
     require(not errors,'Check updates for '+', '.join(errors))

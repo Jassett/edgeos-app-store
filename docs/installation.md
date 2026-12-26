@@ -9,7 +9,7 @@ Back up UniFi first. On your local network, open **UniFi Network → Devices →
 Paste the [installer](../install.sh) command on the **gateway** and press **Enter**.
 
 ```sh
-( installer=$(curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 https://raw.githubusercontent.com/jcastro/unifi-app-store/v1.7.7/install.sh) && bash -c "$installer" )
+( installer=$(curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 https://raw.githubusercontent.com/jcastro/unifi-app-store/v1.7.8/install.sh) && bash -c "$installer" )
 ```
 
 If the line ends before `"$installer" )`, press **Ctrl+C** and paste it again.
@@ -47,7 +47,7 @@ Connect a VPN client in UniFi, create a dedicated local API key and stop any pre
 
 Press **Tab** to highlight **Continue**, then **Enter**. Review the settings and choose **Install** or **Cancel**. Keep the console open until setup finishes.
 
-Stable app and manager updates default to every 24 hours. Movistar and StopLiga use [manual manager updates](maintenance.md#update-the-manager).
+The store and all installed apps update automatically every 24 hours. [One switch](maintenance.md#update-the-manager) controls them all.
 
 ![Review before installing](screenshots/review.png)
 

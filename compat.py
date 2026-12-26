@@ -8,6 +8,8 @@ import re
 
 TS = "1.106.6"
 AGH = "v1.0.3"
+# The updater reads this JSON line without importing downloaded code.
+BUNDLED_VERSIONS = {"movistar": "0.2.5", "stopliga": "0.1.6"}
 # Passive setup files in the local menu. Only a selected app gets a live unit.
 APP_TEMPLATES = {
     'adguard': ('adguard.service', 'dns.service', 'panel.service', 'panel.socket', 'lan.py'),
@@ -36,10 +38,10 @@ class App:
 BUILTINS = (
     App('adguard', 'AdGuard Home', 'DNS', AGH.lstrip('v'), 'Block ads and manage local DNS records.'),
     App('tailscale', 'Tailscale', 'VPN', TS, 'Connect to your home network remotely using Tailscale.'),
-    App('movistar', 'Movistar Triple VLAN', 'ISP', '0.2.5', 'TV and phone for Spain. Based on research by Heriberto (@ghosthvj).'),
-    App('stopliga', 'StopLiga', 'VPN', '0.1.6', 'Route affected IPs via a UniFi VPN. By Jonatan Castro (@jcastro).'),
+    App('movistar', 'Movistar Triple VLAN', 'ISP', BUNDLED_VERSIONS['movistar'], 'TV and phone for Spain. Based on research by Heriberto (@ghosthvj).'),
+    App('stopliga', 'StopLiga', 'VPN', BUNDLED_VERSIONS['stopliga'], 'Route affected IPs via a UniFi VPN. By Jonatan Castro (@jcastro).'),
 )
-NETWORK_APPS = frozenset({'movistar', 'stopliga'})
+NETWORK_APPS = frozenset(BUNDLED_VERSIONS)
 BUNDLES = {'both': ('adguard', 'tailscale')}
 DEFAULT_PROFILE = 'both'
 
@@ -367,6 +369,11 @@ class Facts:
     app_update: bool = False
     movistar_mode: str = "active"
     stopliga_mode: str = "active"
+    unified_updates: bool = False
+
+    @property
+    def automatic(self):
+        return self.app_auto and self.manager_auto
 
     @classmethod
     def parse(cls, output):
@@ -425,7 +432,8 @@ class Facts:
                    'Verified' if verified else 'Compatible',app_auto=values("APP_AUTO")==["1"],
                    remove_one=values("REMOVE_ONE")==["1"],app_update=values("APP_UPDATE")==["1"],
                    movistar_mode=(values("MOVISTAR") or ["legacy"])[0],
-                   stopliga_mode=(values("STOPLIGA") or ["active"])[0])
+                   stopliga_mode=(values("STOPLIGA") or ["active"])[0],
+                   unified_updates=values("UNIFIED_UPDATES")==["1"])
 
     def resolve(self, value, host):
         if value == "auto":

@@ -34,19 +34,19 @@ class Wizard(unittest.TestCase):
         self.out.__enter__()
         self.addCleanup(self.out.__exit__,None,None,None)
 
-    def test_update_menu_uses_separate_saved_schedules(self):
-        state=BASE.replace('EXISTS=0','EXISTS=1')+'UCG_UPDATES=1\nUCG_MANAGER_UPDATES=1\n'
+    def test_update_menu_has_one_fail_closed_switch(self):
+        state=BASE.replace('EXISTS=0','EXISTS=1')+'UCG_UPDATES=1\nUCG_MANAGER_UPDATES=1\nUCG_UNIFIED_UPDATES=1\n'
         for app in (False,True):
             for manager in (False,True):
                 with self.subTest(app=app,manager=manager):
                     f=facts(state+('UCG_APP_AUTO=1\n' if app else '')+
                             ('UCG_MANAGER_AUTO=1\n' if manager else ''))
                     items=w.store_actions(f,True)[':updates'][1]
-                    modes={key:title.split(' · ')[-1] for title,key,_ in items}
-                    self.assertEqual(modes,{'apps':'automatic' if app else 'manual',
-                                            'manager':'automatic' if manager else 'manual'})
+                    self.assertEqual(items[0],('Automatic updates · '+('On' if app and manager else 'Off'),'automatic',''))
+                    self.assertEqual([x[1] for x in items],['automatic','manager','apps'])
+                    self.assertFalse(any('frequency' in x[0] for x in items))
 
-    def test_schedule_commands_control_only_the_selected_channel(self):
+    def test_schedule_commands_remain_compatible(self):
         for action in ('manager-on','manager-off','updates-on','updates-off'):
             with self.subTest(action=action),patch.object(ucg,'execute') as execute:
                 ucg.main(['--host',HOST,action],connection=[])

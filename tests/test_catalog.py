@@ -424,7 +424,7 @@ class Catalog(unittest.TestCase):
                 patch.object(w,'session') as ssh,patch.object(ucg,'main') as cli:
             updates,status,advanced,quit_app = [str(len(APPLICATIONS)+n) for n in range(1,5)]
             for path,label in [([status],'Status and diagnostics'),(['1','2'],'Change dashboard access'),
-                               ([updates,'1'],'Update apps and choose frequency'),([advanced,'3'],'Uninstall and keep data'),
+                               ([updates,'1'],'Automatic updates · On'),([advanced,'3'],'Uninstall and keep data'),
                                ([advanced,'4'],'Delete all installed apps and their data'),([advanced,'5',quit_app],'Exit')]:
                 with redirect_stdout(io.StringIO()) as view,patch('builtins.input',side_effect=path):
                     w.main(['--demo-menu'])

@@ -24,7 +24,7 @@ gateway/local.service examples/summary.py gateway/__init__.py gateway/manage gat
 helper/main.go helper/LICENSE-Go helper/ucg-amd64 helper/ucg-arm helper/ucg-arm64
 tools/build_package.py
 tests/test_shortcut.py tests/test_memory.py
-tests/test_addition.py tests/test_boot.py tests/test_catalog.py tests/test_extensions.py tests/test_compat.py tests/test_continuity.py tests/test_dhcp.py tests/test_diagnostics.py tests/test_menu.py tests/test_options.py tests/test_panel_access.py tests/test_pack.py tests/test_profiles.py tests/test_quiet_probe.py tests/test_walkthrough.py tests/test_recovery.py tests/test_router.py tests/test_app_independence.py tests/test_ucg.py tests/test_usage.py tests/test_wizard.py
+tests/test_addition.py tests/test_boot.py tests/test_catalog.py tests/test_extensions.py tests/test_compat.py tests/test_continuity.py tests/test_dhcp.py tests/test_diagnostics.py tests/test_menu.py tests/test_options.py tests/test_panel_access.py tests/test_pack.py tests/test_profiles.py tests/test_quiet_probe.py tests/test_walkthrough.py tests/test_recovery.py tests/test_router.py tests/test_app_independence.py tests/test_ucg.py tests/test_usage.py tests/test_wizard.py tests/test_unified_updates.py
 """.split()
 EXECUTABLE = set("""
 Copy-Command.command Install.command UCG-Fiber.command command.py gateway/open gateway/manage gateway/on-boot

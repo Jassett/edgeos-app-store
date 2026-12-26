@@ -30,7 +30,7 @@ Select an **Installed** app to open its settings. Use **Back** to return to the 
 | Check TV and phone setup | [Movistar Triple VLAN](movistar.md) → **Check network setup** |
 | Check the VPN policy | [StopLiga](stopliga.md) → **View policy and status** or **Sync now** |
 | Update one app | **AdGuard Home** or **Tailscale** → **Check for updates** → **Update** |
-| Update apps or change the daily schedule | **Updates → Update apps and choose frequency** |
+| Switch daily software updates on or off | **Updates → Automatic updates → Enable** or **Disable** |
 
 Update AdGuard blocklists in the dashboard. Use the gateway menu to update the app itself.
 
@@ -50,25 +50,16 @@ Keep a management device on the list. Reserve its IP and test from both allowed 
 
 ## Update the manager
 
-Open **Updates** to see the current schedule. New installations default to stable updates every 24 hours. Upgrading, adding an app or running Repair preserves your choices.
+Open `unifistore` and choose **Updates → Automatic updates**. Select **Enable** or **Disable**. One switch controls the store and every installed app.
 
-**Movistar or StopLiga installed?** Run the [Quick start command](../README.md#quick-start) again and choose **Updates → Update and keep selected apps and data**. These apps pause automatic manager updates. AdGuard Home and Tailscale keep their own update schedule.
+- **On** (default for new installations) checks for and installs verified stable releases every 24 hours. StopLiga and Movistar ship with the store. AdGuard Home and Tailscale come from their vendors. Major version changes require review.
+- **Off** keeps manual updates available. DNS filtering, AdGuard list refreshes, StopLiga policy checks and offline recovery keep working.
+- **Upgrading from 1.7.7 or earlier** with StopLiga or Movistar requires one run of [Quick start](../README.md#quick-start) and **Updates → Update and keep selected apps and data**. If the old settings differed, automatic updates start off. Choose **Enable** to opt in. Adding an app or running Repair keeps the current setting.
+- **Manual update** — Choose **Updates → Manager updates → Check for stable updates → Update**. For AdGuard Home or Tailscale, choose the app and select **Check for updates**. Pre-releases require a separate manual action in **Advanced**.
 
-Otherwise, choose **Manager updates** to change the store schedule.
+The installer verifies the package before stopping services. Changes to the menu alone keep apps running. An app restart may briefly interrupt service. UniFi can answer DNS queries without filtering while AdGuard restarts. Check DNS, the dashboard, Tailscale and Site Manager afterward.
 
-- **Check for stable updates** — Choose **Update** to install or **Cancel** to keep your version.
-- **Switch to manual updates → Disable** — Turn off automatic manager updates. To resume, choose **Automatically install stable updates every 24 hours → Enable**.
-- **Advanced** — Install a newer pre-release once. Daily updates skip pre-releases.
-
-To change the app schedule separately, open **Updates → Update apps and choose frequency** and select **Manual only** or **Automatic every 24 hours**.
-
-The manager verifies the new package before stopping any app. Menu-only changes keep apps running. App changes restart only the affected services when the manager can identify them. Shared or unrecognized changes can restart all apps.
-
-If AdGuard Home restarts, UniFi can answer DNS queries without filtering until the checks pass. Check DNS, dashboard access, Tailscale and Site Manager afterward.
-
-Major changes require review. Rolling back the manager pauses automatic manager updates. Rolling back an individual app leaves the manager schedule unchanged.
-
-![Manager updates](screenshots/manager-updates.png)
+A manual rollback turns automatic updates off for everything so the rejected version stays uninstalled. Re-enable them when ready.
 
 ### Upgrading an older DNS redirect
 

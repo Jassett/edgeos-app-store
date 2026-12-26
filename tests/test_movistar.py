@@ -465,7 +465,7 @@ class Lifecycle(unittest.TestCase):
             cmd.assert_called_once_with(['ip','link','del','dev',ms.TV])
             self.assertEqual(list(json.loads((self.folder/'state.json').read_text())),[ms.VOICE])
 
-    def test_paused_manager_does_not_schedule_extra_wakeups(self):
+    def test_network_app_uses_same_setting_and_schedule(self):
         (self.folder/'current').mkdir()
         (self.folder/'current/components').write_text('movistar+tailscale\n')
         (self.folder/'manager-auto').touch()
@@ -473,6 +473,7 @@ class Lifecycle(unittest.TestCase):
             self.assertEqual(updates.next_delay(),900)
             (self.folder/'autoupdate').touch()
             self.assertEqual(updates.next_delay(),60)
+            self.assertEqual(updates.schedule(),'both')
 
 
 class Ports(unittest.TestCase):

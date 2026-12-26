@@ -22,7 +22,7 @@ If UniFi loses the response during creation, the store will not try to create a 
 - If an automatic check coincides with a store update, StopLiga retries for up to 45 seconds. If the update is still pending, it leaves the policy alone until the next check. Use **Repair** if the update was interrupted.
 - **Change VPN, devices or ISP** reuses the saved key. **Reconnect API key** lets you replace it.
 - **Remove configuration** restores an imported policy or deletes the one created by this installation, and removes local credentials. Deleting the app performs the same cleanup. Keep the key valid until cleanup succeeds, then revoke it in UniFi.
-- To update the store, rerun the [installer](installation.md) and choose **Updates → Update and keep selected apps and data**. Automatic manager updates pause while StopLiga is installed. AdGuard and Tailscale keep their own update schedule.
+- StopLiga updates with the store. [Automatic updates](maintenance.md#update-the-manager) cover every installed app. Switching them off leaves the five-minute policy checks running.
 
 ## Behavior and limits
 

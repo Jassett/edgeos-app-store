@@ -261,7 +261,7 @@ python3(){
             for plan in ('both','legacy'):
                 self.assertEqual(invoke(plan),['updates-daily','manager-daily','wait 70'])
             (root/'manager-auto').unlink()
-            self.assertEqual(invoke('both'),['updates-daily','wait 70'])
+            self.assertEqual(invoke('both'),[])
             (root/'pending').mkdir()
             for name in ('addition','removal'):
                 marker=root/'pending'/name
@@ -284,7 +284,7 @@ UNITS=$D/units
 REC_STATUS=$D/state
 source "$2"
 if [[ $BASH_VERSINFO -lt 4 ]]; then set +u; fi
-if [[ $(uname) == Darwin ]]; then mv(){ command mv "$2" "$3"; }; fi
+if [[ $(uname) == Darwin ]]; then mv(){ if [[ $1 == -T || $1 == -fT ]]; then shift; fi; command mv "$@"; }; fi
 systemctl(){ echo "Unexpected systemctl $*" >&2; exit 92; }
 connectivity(){ echo offline; }
 recover_timer(){ echo timer; }
@@ -309,7 +309,7 @@ multi_dns cache-review
 """)
         self.assertEqual(result.splitlines(),['cache-repair','cache-review'])
 
-    def test_new_install_enables_one_watcher_for_both_schedules(self):
+    def test_new_install_enables_one_watcher_for_all_apps(self):
         # Exercise the actual install and unit selection without touching systemd.
         script=r'''
 cd "$D"
@@ -345,6 +345,12 @@ D=$PWD/data
 C=$D/current
 if has_ag; then echo init >init.yaml; echo '1053 13000 13443' >ports.conf; fi
 echo "$APPS" >components
+parse_apps
+for key in "${EXTRAS[@]}"; do
+    mkdir -p local
+    echo null >"init-$key.json"
+    touch "local/$key.py" "local/$key.service"
+done
 deploy install
 if [[ $TEST = 1 ]]; then
     [[ ! -e $D/autoupdate && ! -e $D/manager-auto && ! -e $UNITS/$UPD ]]
@@ -359,7 +365,9 @@ else
     [[ ! -e $D/autoupdate && ! -e $D/manager-auto ]]
 fi
 '''
-        for app in ('adguard','tailscale','both'):
+        import itertools
+        for app in (ucg.REGISTRY.encode(keys) for n in range(1,5)
+                    for keys in itertools.combinations(ucg.REGISTRY.keys,n)):
             with self.subTest(app=app):
                 self.check_script('APPS='+app+'; FAIL=no\n'+script)
         self.check_script('APPS=both; TEST=1; FAIL=no\n'+script)
@@ -374,6 +382,8 @@ touch "$D/autoupdate"
 APPS=tailscale
 echo movistar > "$C/components"
 if updates_needed; then exit 91; fi
+touch "$D/manager-auto"
+updates_needed
 APPS=movistar
 echo movistar+tailscale > "$C/components"
 updates_needed
@@ -382,6 +392,8 @@ rm "$D/autoupdate"
 touch "$D/manager-auto"
 if updates_needed; then exit 91; fi
 echo tailscale > "$C/components"
+if updates_needed; then exit 91; fi
+touch "$D/autoupdate"
 updates_needed
 ''')
 
@@ -410,7 +422,7 @@ read_ports "$D/ports.conf"
     def test_missing_lan_keeps_other_apps_and_independent_updates(self):
         out=self.check_script('''
 APPS=both
-touch "$D/autoupdate"
+touch "$D/autoupdate" "$D/manager-auto"
 echo 10.77.0.1/24 > "$D/address"
 lan_records(){ echo "br5 10.78.0.1/24"; }
 recover_adguard(){ check_addresses "$D"; echo unsafe; }
