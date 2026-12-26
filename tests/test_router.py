@@ -194,6 +194,24 @@ class Native(unittest.TestCase):
             status.assert_called_once()
             self.assertEqual(query.call_count,2)
 
+    def test_movistar_notice_waits_and_returns_to_the_same_app(self):
+        state=facts()
+        state.can_add=state.gateway_python=True
+        def wait_for_back():
+            self.assertIn('Unsupported connection.',sys.stdout.getvalue())
+            self.assertEqual(catalog.call_count,1)
+            return True
+        with tempfile.TemporaryDirectory() as d,patch.object(router,'D',Path(d)), \
+                patch.object(ucg,'execute',return_value=state) as query,patch.object(ucg,'main') as cli, \
+                patch.object(router.w,'movistar_inventory',return_value=dict(parents=[],defaults=['ppp0'],lans={})), \
+                patch.object(router.w,'continue_menu',side_effect=wait_for_back) as back, \
+                patch.object(router.w.selector,'catalog',side_effect=['movistar',':exit']) as catalog:
+            router.session(False,False)
+            back.assert_called_once_with()
+            self.assertEqual(catalog.call_args.kwargs['initial'],'movistar')
+            self.assertEqual([call.args[1] for call in query.call_args_list],['doctor','doctor'])
+            cli.assert_not_called()
+
     def test_saved_installation_is_not_shown_as_active(self):
         state=ucg.Facts.parse('UCG_ARCH=arm64\nUCG_OS=6.0.19\nUCG_NETWORK=11.1.61\n'
                               'UCG_EXISTS=1\nUCG_APPS=both\nUCG_BUSY=53\nUCG_SAVED_ONLY=1\n')

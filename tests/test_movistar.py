@@ -31,6 +31,52 @@ def selected(*keys):
 
 
 class Setup(unittest.TestCase):
+    def test_unavailable_setup_waits_for_back_instead_of_clearing_the_reason(self):
+        site=ucg.Facts('arm64',{'10.73.0.1/24':['br0']},set(),True,apps='adguard')
+        for state,reason in (
+                ({},'Could not read the network settings'),
+                (dict(STATE,parents=[],vlans=[['eth4',20]]),'Unsupported connection'),
+                (dict(STATE,defaults=[]),'No default IPv4 route'),
+                (dict(STATE,lans={}),'No eligible LAN')):
+            with self.subTest(reason=reason),w.navigation(),redirect_stdout(StringIO()) as out, \
+                    patch.object(w,'continue_menu',return_value=True) as back, \
+                    patch.object(w,'choice') as choose,patch.object(ucg,'execute') as apply:
+                result=w.menu_step(w.configure,'movistar',site,'',sample=state)
+                message=' '.join(out.getvalue().split())
+                self.assertIn(reason,message)
+                self.assertIn('No settings changed.',message)
+                if reason=='Unsupported connection':
+                    self.assertIn('Movistar Internet on VLAN 6',message)
+                self.assertNotIn('Installation canceled',out.getvalue())
+                self.assertTrue(w.return_to_catalog(result))
+                back.assert_called_once_with()
+                choose.assert_not_called()
+                apply.assert_not_called()
+
+    def test_inventory_failure_is_distinct_from_a_missing_vlan(self):
+        site=ucg.Facts('arm64',{},set(),False)
+        for exc in (sp.CalledProcessError(1,['inspect']),sp.TimeoutExpired(['inspect'],30),
+                    json.JSONDecodeError('bad response','',0)):
+            with self.subTest(error=type(exc)),w.navigation(),redirect_stdout(StringIO()) as out, \
+                    patch.object(w,'movistar_inventory',side_effect=exc), \
+                    patch.object(w,'continue_menu',return_value=True) as back:
+                result=w.menu_step(w.configure,'movistar',site,'',ssh=[])
+                self.assertIn('Could not check the Internet port',out.getvalue())
+                self.assertNotIn('Unsupported connection',out.getvalue())
+                self.assertTrue(w.return_to_catalog(result))
+                back.assert_called_once_with()
+        with patch.object(w,'movistar_inventory',side_effect=sp.CalledProcessError(255,['ssh'])), \
+                self.assertRaises(sp.CalledProcessError),redirect_stdout(StringIO()):
+            w.menu_step(w.configure,'movistar',site,'',ssh=['ssh'])
+
+    def test_back_on_a_supported_network_returns_without_a_second_prompt(self):
+        site=ucg.Facts('arm64',{'10.73.0.1/24':['br0']},set(),True,apps='tailscale')
+        with w.navigation(),patch.object(w,'choice',return_value=4),redirect_stdout(StringIO()), \
+                patch.object(w,'continue_menu') as back:
+            self.assertIsNone(w.configure('movistar',site,'',sample=STATE))
+            self.assertTrue(w.return_to_catalog('again'))
+            back.assert_not_called()
+
     def test_demo_menu(self):
         for inputs, present, absent in [
                 (['1','10.64.1.2/10','10.64.0.1','2'],'TV · VLAN 2','SIP 10.31.'),

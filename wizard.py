@@ -285,12 +285,20 @@ def resume_menu():
     if position:position.immediate=True
 
 
+class SetupBlocked(Exception):
+    """Keep a setup prerequisite visible until the user chooses Back."""
+
+
 def menu_step(run, *args, **kwargs):
-    """Esc in a setup picker drops the pending answers, not the menu session."""
+    """Return immediately on Esc, but let users read a blocked setup message."""
     try:
         return run(*args, **kwargs)
     except selector.BackRequested:
         resume_menu()
+        return 'again'
+    except SetupBlocked as exc:
+        note(str(exc),tone='gold')
+        note('No settings changed.',tone='muted')
         return 'again'
 
 
@@ -1446,19 +1454,27 @@ class MovistarStep:
     def collect(cls, apps, facts, host, registry, *, ssh, sample, previous=None):
         from gateway import movistar as ms
         note('Spain · Experimental · Original project by Heriberto (@ghosthvj)', tone='muted')
-        note('Keep Internet on VLAN 6. The selected services stay on until you clear or remove them.')
         if not facts.gateway_python:
-            raise ValueError('Movistar requires Python 3.9 or later on the gateway.')
-        state = sample if sample is not None else movistar_inventory(ssh)
+            raise SetupBlocked('Movistar requires Python 3.9 or later on the gateway.')
+        try:
+            state = sample if sample is not None else movistar_inventory(ssh)
+        except (OSError, sp.CalledProcessError, sp.TimeoutExpired, json.JSONDecodeError) as exc:
+            if isinstance(exc, sp.CalledProcessError) and exc.returncode == 255:
+                raise
+            raise SetupBlocked('Could not check the Internet port. Try again.') from exc
+        if (not isinstance(state,dict) or not isinstance(state.get('parents'),list)
+                or not isinstance(state.get('defaults'),list) or not isinstance(state.get('lans'),dict)):
+            raise SetupBlocked('Could not read the network settings. Try again.')
         parents = state['parents']
-        if not parents or not state['defaults']:
-            note('No active Internet port with VLAN 6 detected. Check the WAN in UniFi.', tone='gold')
-            return None
+        if not parents:
+            raise SetupBlocked('Unsupported connection. This app needs Movistar Internet on VLAN 6.')
+        if not state['defaults']:
+            raise SetupBlocked('No default IPv4 route. Check Internet in UniFi.')
         lans = {dev:addr for dev,addr in state['lans'].items()
                 if facts.addresses.get(addr)==[dev] and 'GUEST' not in (facts.zones.get(dev) or '')}
         if not lans:
-            note('No eligible LAN bridges. Check network settings in UniFi.',tone='gold')
-            return None
+            raise SetupBlocked('No eligible LAN. Check for an active, non-guest network in UniFi.')
+        note('Keep Internet on VLAN 6. The selected services stay on until you clear or remove them.')
         previous = previous or {}
         initial = 3 if 'tv' in previous and 'voice' in previous else 2 if 'voice' in previous else 1
         mode = choice('Which services do you use?', ['TV only', 'Phone only', 'TV and phone', 'Back'],initial)
@@ -1501,8 +1517,7 @@ class MovistarStep:
             if not previous or facts.movistar_mode != 'active':
                 ms.check(settings, state)
         except ValueError as exc:
-            note(str(exc)+'. No changes made.',tone='gold')
-            return None
+            raise SetupBlocked(str(exc).rstrip('.')+'.') from exc
         return cls(settings)
 
     def show(self):
