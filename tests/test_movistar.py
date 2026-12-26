@@ -82,7 +82,7 @@ class Setup(unittest.TestCase):
                     patch.object(w.sp,'check_output',return_value=json.dumps(saved)), \
                     patch.object(w.sp,'run',return_value=Mock(returncode=0)) as run, redirect_stdout(StringIO()):
                 w.maintenance([],None,site,'')
-                confirm.assert_called_once_with('Remove configuration',safe_default=True)
+                confirm.assert_called_once_with('Remove configuration',danger=True)
                 if not consent:
                     run.assert_not_called()
                 else:

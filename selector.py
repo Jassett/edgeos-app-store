@@ -222,6 +222,10 @@ def gateway_console():
         _console_size = previous
 
 
+class BackRequested(Exception):
+    """Leave a picker with no Back row without choosing a default."""
+
+
 def read_command(fd, cap):
     """Support plain numbers as well as arrows, even on a minimal SSH terminal."""
     value = ''
@@ -245,8 +249,15 @@ def read_command(fd, cap):
         if key==b'\t' and not value:return 'TAB'
         if key in (b'\r',b'\n'):return value.strip().casefold()
         if key==b'\x1b':
-            seq = b''
-            while len(seq)<9 and select.select([fd],[],[],.15)[0]:
+            # Arrow keys in normal and application mode also start with Esc.
+            # Never treat a following Return as approval of the focused item.
+            if not select.select([fd],[],[],.15)[0]:
+                return 'ESC'
+            prefix = os.read(fd,1)
+            if not prefix:raise EOFError
+            if prefix not in (b'[',b'O'):return 'ESC'
+            seq = prefix
+            while len(seq)<16 and select.select([fd],[],[],.15)[0]:
                 piece = os.read(fd,1)
                 if not piece:raise EOFError
                 seq += piece
@@ -465,7 +476,7 @@ def draw(picker, ink, keys, columns, height, message):
     return rows, size
 
 
-def menu_picker(labels, default, sections, ink):
+def menu_picker(labels, default, sections, ink, *, destructive=()):
     """Use one-based indices, or return None for line-oriented terminals."""
     with keyboard() as fd:
         if fd is None:
@@ -503,11 +514,14 @@ def menu_picker(labels, default, sections, ink):
                     parts = parts[:room]
                     parts[-1] = parts[-1][:width-len(prefix)-1] + '…'
                 first = prefix + parts[0]
-                rows.append(ink(first.ljust(width) if active else first, 'focus' if active else 'plain'))
-                rows.extend(ink(' '*len(prefix) + part, 'title' if active else 'plain')
+                danger = i in destructive
+                style = ('danger' if active else 'error') if danger else ('focus' if active else 'plain')
+                rows.append(ink(first.ljust(width) if active else first, style))
+                rows.extend(ink(' '*len(prefix) + part, style if danger else 'title' if active else 'plain')
                             for part in parts[1:])
-            hint = '  ↑ ↓ Move   Enter Select   1–%d Jump' % len(labels)
-            if width<len(hint):hint='  ↑↓ Move  Enter Select'
+            hint = '  ↑ ↓ Move   Enter Select   Esc Back   1–%d Jump' % len(labels)
+            if width<len(hint):hint='  ↑↓ Move  Enter OK  Esc Back'
+            if width<len(hint):hint='  ↑↓  Enter OK  Esc Back'
             if error:
                 hint = '  Enter a number from 1 to %d.' % len(labels)
             if len(rows)+5 < dims.lines:rows.append('')
@@ -527,10 +541,14 @@ def menu_picker(labels, default, sections, ink):
             elif not command or command in map(str, range(1, len(labels)+1)):
                 print()
                 return int(command) if command else focus
-            elif command in ('q', 'quit'):
+            elif command in ('q', 'quit', 'ESC'):
                 if labels[-1] == 'Back':
                     print()
                     return len(labels)
+                if command=='ESC':
+                    print()
+                    if labels==['Continue']:return None
+                    raise BackRequested
                 raise KeyboardInterrupt
             else:
                 error = True
@@ -572,6 +590,10 @@ def catalog(ink, apps=APPLICATIONS, bundles=BUNDLES, *, preview=False, registry=
                     continue
                 last = (dimensions,len(rows))
             message = ''
+            if command=='ESC':
+                # The catalog has no parent. Clear an active filter, never exit.
+                if picker.query:picker.update('/',size)
+                continue
             if command in ('q','quit'):
                 if fd is not None:print()
                 if not tools:print('  Canceled before installation.')
@@ -643,8 +665,9 @@ def network_picker(labels, ink, *, initial=None, noun='network', limit=16):
             hint = '↑ ↓ Move   Space Toggle   Tab Go to Continue   Enter Select' if fd is not None else 'Enter Keep   Or type numbers, e.g. 1,3'
             if fd is not None and width < 61:
                 hint = '↑↓ Move  Space Toggle  Tab Next' if width >= 34 else '↑↓  Space Toggle  Tab Next'
+            cancel='Esc Back' if fd is not None else 'q Cancel'
             rows += [ink(fit('  '+hint,width),'muted'),
-                     ink(fit('  a Advanced   q Cancel' if initial is None else '  q Cancel',width),'muted')]
+                     ink(fit(('  a Advanced   ' if initial is None else '  ')+cancel,width),'muted')]
             if message:
                 rows.append(ink(fit('  '+message,width),'gold'))
             if previous and previous[:2] == (width, height) and previous[2] + 1 < height:
@@ -675,7 +698,7 @@ def network_picker(labels, ink, *, initial=None, noun='network', limit=16):
                 continue
             # Keep the cursor on the prompt when validation fails. The next
             # redraw then replaces the entire previous list, including errors.
-            if command in ('q','quit') or (command == 'a' and initial is None):
+            if command in ('q','quit','ESC') or (command == 'a' and initial is None):
                 if fd is not None:print()
                 return 'advanced' if command == 'a' else None
             if fd is not None and focus==proceed and command=='SPACE':

@@ -38,6 +38,7 @@ _STYLES = {
     'green': ('38;5;79', '38;5;29', '32'),
     'gold': ('38;5;221', '38;5;130', '33'),
     'error': ('1;38;5;210', '1;38;5;124', '1;31'),
+    'danger': ('1;38;5;231;48;5;124', '1;38;5;231;48;5;124', '1;37;41'),
     'band': ('1;38;5;17;48;5;111', '1;38;5;231;48;5;26', '1;37;44'),
     'focus': ('1;38;5;231;48;5;237', '1;38;5;17;48;5;254', '1;37;44'),
     'picked': ('1;38;5;79;48;5;237', '1;38;5;22;48;5;254', '1;37;44'),
@@ -100,8 +101,8 @@ def pair(left, right, shade='accent'):
     block(_pair,left,right,shade)
 
 
-def heading(title, tag=''):
-    block(_pair,'  '+title,tag,'accent',True)
+def heading(title, tag='', *, danger=False):
+    block(_pair,'  '+title,tag,'error' if danger else 'accent',True)
 
 
 def app_heading(profile, key, *, advanced=False, registry=REGISTRY):
@@ -206,7 +207,7 @@ def next_page():
         print(f'\033[{selector.reserved_rows+1};1H\033[J',end='',flush=True)
 
 
-def actions(primary, secondary='Cancel', *, safe_default=False):
+def actions(primary, secondary='Cancel', *, safe_default=False, danger=False):
     """Choose one of two visible actions. Plain terminals use explicit numbers."""
     with selector.keyboard() as fd:
         if fd is None:
@@ -214,10 +215,13 @@ def actions(primary, secondary='Cancel', *, safe_default=False):
                 input('  '+primary+' [Enter] > ')
                 return True
             print()
-            note(f'1  {primary}      2  {secondary}',tone='accent')
+            if danger:
+                note('1  '+primary,tone='error')
+                note('2  '+secondary,tone='accent')
+            else:note(f'1  {primary}      2  {secondary}',tone='accent')
             return input('  Choose [2] > ').strip()=='1'
         print()
-        active=1 if safe_default else 0
+        active=1 if secondary and (safe_default or danger) else 0
         labels=(primary,secondary) if secondary else (primary,)
         previous=0
         while True:
@@ -226,14 +230,16 @@ def actions(primary, secondary='Cancel', *, safe_default=False):
             buttons=[]
             for index,label in enumerate(labels):
                 text=(' › ' if index==active else '   ')+label+'  '
-                buttons.append(ink(text,'band' if index==active else 'muted'))
+                style='band' if index==active else 'muted'
+                if danger and not index:style='danger' if not active else 'error'
+                buttons.append(ink(text,style))
             if secondary is None or len(primary)+len(secondary)+14<=width():
                 print('  '+'  '.join(buttons))
                 previous=1
             else:
                 print('  '+'\n  '.join(buttons))
                 previous=2
-            hint='  ← → Choose   Enter Select' if secondary else '  Enter to return'
+            hint=action_hint(secondary)
             print(ink(selector.fit(hint,width()),'muted'),end='',flush=True)
             command=selector.read_command(fd,8)
             if command=='RESIZE':
@@ -241,9 +247,17 @@ def actions(primary, secondary='Cancel', *, safe_default=False):
                 print()
             elif command in ('UP','DOWN','TAB') and secondary:
                 active=1-active
-            elif command in ('q','quit',''):
+            elif command in ('q','quit','ESC',''):
+                if command=='ESC' and secondary=='Cancel':resume_menu()
                 print()
                 return not command and active==0
+
+
+def action_hint(secondary):
+    if not secondary:return '  Enter to return   Esc Back'
+    back='Esc Cancel' if secondary=='Cancel' else 'Esc Back'
+    full='  ← → Choose   Enter Select   '+back
+    return full if width()>=len(full) else '  ←→ Enter OK  '+back
 
 
 @dataclass
@@ -253,6 +267,7 @@ class MenuPosition:
     action: str = ''
     immediate: bool = False
     expected_updates: bool | None = None
+    uninstall_choice: int = 0
 
 
 _position = ContextVar('menu_position',default=None)
@@ -268,6 +283,15 @@ def navigation():
 def resume_menu():
     position=_position.get()
     if position:position.immediate=True
+
+
+def menu_step(run, *args, **kwargs):
+    """Esc in a setup picker drops the pending answers, not the menu session."""
+    try:
+        return run(*args, **kwargs)
+    except selector.BackRequested:
+        resume_menu()
+        return 'again'
 
 
 def continue_menu():
@@ -327,10 +351,13 @@ def show_platform(facts):
         note(label,tone='muted')
 
 
-def option(i, label, active=False, digits=1):
+def option(i, label, active=False, digits=1, *, danger=False):
     number = str(i).rjust(digits)
     code = ink(' '+number+' ','band' if active else 'accent')
     style = 'title' if active else 'plain'
+    if danger:
+        code=ink(' '+number+' ','danger' if active else 'error')
+        style='error'
     prefix = '  '+code+' '
     rows = textwrap.wrap(label, width()-digits-5, break_on_hyphens=False, break_long_words=False)
     for n,row in enumerate(rows):
@@ -395,16 +422,16 @@ def node_name(default):
         return name
     return ask_valid('Tailscale device name',default,parse)
 
-def choice(prompt, labels, default=1, *, sections=None):
+def choice(prompt, labels, default=1, *, sections=None, destructive=()):
     heading(prompt)
-    selected = selector.menu_picker(labels, default, sections or {}, ink)
+    selected = selector.menu_picker(labels, default, sections or {}, ink, destructive=destructive)
     if selected is not None:
         return selected
     for i,label in enumerate(labels,1):
         if sections and i in sections:
             print()
             if sections[i]:note(sections[i],tone='muted')
-        option(i,label,i==default,len(str(len(labels))))
+        option(i,label,i==default,len(str(len(labels))),danger=i in destructive)
     while True:
         reply=ask('Choose',str(default))
         if reply in [str(i) for i in range(1,len(labels)+1)]:
@@ -1002,14 +1029,14 @@ def status_browser(output, *, failed=False):
             gap=' ' if limit>=34 else ''
             print('  '+' '.join(ink(('› ' if i==focus else '  ')+title+gap,'band' if i==focus else 'muted')
                                   for i,title in enumerate(choices)))
-            hint='  ← → Choose   Enter Select' if len(choices)>1 else '  Enter to return'
+            hint=action_hint('Back' if len(choices)>1 else None)
             print(ink(hint,'muted'),end='',flush=True)
             command=selector.read_command(fd,8)
             if command=='RESIZE':continue
             if command in ('UP','DOWN','TAB'):
                 focus=(focus+(-1 if command=='UP' else 1))%len(choices)
                 continue
-            if command not in ('q','quit',''):continue
+            if command not in ('q','quit','ESC',''):continue
             selected='Back' if command else choices[focus]
             if selected=='Next':page+=1
             elif selected=='First':page=0
@@ -1106,8 +1133,8 @@ def sharing_options(facts, info, *, installing=False):
         if height>10:print()
         action,_,_,help_text = rows[focus]
         note(warning or help_text,tone='gold' if warning else 'plain')
-        note('↑↓  Space  Tab Next  q' if short else
-             '↑ ↓ Move   Space Change   Tab Go to Continue   Enter Select   q Cancel',tone='muted')
+        note('↑↓  Space  Tab  Esc Back' if short else
+             '↑ ↓ Move   Space Change   Tab Go to Continue   Enter Select   Esc Back',tone='muted')
         print(ink('  Options > ','accent'),end='',flush=True)
         with selector.keyboard() as fd:
             if fd is None:raise ValueError('Terminal changed. Reopen setup.')
@@ -1129,7 +1156,8 @@ def sharing_options(facts, info, *, installing=False):
                 heading('Tailscale · Device name')
                 name=node_name(name)
             else:routes.symmetric_difference_update([action])
-        elif key in ('q','quit'):
+        elif key in ('q','quit','ESC'):
+            if key=='ESC':resume_menu()
             next_page()
             return None
         elif not key:
@@ -1669,7 +1697,7 @@ def stopliga_menu(act,ssh,facts,host):
     if act=='stopliga-clear':
         note('Restore the original policy if imported, or delete the one created by this app.')
         note('Remove the saved key and settings. The app stays installed.',tone='gold')
-        if actions('Remove configuration',safe_default=True):
+        if actions('Remove configuration',danger=True):
             stopliga_call(ssh,'clear',{'revision':saved['revision']})
             note('Configuration removed.',tone='green')
         return
@@ -1769,6 +1797,7 @@ def configure(apps,facts,host,*,registry=REGISTRY,first_heading=False,ssh=None,s
         else:
             step=STEPS[key].collect(apps,facts,host,registry)
         if step is None:
+            resume_menu()
             note('Installation canceled. No changes were made.')
             return None
         plan.steps[key]=step
@@ -1833,12 +1862,13 @@ def tailscale(run,facts,host,existing=False):
         next_page()
         heading('Tailscale · '+info['hostname'])
     mode=choice('Node settings',['Keep current settings','Change name, incoming connections, subnets or exit node',
-                                        'Withdraw all routes and block incoming connections','Pause without unlinking this node','Check account and route approvals'])
+                                'Withdraw all routes and block incoming connections','Pause without unlinking this node',
+                                'Check account and route approvals'],destructive=(3,))
     if mode==5:return approval_check(run,info)
     if mode==4:
         if actions('Pause',safe_default=True):run('ts-pause')
     elif mode==3:
-        if actions('Remove',safe_default=True):run('routes')
+        if actions('Remove',danger=True):run('routes')
     elif mode==2:
         if not info['protected']:raise ValueError('External node preferences require manual review.')
         ts_advanced(run,facts,host,info,False)
@@ -1991,6 +2021,8 @@ def maintenance_choice(facts,offline,can_activate):
     tools=store_actions(facts,offline)
     position=_position.get() or MenuPosition()
     focus,action=position.focus,position.action
+    uninstall=position.uninstall_choice
+    position.uninstall_choice=0
     expected=position.expected_updates
     position.expected_updates=None
     position.focus=position.action=''
@@ -2044,7 +2076,14 @@ def maintenance_choice(facts,offline,can_activate):
         labels=[item[0] for item in items]+['Back']
         if sections:sections[len(labels)]=''
         default=next((i for i,item in enumerate(items,1) if item[1]==action),len(labels) if action else 1)
-        index=choice(title,labels,default=default,sections=sections)
+        destructive={i for i,(_,code,_) in enumerate(items,1)
+                     if code in ('purge','uninstall','removal','remove-app','dns-off','movistar-clear','stopliga-clear')}
+        if uninstall and action=='removal' and default<=len(items):
+            # Canceling a confirmation returns to the list of removal options.
+            index=default
+        else:
+            uninstall=0
+            index=choice(title,labels,default=default,sections=sections,destructive=destructive)
         action=''
         if index>len(items):continue
         item=items[index-1]
@@ -2053,8 +2092,11 @@ def maintenance_choice(facts,offline,can_activate):
         next_page()
         options=[('Uninstall and keep data','uninstall','UNINSTALL'),
                  ('Delete all installed apps and their data','purge','DELETE')]
-        selected=choice('Uninstall',[row[0] for row in options]+['Back'],default=3)
-        if selected<=len(options):return options[selected-1]
+        selected=choice('Uninstall',[row[0] for row in options]+['Back'],default=uninstall or 3,destructive=(1,2))
+        uninstall=0
+        if selected<=len(options):
+            position.uninstall_choice=selected
+            return options[selected-1]
         action,nested='removal',True
 
 
@@ -2076,9 +2118,9 @@ def local_dns_action(act,run,facts,dns_setup):
     try:
         if act in ('activate','edit-dns'):
             return dns_setup()
-        heading('Restore UniFi DNS for local devices?')
+        heading('Restore UniFi DNS for local devices?',danger=True)
         note('Check that UniFi can resolve DNS before continuing.',tone='gold')
-        if not actions('Remove',safe_default=True):return
+        if not actions('Remove',danger=True):return
         run('dns-off')
         ensure_link(facts,run('doctor'))
         note('Local devices using the gateway now use UniFi DNS.',tone='green')
@@ -2124,10 +2166,10 @@ def maintenance(ssh,run,facts,host,offline=False,dns_setup=None):
         except sp.TimeoutExpired:
             return note('Reading Movistar settings took too long. Try again shortly.',tone='gold')
         if act=='movistar-clear':
-            heading('Remove Movistar configuration?')
+            heading('Remove Movistar configuration?',danger=True)
             note('Stop TV and phone. Remove their VLANs, routes, firewall rules and saved settings.')
             note('Movistar stays installed. Internet and other apps keep their settings.',tone='gold')
-            if actions('Remove configuration',safe_default=True):
+            if actions('Remove configuration',danger=True):
                 request=json.dumps({'revision':saved['revision']}).encode()
                 if sp.run(cmd(act),input=request,timeout=240).returncode:
                     note('Removal incomplete. Check Movistar status before retrying.',tone='error')
@@ -2263,8 +2305,8 @@ def maintenance(ssh,run,facts,host,offline=False,dns_setup=None):
             note('The store will restore an imported policy or delete its own StopLiga policy.')
         if key in ('adguard','tailscale') and facts.legacy_filter:
             note('Shared Tailscale DNS will stop. Check native DNS and remote access first.',tone='gold')
-        heading('Remove '+REGISTRY.labels[key]+'?')
-        if actions('Delete',safe_default=True):
+        heading('Remove '+REGISTRY.labels[key]+'?',danger=True)
+        if actions('Delete',danger=True):
             ucg.execute(ssh,'remove-app',(key,facts.apps))
             return 'removed'
         resume_menu()
@@ -2275,8 +2317,8 @@ def maintenance(ssh,run,facts,host,offline=False,dns_setup=None):
             note('The store will restore an imported policy or delete its own StopLiga policy.',tone='gold')
         else:
             note('Back up your data and check native DNS first. UniFi settings stay in place.',tone='gold')
-        heading('Remove '+REGISTRY.label(facts.apps)+'?')
-        if actions('Delete',safe_default=True):
+        heading('Remove '+REGISTRY.label(facts.apps)+'?',danger=True)
+        if actions('Delete',danger=True):
             run('purge','--confirm','DELETE')
             return 'purged'
         resume_menu()
@@ -2293,10 +2335,10 @@ def maintenance(ssh,run,facts,host,offline=False,dns_setup=None):
         note('Remote clients using this gateway may switch to unfiltered UniFi DNS.',tone='gold')
         note('Your Tailscale account DNS settings and local AdGuard networks stay unchanged.')
         note('Removal is permanent even if the later update fails.')
-        if not actions('Remove and update',safe_default=True):return
+        if not actions('Remove and update',danger=True):return
     elif word:
-        heading(label+'?')
-        if not actions('Roll back' if act=='rollback' else word.title(),safe_default=act!='update'):
+        heading(label+'?',danger=act=='uninstall')
+        if not actions('Roll back' if act=='rollback' else word.title(),safe_default=act!='update',danger=act=='uninstall'):
             resume_menu()
             return
     if act=='update' and facts.legacy_filter:
@@ -2373,7 +2415,7 @@ def main(argv=None):
     args = sys.argv[1:] if argv is None else argv
     if args:
         if args in (['--demo-wizard'],['--demo-wizard','3']):
-            return preview_setup(len(args)>1)
+            return menu_step(preview_setup,len(args)>1)
         if args in (['--demo-menu'],['--demo-menu','adguard'],['--demo-menu','tailscale'],['--demo-menu','movistar'],['--demo-menu','stopliga']):
             brand('PREVIEW',preview=True)
             profile=args[1] if len(args)>1 else 'both'
@@ -2415,7 +2457,7 @@ def main(argv=None):
     note('Select an installed app to manage its settings.')
     with session(host,port) as ssh:
         while True:
-            result=wizard(host,port,None,ssh)
+            result=menu_step(wizard,host,port,None,ssh)
             if not return_to_catalog(result):return
             next_page()
             if result=='purged':note('All apps and the manager were removed.',tone='green')

@@ -779,5 +779,95 @@ print('COMPLETE')
         self.assertIn('Incomplete',str(w.status_summary('',failed=True)))
 
 
+class EscapeNavigation(unittest.TestCase):
+    def commands(self,*commands):
+        from contextlib import ExitStack
+        stack=ExitStack()
+        self.addCleanup(stack.close)
+        stack.enter_context(patch.object(selector,'keyboard',return_value=nullcontext(1)))
+        stack.enter_context(patch.object(selector,'read_command',side_effect=commands))
+        stack.enter_context(patch.dict(os.environ,{'TERM':'xterm-256color'},clear=True))
+        return stack.enter_context(redirect_stdout(Terminal()))
+
+    def test_standalone_escape_needs_no_return_and_arrows_are_not_back(self):
+        reader,writer=os.pipe()
+        try:
+            for keys,expected in [(b'\x1b','ESC'),(b'2\x1b','ESC'),(b'\x1b\r','ESC'),
+                                  (b'\x1b[A','UP'),(b'\x1bOB','DOWN'),(b'\x1bOC','DOWN'),
+                                  (b'\x1b[D','UP'),(b'\x1b[1;5A7\n','7')]:
+                os.write(writer,keys)
+                with redirect_stdout(io.StringIO()):self.assertEqual(selector.read_command(reader,10),expected)
+        finally:
+            os.close(reader)
+            os.close(writer)
+
+    def test_escape_keeps_catalog_open_and_clears_search(self):
+        view=self.commands('DOWN','ESC','/vpn','ESC','q')
+        self.assertIsNone(w.catalog())
+        self.assertGreaterEqual(view.getvalue().count('› 2  Tailscale'),2)
+        self.assertIn('AdGuard Home',view.getvalue().rsplit('Apps',1)[-1])
+
+    def test_escape_returns_without_installing_or_choosing_an_implicit_answer(self):
+        view=self.commands('ESC','ESC','TAB','ESC','ESC')
+        with w.navigation(),patch.object(w,'continue_menu',side_effect=AssertionError('second prompt')):
+            self.assertEqual(w.choice('App',['Install','Back']),2)
+            result=w.menu_step(w.choice,'Question',['Yes','No'])
+            self.assertTrue(w.return_to_catalog(result))
+            self.assertIsNone(selector.network_picker(['One','Two'],w.ink))
+            self.assertFalse(w.actions('Install'))
+            self.assertTrue(w.return_to_catalog('again'))
+        self.assertIn('Esc Back',view.getvalue())
+
+    def test_escape_on_details_returns_to_summary_then_previous_menu(self):
+        view=self.commands('DOWN','','ESC','ESC')
+        with w.navigation(),patch.object(w,'status_summary',return_value=[('App','Ready','green')]), \
+             patch.object(w,'display_status') as details,patch.object(w,'continue_menu') as extra:
+            w.status_browser('sample')
+            self.assertTrue(w.return_to_catalog('again'))
+            extra.assert_not_called()
+            details.assert_called_once_with('sample')
+        self.assertIn('Ready',view.getvalue().rsplit('Details',2)[-2])
+        self.assertEqual(view.getvalue().count('Ready'),3)
+
+    def test_confirmation_uses_red_and_escape_does_not_execute_a_focused_delete(self):
+        view=self.commands('UP','ESC')
+        facts=ucg.Facts('arm64',{},set(),True,apps='both',remove_one=True)
+        with w.navigation(),patch.object(w,'maintenance_choice',return_value=('Delete','remove-app','adguard')), \
+             patch.object(ucg,'execute') as execute,patch.object(w,'continue_menu') as extra:
+            w.maintenance([],None,facts,'')
+            self.assertTrue(w.return_to_catalog('again'))
+            execute.assert_not_called()
+            extra.assert_not_called()
+        text=view.getvalue()
+        self.assertLess(text.index('› Cancel'),text.index('› Delete'))
+        self.assertIn(w.ink('   Delete  ','error'),text)
+        self.assertIn(w.ink(' › Delete  ','danger'),text)
+        self.assertIn('Esc Cancel',text)
+
+    def test_removal_styles_do_not_depend_on_action_text_or_flatten_navigation(self):
+        view=self.commands('UP','UP','','2','ESC','ESC','ESC')
+        facts=ucg.Facts('arm64',{},set(),True,apps='both',unified_updates=True)
+        with w.navigation(),patch.object(selector,'catalog',side_effect=[':maintenance',':exit']) as catalog, \
+             patch.object(ucg,'execute') as execute,patch.object(w,'continue_menu') as extra:
+            # Select Uninstall, then delete all. Esc must not run anything.
+            w.maintenance([],None,facts,'',offline=True)
+            self.assertTrue(w.return_to_catalog('again'))
+            self.assertEqual(w.maintenance_choice(facts,True,False)[1],'exit')
+            self.assertEqual(catalog.call_args.kwargs['initial'],':maintenance')
+            extra.assert_not_called()
+            execute.assert_not_called()
+        text=view.getvalue()
+        self.assertGreaterEqual(text.count('Delete all installed apps and their data'),2)
+        self.assertIn('48;5;124m  › 2  Delete',text)
+
+    def test_danger_confirmation_defaults_to_cancel_without_color(self):
+        view=self.commands('','DOWN','')
+        with patch.dict(os.environ,{'NO_COLOR':''}):
+            self.assertFalse(w.actions('Remove configuration',danger=True))
+            self.assertTrue(w.actions('Remove configuration',danger=True))
+        self.assertNotIn('\x1b[1;',view.getvalue())
+        self.assertIn('› Cancel',view.getvalue())
+
+
 if __name__=='__main__':
     unittest.main()

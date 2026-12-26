@@ -602,6 +602,7 @@ class GuidedTailscale(unittest.TestCase):
         self.assertIn('Share 172.30.0.16/28',text)
         self.assertEqual(self.options('SPACE','TAB','')[0],{})
         self.assertIsNone(self.options('q')[0])
+        self.assertIsNone(self.options('DOWN','SPACE','ESC')[0])
 
     def test_lan_and_exit_require_incoming(self):
         picked,text=self.options('DOWN','SPACE','DOWN','DOWN','SPACE','DOWN','SPACE','TAB','')

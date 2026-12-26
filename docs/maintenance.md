@@ -16,7 +16,9 @@ Choose an **Available** app, review its settings and select **Install**. The loc
 
 ## Manage installed apps
 
-Select an **Installed** app to open its settings. **Back** returns to the previous menu. When the terminal reports a new size, the menu adjusts without losing your selection. Deleting the last app also removes the manager.
+Select an **Installed** app to open its settings. **Esc** goes back in interactive menus and cancels confirmations. In the catalog it clears a search without quitting. Use **q** or **Exit** to quit. When the terminal reports a new size, the menu adjusts without losing your selection.
+
+Removal options appear in red when colors are enabled. Confirmations start on **Cancel**. Deleting the last app also removes the manager.
 
 On UniFi Debug consoles that report no size, the menu measures the screen when it opens. Reopen `unifistore` if that console changes size. If the console does not respond, use the numbered options.
 

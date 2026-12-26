@@ -124,7 +124,9 @@ def reenable(facts,run):
         w.note('Resume filtering for the last selected devices or networks.')
     else:
         scopes=initial_dns_scopes()
-        if not scopes:return
+        if not scopes:
+            w.resume_menu()
+            return
     ucg.execute([],'lan-preview',scopes)
     if w.actions('Enable',safe_default=True):
         apply_dns(scopes,facts,run)
@@ -386,7 +388,7 @@ def session(installed,add,new=None):
     restart_files={} if installed else None
     while True:
         release=(D/'current').resolve()
-        result=wizard(installed,add,new,restart_files=restart_files)
+        result=w.menu_step(wizard,installed,add,new,restart_files=restart_files)
         add,new=False,None
         if not w.return_to_catalog(result):return
         if result=='purged':
