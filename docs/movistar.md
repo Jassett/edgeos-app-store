@@ -4,6 +4,8 @@ Independent implementation for Movistar Spain, informed by [Heriberto (@ghosthvj
 
 **Install applies the settings immediately.** The selected services start again after reboot. This feature still needs validation with a real provider, decoder and phone. Use a spare Movistar Spain line with Internet already working on VLAN 6. Back up UniFi and keep local admin access.
 
+If you see **Unsupported connection**, the gateway did not detect an active Internet port on VLAN 6. Keep your current Internet settings. Press **Enter** on **Back** or press **Esc** to return to the catalog. Setup makes no changes. To explore the wizard with another provider, [try the offline demo](#try-the-menu-offline).
+
 ## Set up TV or phone
 
 1. Open [the installer](installation.md) and choose **Movistar Triple VLAN**. You can install it on its own.

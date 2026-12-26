@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.7.10](https://github.com/jcastro/unifi-app-store/releases/tag/v1.7.10) · 2026-12-26
+
+**Movistar Triple VLAN now explains why setup cannot continue**
+
+- If the gateway cannot find an active Internet port on VLAN 6, the installer keeps the explanation on screen. It leaves your connection and installed apps unchanged.
+- Choose **Back** with **Enter** or press **Esc** to return to the catalog. You can resize the terminal while reading the message.
+- A failed network check, a missing IPv4 route and a missing eligible LAN each show a separate message.
+- To update from 1.7.9, open **Maintenance → Check for store updates → Update**, or let automatic updates install the release.
+
 ## [1.7.9](https://github.com/jcastro/unifi-app-store/releases/tag/v1.7.9) · 2026-12-26
 
 **A responsive terminal menu and simpler preferences**

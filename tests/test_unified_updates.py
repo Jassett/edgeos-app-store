@@ -38,10 +38,10 @@ class StoreUpdates(unittest.TestCase):
             (self.root/flag).touch()
 
     def archive(self, versions=None, corrupt=None):
-        self.target = self.root/'UniFi-App-Store-1.7.9.zip'
+        self.target = self.root/'UniFi-App-Store-1.7.10.zip'
         data = compat.BUNDLED_VERSIONS if versions is None else versions
         source = {
-            'ucg.py': b'VERSION = "1.7.9"', 'install.sh': b'version=1.7.9',
+            'ucg.py': b'VERSION = "1.7.10"', 'install.sh': b'version=1.7.10',
             'compat.py': ('BUNDLED_VERSIONS = '+json.dumps(data)+'\nraise SystemExit(90)').encode(),
             'router.py': b'menu', 'gateway/open': b'open', 'gateway/manage': b'manage',
             'gateway/updates.py': b'updates', 'helper/ucg-arm64': (ROOT/'helper/ucg-arm64').read_bytes()[:64],
@@ -62,7 +62,7 @@ class StoreUpdates(unittest.TestCase):
         files = {'components':scope,'architecture':'arm64','manage':'old','updates.py':'old',
                  'open':'old','ui/router.py':'old','ui/ucg.py':'old','ui/install.sh':'old',
                  'ui/compat.py':'old'}
-        parts = ['UniFi Gateway 1.7.8','arm64']
+        parts = ['UniFi Gateway 1.7.9','arm64']
         for key in keys:
             if key in NETWORK:
                 parts.append('Local '+key+' 0.1.0')
@@ -82,6 +82,11 @@ class StoreUpdates(unittest.TestCase):
         up.refresh_manifest(folder,files)
         return folder
 
+    def test_two_digit_patch_updates_use_numeric_order(self):
+        self.assertTrue(up.available('1.7.9','1.7.10'))
+        self.assertFalse(up.available('1.7.10','1.7.9'))
+        self.assertFalse(up.available('1.7.10','1.7.10'))
+
     def test_release_updates_all_and_only_installed_apps(self):
         self.archive()
         self.assertEqual(up.bundled_versions((ROOT/'compat.py').read_bytes()),compat.BUNDLED_VERSIONS)
@@ -90,7 +95,7 @@ class StoreUpdates(unittest.TestCase):
                 installed = self.installation(scope,keys)
                 target = self.root/scope
                 target.mkdir()
-                up.stage_manager(installed,self.target,'1.7.9',target)
+                up.stage_manager(installed,self.target,'1.7.10',target)
                 files = up.inventory(target)
                 self.assertEqual((target/'components').read_text(),scope)
                 self.assertEqual({x for x in files if x.startswith('local/')},
@@ -116,7 +121,7 @@ class StoreUpdates(unittest.TestCase):
             dest = self.root/str(i)
             dest.mkdir()
             with self.subTest(data=data,corrupt=corrupt), self.assertRaises(ValueError):
-                up.stage_manager(installed,self.target,'1.7.9',dest)
+                up.stage_manager(installed,self.target,'1.7.10',dest)
             up.inventory(installed)
         for body in (b'',b'{}',b'BUNDLED_VERSIONS = {"a":"1.0.0","a":"1.1.0"}',
                      b'BUNDLED_VERSIONS = {}\nBUNDLED_VERSIONS = {}'):
