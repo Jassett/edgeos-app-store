@@ -21,7 +21,16 @@ REC_STATUS=/run/ucgf-recovery.status
 die() { echo "ERROR: $*" >&2; exit 1; }
 log() { echo "· $*"; }
 need() { local i; for i; do command -v "$i" >/dev/null || die "Missing $i"; done; }
-lock() { exec 9>/run/ucg-fiber.lock; flock -n 9 || die 'Another operation is in progress'; }
+lock() {
+    # A scheduled health check owns this lock for a few seconds. Only wait
+    # for views. Never queue a change based on possibly outdated settings.
+    local options=(-n)
+    case "${1:-}" in
+        stopliga-info|stopliga-status|movistar-info) options=(-w 8) ;;
+    esac
+    exec 9>/run/ucg-fiber.lock
+    flock "${options[@]}" 9 || die 'Another operation is in progress'
+}
 owned() { [[ -f $1 && ! -L $1 ]] && grep -Fxq "$SIG" "$1"; }
 marked() { [[ -f $D/owner && ! -L $D/owner && ! -L $D && $(<"$D/owner") == "$SIG" ]]; }
 APPS=both
@@ -1857,13 +1866,13 @@ case "${1:-}" in
 esac
 case "${1:-}" in
     stopliga-info|stopliga-edit|stopliga-sync|stopliga-clear|stopliga-options|stopliga-status)
-        lock
+        lock "$1"
         startup_check local stopliga >/dev/null
         check_unit_files ucgf-app-stopliga.service
         cmp -s "$UNITS/ucgf-app-stopliga.service" "$C/local/stopliga.service" || die 'Repair StopLiga first'
         /usr/bin/python3 -IB "$C/local/stopliga.py" "${1#stopliga-}" ;;
     movistar-info|movistar-edit|movistar-check|movistar-clear)
-        lock
+        lock "$1"
         startup_check local movistar >/dev/null
         ms=(/usr/bin/python3 -IB "$C/local/movistar.py")
         if [[ $1 == movistar-info ]]; then "${ms[@]}" info; exit; fi

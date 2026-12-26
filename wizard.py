@@ -1506,6 +1506,17 @@ def stopliga_key():
             raise ValueError('Use a private terminal with hidden input for the API key.') from None
 
 
+class AppMenuError(ValueError):
+    """A message safe to display when an app command could not finish."""
+
+
+def app_command_error(stderr, fallback):
+    reason = (stderr or b'').decode(errors='replace').strip()
+    if reason == 'ERROR: Another operation is in progress':
+        return AppMenuError('The store is busy. Try again in a few seconds.')
+    return AppMenuError(fallback)
+
+
 def stopliga_call(ssh, action, request=None):
     """The source is bundled with the installer. Only stdin carries credentials."""
     if action in ('inspect','devices','preview'):
@@ -1517,8 +1528,11 @@ def stopliga_call(ssh, action, request=None):
                     capture_output=True,timeout=125)
     if result.returncode:
         reason = result.stderr.decode(errors='replace').strip()
-        raise ValueError(reason if reason.startswith('StopLiga · ') and reason.isprintable()
-                         and len(reason)<200 else 'Could not complete StopLiga setup. Check Network and the key.')
+        if reason.startswith('StopLiga · ') and reason.isprintable() and len(reason)<200:
+            raise AppMenuError(reason)
+        fallback = ('Could not read StopLiga status. Open Status and diagnostics.'
+                    if action in ('info','status') else 'Could not complete StopLiga setup. Check Network and the key.')
+        raise app_command_error(result.stderr, fallback)
     if action in ('inspect','info','options','devices','preview'):
         return json.loads(result.stdout)
     return result.stdout.decode().strip()
@@ -2082,7 +2096,12 @@ def maintenance(ssh,run,facts,host,offline=False,dns_setup=None):
     if act=='add':return 'add:'+word
     next_page()
     if act.startswith('stopliga-'):
-        return stopliga_menu(act,ssh,facts,host)
+        try:
+            return stopliga_menu(act,ssh,facts,host)
+        except AppMenuError as exc:
+            return note(str(exc),tone='gold')
+        except sp.TimeoutExpired:
+            return note('StopLiga took too long. Check its status before trying again.',tone='gold')
     if act=='movistar-upgrade':
         note('Use the latest installer. Choose Updates → Update and keep selected apps and data.')
         note('Your saved plan stays off until you apply it in the Movistar menu.')
@@ -2096,7 +2115,14 @@ def maintenance(ssh,run,facts,host,offline=False,dns_setup=None):
             if sp.run(cmd(act),timeout=60).returncode:
                 note('Check the last Movistar message before retrying.',tone='gold')
             return
-        saved=json.loads(sp.check_output(cmd('movistar-info'),timeout=30))
+        try:
+            saved=json.loads(sp.check_output(cmd('movistar-info'),stderr=sp.PIPE,timeout=30))
+        except sp.CalledProcessError as exc:
+            if exc.returncode==255:raise
+            message=app_command_error(exc.stderr,'Could not read Movistar settings. Open Status and diagnostics.')
+            return note(str(message),tone='gold')
+        except sp.TimeoutExpired:
+            return note('Reading Movistar settings took too long. Try again shortly.',tone='gold')
         if act=='movistar-clear':
             heading('Remove Movistar configuration?')
             note('Stop TV and phone. Remove their VLANs, routes, firewall rules and saved settings.')
