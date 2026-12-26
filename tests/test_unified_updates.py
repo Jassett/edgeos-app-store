@@ -134,12 +134,12 @@ class StoreUpdates(unittest.TestCase):
                 self.assertEqual(up.schedule(),'both' if set(keys)&up.NAMES.keys() else 'manager')
                 facts=compat.Facts('arm64',{},set(),True,apps=scope,manager_updates=True,
                                    unified_updates=True,updates=True,manager_auto=True,app_auto=True)
-                items=wizard.store_actions(facts,True)[':updates'][1]
-                self.assertEqual(items[0],('Automatic updates · On','automatic',''))
-                self.assertEqual(sum('Automatic' in label for label,_,_ in items),1)
-                self.assertIn('manager',[action for _,action,_ in items])
+                tools=wizard.store_actions(facts,True)
+                self.assertEqual(tools[':automatic'],('Automatic updates · On',None))
+                self.assertNotIn(':updates',tools)
+                self.assertIn('manager',[action for _,action,_ in tools[':maintenance'][1]])
                 facts.unified_updates=False
-                self.assertFalse(any(action=='automatic' for _,action,_ in wizard.store_actions(facts,False)[':updates'][1]))
+                self.assertNotIn(':automatic',wizard.store_actions(facts,False))
 
     def test_disabled_or_mixed_flags_do_not_contact_providers(self):
         (self.base/'components').write_text('adguard+movistar+stopliga+tailscale')

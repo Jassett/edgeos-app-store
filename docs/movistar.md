@@ -13,7 +13,7 @@ Independent implementation for Movistar Spain, informed by [Heriberto (@ghosthvj
 
 ## Test a routing refresh
 
-1. If Movistar is already installed, rerun the [installer](installation.md) and choose **Updates → Update and keep selected apps and data**. Keep local access. TV or phone may briefly disconnect during the update.
+1. If Movistar is already installed, rerun the [installer](installation.md) and choose **Update and keep selected apps and data** under **Maintenance** or, on older installations, **Updates**. Keep local access. TV or phone may briefly disconnect during the update.
 2. Open **unifistore → Movistar Triple VLAN → Check network setup**. Test the services you use.
 3. If you have WireGuard, wait for a peer to reconnect or reconnect a spare peer. Keep your management connection active. Repeat the checks immediately and after five minutes. Check live TV, replay, calls in both directions and Internet access.
 
@@ -33,7 +33,7 @@ The app leaves the Internet VLAN, PPPoE, default route, DNS and LAN DHCP setting
 
 ## Upgrade a saved 1.6.0 plan
 
-Open the [current installer](installation.md) and choose **Updates → Update and keep selected apps and data**. Then choose **Movistar Triple VLAN → Review and apply saved settings → Apply**. Old plans stay inactive until you apply them. You can also remove the saved configuration.
+Open the [current installer](installation.md) and choose **Update and keep selected apps and data** under **Maintenance** or, on older installations, **Updates**. Then choose **Movistar Triple VLAN → Review and apply saved settings → Apply**. Old plans stay inactive until you apply them. You can also remove the saved configuration.
 
 ## Try the menu offline
 

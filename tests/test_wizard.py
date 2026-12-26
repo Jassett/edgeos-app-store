@@ -41,10 +41,10 @@ class Wizard(unittest.TestCase):
                 with self.subTest(app=app,manager=manager):
                     f=facts(state+('UCG_APP_AUTO=1\n' if app else '')+
                             ('UCG_MANAGER_AUTO=1\n' if manager else ''))
-                    items=w.store_actions(f,True)[':updates'][1]
-                    self.assertEqual(items[0],('Automatic updates · '+('On' if app and manager else 'Off'),'automatic',''))
-                    self.assertEqual([x[1] for x in items],['automatic','manager','apps'])
-                    self.assertFalse(any('frequency' in x[0] for x in items))
+                    tools=w.store_actions(f,True)
+                    self.assertEqual(tools[':automatic'],('Automatic updates · '+('On' if app and manager else 'Off'),None))
+                    self.assertEqual(list(tools),[':automatic',':status',':maintenance',':exit'])
+                    self.assertFalse(any('frequency' in x[0] for x in tools.values()))
 
     def test_schedule_commands_remain_compatible(self):
         for action in ('manager-on','manager-off','updates-on','updates-off'):

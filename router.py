@@ -77,7 +77,7 @@ def panel_details(new_password=None):
     else:
         print()
         w.note('Certificate SHA-256 fingerprint',tone='muted')
-        print('  '+hashlib.sha256(der).hexdigest().upper())
+        w.note(hashlib.sha256(der).hexdigest().upper())
         w.note('Compare it with the browser fingerprint before signing in.',tone='muted')
 
 def apply_dns(scopes,before,run):
@@ -176,7 +176,9 @@ def edit_dns():
     w.note('Choose which devices or networks use AdGuard on port 53.')
     chosen=w.selector.network_picker([v.split('=')[1] for v in entries],w.ink,
                                      initial=[entries.index(v) for v in current])
-    if chosen is None:return
+    if chosen is None:
+        w.resume_menu()
+        return
     scopes=[entries[i] for i in chosen]
     w.next_page()
     w.heading('AdGuard Home','LOCAL DNS')
@@ -196,6 +198,7 @@ def edit_dns():
         ucg.execute([],'edit-dns',(hashlib.sha256(raw).hexdigest(),*scopes))
         w.note('Local DNS networks updated.',tone='green')
         w.show_dhcp([],scopes)
+    else:w.resume_menu()
 
 
 def maintenance(run,facts,host,installed):
@@ -378,6 +381,7 @@ def detached_catalog(files):
         w.note('Setup stopped. Check internet access and try again, or press q to quit.',tone='gold')
 
 
+@w.navigation()
 def session(installed,add,new=None):
     restart_files={} if installed else None
     while True:

@@ -101,11 +101,34 @@ def visual_terminal():
 
 
 reserved_rows = 0
+frame = None
+
+
+def terminal_size():
+    # SSH clients sometimes export stale COLUMNS and LINES. Prefer the actual PTY.
+    try:
+        size = os.get_terminal_size(sys.stdout.fileno())
+        if size.columns > 0 and size.lines > 0:
+            return size
+    except (AttributeError, OSError, ValueError):
+        pass
+    return shutil.get_terminal_size((80,24))
+
+
+def content_width(columns):
+    return max(1, min(120, columns - 2))
 
 
 def viewport():
-    cols, lines = shutil.get_terminal_size((80,24))
+    cols, lines = terminal_size()
     return os.terminal_size((cols,max(1,lines-reserved_rows)))
+
+
+def menu_size(minimum):
+    cols, lines = viewport()
+    if frame:
+        lines = max(minimum, lines - frame.used)
+    return os.terminal_size((cols,lines))
 
 
 @contextmanager
@@ -145,7 +168,19 @@ def read_command(fd, cap):
     """Support plain numbers as well as arrows, even on a minimal SSH terminal."""
     value = ''
     decoder = codecs.getincrementaldecoder('utf-8')('ignore')
+    if frame and frame.pending:
+        value, frame.pending = frame.pending, ''
+        print(fit(value,cap),end='',flush=True)
     while True:
+        if frame:
+            # Only wait for geometry while a menu is open. Do not restart a
+            # command or run terminal I/O in a signal handler on SIGWINCH.
+            ready = select.select([fd],[],[],0.25)[0]
+            if frame.refresh():
+                frame.pending = value
+                return 'RESIZE'
+            if not ready:
+                continue
         key = os.read(fd,1)
         if key in (b'',b'\x04'):raise EOFError
         if key==b'\x03':raise KeyboardInterrupt
@@ -227,32 +262,40 @@ def compact(picker, ink, keys, width, size, message):
 
 def storefront(picker, ink, keys, columns, height, message):
     """The same numbered catalog before and after the first installation."""
-    width = max(24, min(84, columns-2))
+    width = content_width(columns)
     hits = picker.matches()
     tools = len(picker.tools) if not picker.query else 0
-    # Leave space for the heading, section break, navigation and input line.
-    room = max(1, height-9-(1 if message else 0))
-    details = width >= 58 and len(hits) + 2*(len(hits)-tools) <= room
-    size = max(1, room)
+    # On a short console, spend the available rows on choices, not padding.
+    roomy = height >= 17
+    room = height - (9 if roomy else 5) - bool(message)
+    size = max(1,room)
+    if not roomy and len(hits)==size+1:size+=1
+    details = roomy and width >= 58 and len(hits) + 2*(len(hits)-tools) <= size
     shown, page, pages = picker.page(size)
-    title = 'Apps' + (f'   {page}/{pages}' if pages>1 else '')
+    only_tools = bool(shown and shown[0] in picker.tools)
+    title = ('Preferences' if only_tools else 'Apps') + (f'   {page}/{pages}' if pages>1 else '')
     if picker.query:
         title = fit('Apps  /  '+picker.query, max(6, width-21))
     hint = 'Choose one app' if not picker.tools else 'Install or manage'
-    rows = ['', '  '+ink(title,'accent')+ink(hint.rjust(width-len(title)-2),'muted'), '']
+    if only_tools or len(title)+len(hint)+4 > width:hint=''
+    rows = ['  '+ink(fit(title,width-2),'accent')+ink(hint.rjust(width-len(title)-2),'muted')]
+    if roomy:rows = ['', *rows, '']
     digits = len(str(len(picker.numbers)))
-    section = False
+    section = only_tools
     for i, key in enumerate(shown):
         active = keys and i == picker.focus % size
         tool = key in picker.tools
         if tool and not section:
-            rows.append(ink('  Store','accent'))
+            if roomy and rows[-1] and pages==1:rows.append('')
+            rows.append(ink('  Preferences','accent'))
             section = True
         name = picker.tools[key] if tool else picker.apps[key].name
         state = '' if tool else picker.states.get(key,'Available')
         lead = ('  › ' if active else '    ')+picker.numbers[key].rjust(digits)+'  '
         limit = width-len(lead)-2
-        label = fit(name, max(3,limit-len(state)-1))
+        if width < 40 and tool:
+            name = name.replace('Status and diagnostics','Status').replace('Automatic updates','Auto updates')
+        label = fit(name, max(1,limit-len(state)-1))
         left = lead + label
         right = state.rjust(width-len(left)-2)+'  '
         if active:
@@ -268,10 +311,11 @@ def storefront(picker, ink, keys, columns, height, message):
         rows.append(ink('  No results. / show all','gold'))
     if message:
         rows.append(ink(fit('  '+message,width),'gold'))
-    if pages>1 or picker.query:
+    if roomy and (pages>1 or picker.query):
         rows.append(ink(fit('  n/p pages   /text search   / show all',width),'muted'))
-    rows.append('')
+    if roomy:rows.append('')
     hints = '↑ ↓ Move   Enter Select   q Quit' if keys else 'Number or name   q Quit'
+    if keys and width < 35:hints='↑↓ Move  Enter OK  q Quit'
     rows.append(ink(fit('  '+hints,width),'muted'))
     return rows, size
 
@@ -373,10 +417,13 @@ def menu_picker(labels, default, sections, ink):
         error = False
         digits = len(str(len(labels)))
         while True:
-            dims = viewport()
-            width = max(1, min(84, dims.columns - 2))
+            dims = menu_size(5)
+            width = content_width(dims.columns)
             if width < 24 or dims.lines < 5:
-                return None
+                if not frame:return None
+                frame.refresh()
+                last = None
+                continue
             grouped = len(labels) + len(sections) + 5 <= dims.lines
             spacing = grouped and len(labels) + 2*len(sections) + 5 <= dims.lines
             size = len(labels) if grouped else min(len(labels), dims.lines - 3)
@@ -396,12 +443,13 @@ def menu_picker(labels, default, sections, ink):
                     room -= sum(1+int(spacing and bool(name)) for k,name in sections.items() if k>i)
                 if len(parts) > room:
                     parts = parts[:room]
-                    parts[-1] = fit(parts[-1], width - len(prefix) - 1) + '…'
+                    parts[-1] = parts[-1][:width-len(prefix)-1] + '…'
                 first = prefix + parts[0]
                 rows.append(ink(first.ljust(width) if active else first, 'focus' if active else 'plain'))
                 rows.extend(ink(' '*len(prefix) + part, 'title' if active else 'plain')
                             for part in parts[1:])
             hint = '  ↑ ↓ Move   Enter Select   1–%d Jump' % len(labels)
+            if width<len(hint):hint='  ↑↓ Move  Enter Select'
             if error:
                 hint = '  Enter a number from 1 to %d.' % len(labels)
             if len(rows)+5 < dims.lines:rows.append('')
@@ -412,6 +460,9 @@ def menu_picker(labels, default, sections, ink):
             print(ink(f'  Choose [{focus}] > ', 'accent'), end='', flush=True)
             last = (dims, len(rows))
             command = read_command(fd, 8)
+            if command == 'RESIZE':
+                last = None
+                continue
             error = False
             if command in ('UP', 'DOWN'):
                 focus = (focus - 1 + (1 if command == 'DOWN' else -1)) % len(labels) + 1
@@ -419,6 +470,9 @@ def menu_picker(labels, default, sections, ink):
                 print()
                 return int(command) if command else focus
             elif command in ('q', 'quit'):
+                if labels[-1] == 'Back':
+                    print()
+                    return len(labels)
                 raise KeyboardInterrupt
             else:
                 error = True
@@ -443,11 +497,10 @@ def catalog(ink, apps=APPLICATIONS, bundles=BUNDLES, *, preview=False, registry=
     last = None
     with keyboard() as fd:
         while True:
-            dimensions = viewport()
+            dimensions = menu_size(7)
             rows,size = draw(picker,ink,fd is not None,*dimensions,message)
-            message = ''
             # Redraw only the checklist region. No alternate screen, no hidden cursor.
-            if last and last[0]==dimensions and last[1]+1<dimensions.lines:
+            if last and last[0]==dimensions and last[1]+1<=dimensions.lines:
                 print('\r\033['+str(last[1])+'A\033[J',end='')
             print('\n'.join(rows))
             prompt = ink('  App > ' if single else '  Selected > ','accent')
@@ -456,7 +509,11 @@ def catalog(ink, apps=APPLICATIONS, bundles=BUNDLES, *, preview=False, registry=
             else:
                 print(prompt,end='',flush=True)
                 command = read_command(fd,max(8,min(70,dimensions.columns-18)))
+                if command == 'RESIZE':
+                    last = None
+                    continue
                 last = (dimensions,len(rows))
+            message = ''
             if command in ('q','quit'):
                 if fd is not None:print()
                 if not tools:print('  Canceled before installation.')
@@ -503,14 +560,15 @@ def network_picker(labels, ink, *, initial=None, noun='network', limit=16):
     previous = None
     with keyboard() as fd:
         while True:
-            width, height = viewport()
-            width = max(22, min(84, width - 2))
+            width, height = menu_size(8)
+            width = content_width(width)
             roomy = width >= 53 and height >= 17
             # Text-only consoles have no arrow keys to reach a second page.
-            size = len(labels) if fd is None else max(1, height - (13 if roomy else 10))
+            size = len(labels) if fd is None else max(1, height - (10 if roomy else 7))
             start = max(0, min(focus,len(labels)) - 1) // size * size
             rows = [''] if roomy else []
             title = 'All networks' if initial is None else ('All configured networks' if noun=='network' else 'All listed '+noun+'s')
+            if width<40:title='All'
             for i in [0, *range(start + 1, min(start + size, len(labels)) + 1)]:
                 active = chosen == all_ids if i == 0 else i - 1 in chosen
                 mark = '[x]' if active else '[-]' if i == 0 and chosen else '[ ]'
@@ -525,6 +583,8 @@ def network_picker(labels, ink, *, initial=None, noun='network', limit=16):
                                      'band' if focus==proceed else 'accent'))
                 if roomy:rows.append('')
             hint = '↑ ↓ Move   Space Toggle   Tab Go to Continue   Enter Select' if fd is not None else 'Enter Keep   Or type numbers, e.g. 1,3'
+            if fd is not None and width < 61:
+                hint = '↑↓ Move  Space Toggle  Tab Next' if width >= 34 else '↑↓  Space Toggle  Tab Next'
             rows += [ink(fit('  '+hint,width),'muted'),
                      ink(fit('  a Advanced   q Cancel' if initial is None else '  q Cancel',width),'muted')]
             if message:
@@ -538,6 +598,9 @@ def network_picker(labels, ink, *, initial=None, noun='network', limit=16):
             else:
                 print(prompt,end='',flush=True)
                 command = read_command(fd,max(8,min(70,width-16)))
+                if command == 'RESIZE':
+                    previous = None
+                    continue
                 previous = (width,height,len(rows))
             message = ''
             if command == 'TAB':

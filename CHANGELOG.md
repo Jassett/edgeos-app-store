@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.7.9](https://github.com/jcastro/unifi-app-store/releases/tag/v1.7.9) · 2026-12-26
+
+**A responsive terminal menu and simpler preferences**
+
+- **Resize the terminal** while using a menu. The header, options and controls adjust when the terminal reports a new size. Focus and network selections stay in place.
+- **Preferences → Automatic updates** shows the saved setting for the store and all installed apps. Enable or disable it directly and return to the same row.
+- **Back** returns to the previous menu. AdGuard Home and Tailscale now distinguish an unsuccessful update check from a confirmed up-to-date installation.
+- **Status and diagnostics** opens a short service summary. Choose **Details** for the full report. **Maintenance** groups manual store updates, repair, rollback and removal.
+- **Upgrade from 1.7.8** using **Updates → Manager updates → Check for stable updates → Update**. The update keeps app settings. On 1.7.9 use **Maintenance → Check for store updates**.
+
 ## [1.7.8](https://github.com/jcastro/unifi-app-store/releases/tag/v1.7.8) · 2026-12-26
 
 **One automatic update setting for the store and every installed app**

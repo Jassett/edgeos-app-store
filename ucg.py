@@ -28,7 +28,7 @@ from profile_import import load_profile, merge, enabled_ids
 ROOT = Path(__file__).resolve().parent
 CACHE = ROOT / ".cache"
 GATEWAY = ROOT / "gateway"
-VERSION = "1.7.8"
+VERSION = "1.7.9"
 generated_password = None
 HELPER_SHA = PLATFORMS["arm64"].helper_digest
 FILTERS = [
@@ -543,17 +543,25 @@ def ts_info(output):
     return obj
 
 
-def execute(ssh, action, args=(), data=None, *, status_view=None):
+def execute(ssh, action, args=(), data=None, *, status_view=None, capture_errors=False):
     cmd = ["bash", "-s", "--", "doctor", *args] if action == "doctor" else [REMOTE, action, *args]
     if action=='updates-check' and args:
         output=sp.check_output(transport(ssh,cmd),text=True,timeout=140)
-        print(output,end='',flush=True)
-        return any(line.startswith(args[0]+' · ') and line.endswith(' · update available')
-                   for line in output.splitlines())
+        version=r'v?[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}'
+        reports=[line for line in output.splitlines() if line.startswith(args[0]+' · ')]
+        match=re.fullmatch(re.escape(args[0])+rf' · local ({version}) · stable ({version}) · (update available|up to date)',
+                           reports[0]) if len(reports)==1 else None
+        if not match:
+            raise ValueError('Could not confirm the app update status.')
+        installed,latest,result=match.groups()
+        print('Installed · '+installed+'   Latest stable · '+latest,flush=True)
+        return result=='update available'
     if action=='manager-check':
         output=sp.check_output(transport(ssh,cmd),text=True,timeout=140)
-        print(output,end='',flush=True)
         match=re.search(r'^Stable manager update available · ([0-9]+\.[0-9]+\.[0-9]+)$',output,re.M)
+        if not match and not re.search(r'^(?:No newer stable version|No stable version published yet|Manager [0-9.]+ requires manual review)\.$',output,re.M):
+            raise ValueError('Could not confirm the store update status.')
+        print(output,end='',flush=True)
         return match[1] if match else None
     if action=='ts-check':
         result=json.loads(sp.check_output(transport(ssh,cmd),timeout=30))
@@ -569,10 +577,11 @@ def execute(ssh, action, args=(), data=None, *, status_view=None):
         return ts_info(sp.check_output(transport(ssh,cmd),timeout=30))
     if action=='status' and status_view is not None:
         # Only the read-only status command is buffered. Login and error streams stay live.
-        proc=sp.run(transport(ssh,cmd),input=data,stdout=sp.PIPE)
+        proc=sp.run(transport(ssh,cmd),input=data,stdout=sp.PIPE,
+                    **({'stderr':sp.STDOUT} if capture_errors else {}))
         output=proc.stdout.decode(errors='replace')
         if proc.returncode:
-            print(output,end='',flush=True)
+            if not capture_errors:print(output,end='',flush=True)
             proc.check_returncode()
         return status_view(output)
     if action in ("repair", "uninstall", "purge"):

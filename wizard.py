@@ -2,6 +2,7 @@
 """UniFi Gateway wizard for the admin computer."""
 from __future__ import annotations
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 import hashlib
 import io
@@ -13,6 +14,7 @@ import json
 import os
 import re
 import secrets
+import select
 import shutil
 import socket
 import ssl
@@ -55,27 +57,51 @@ def ink(text, style='title', *, stream=None):
 
 
 def width():
-    return max(28, min(84, shutil.get_terminal_size((80,24)).columns - 2))
+    return max(24, selector.content_width(selector.terminal_size().columns))
+
+
+def _text(text, pad=2, tone='plain'):
+    for row in textwrap.wrap(text, max(1,width()-pad),break_on_hyphens=False,break_long_words=False):
+        yield ' '*pad+ink(row,tone)
+
+
+def _pair(left, right, shade, space=False):
+    if space and (not selector.frame or selector.viewport().lines >= 14):
+        yield ''
+    gap = width()-len(left)-len(right)
+    if right and gap >= 2:
+        yield ink(left,shade)+' '*gap+ink(right,'muted')
+    else:
+        yield from _text(left.lstrip(),len(left)-len(left.lstrip()),shade)
+        if right:yield from _text(right)
+
+
+def _detail(label, value, tone):
+    prefix = '  '+label+' · '
+    if len(prefix)+len(value)>width():
+        yield from _text(label,tone='muted')
+        yield from _text(value,tone=tone)
+    else:
+        yield ink(prefix,'muted')+ink(value,tone)
+
+
+def block(render, *args):
+    # Remember only presentation data on the current page. Never replay a
+    # gateway action, password prompt, subprocess or previous menu on resize.
+    view=selector.frame
+    if view and view.stream is sys.stdout:
+        view.blocks.append((render,args))
+        view.draw(render,args)
+    else:
+        for line in render(*args):print(line)
 
 
 def pair(left, right, shade='accent'):
-    gap = width()-len(left)-len(right)
-    if len(left)>width():
-        note(left.lstrip(),len(left)-len(left.lstrip()),shade)
-        if right:note(right)
-    elif not right:
-        print(ink(left,shade))
-    elif gap >= 2:
-        print(ink(left,shade)+' '*gap+ink(right,'muted'))
-    else:
-        print(ink(left,shade))
-        if right:
-            note(right)
+    block(_pair,left,right,shade)
 
 
 def heading(title, tag=''):
-    print()
-    pair('  '+title,tag,'accent')
+    block(_pair,'  '+title,tag,'accent',True)
 
 
 def app_heading(profile, key, *, advanced=False, registry=REGISTRY):
@@ -87,99 +113,199 @@ def app_heading(profile, key, *, advanced=False, registry=REGISTRY):
 
 
 def note(text, pad=2, tone='plain'):
-    for row in textwrap.wrap(text, max(18,width()-pad),break_on_hyphens=False,break_long_words=False):
-        print(' '*pad+ink(row,tone))
+    block(_text,text,pad,tone)
 
 
 def detail(label, value, tone='title'):
     """Keep long URLs and credentials intact, including on narrow consoles."""
-    prefix = '  '+label+' · '
-    if len(prefix)+len(value)>width():
-        note(label,tone='muted')
-        note(value,tone=tone)
-    else:
-        print(ink(prefix,'muted')+ink(value,tone))
+    block(_detail,label,value,tone)
+
+
+class TerminalView:
+    """One header and the current page of display-only text."""
+    def __init__(self):
+        self.stream=sys.stdout
+        self.size=None
+        self.banner=None
+        self.platform=self.compact=''
+        self.blocks=[]
+        self.used=0
+        self.pending=''
+
+    def draw(self,render,args):
+        for line in render(*args):
+            print(line)
+            length=len(re.sub(r'\x1b\[[0-9;]*m','',line))
+            self.used+=1+max(0,length-1)//self.size.columns
+
+    def wait_for_space(self,fd):
+        while self.size.columns < 30 or self.size.lines < 10:
+            print('\033[r\033[2J\033[H'+selector.fit('Resize to 30x10 · q Quit',max(1,self.size.columns-1)),
+                  end='',flush=True)
+            while selector.terminal_size()==self.size:
+                if select.select([fd],[],[],.25)[0]:
+                    if os.read(fd,1) in (b'q',b'Q',b'\x03',b'\x04',b''):raise KeyboardInterrupt
+            self.size=selector.terminal_size()
+
+    def refresh(self):
+        size=selector.terminal_size()
+        if self.size==size:return False
+        self.size=size
+        if size.columns<30 or size.lines<10:
+            with selector.keyboard() as fd:
+                if fd is not None:self.wait_for_space(fd)
+        selector.reserved_rows=4 if self.size.lines>=18 and self.size.columns>=52 else 2
+        print(f'\033[r\033[2J\033[{selector.reserved_rows+1};{self.size.lines}r\033[H',end='')
+        if self.banner:
+            self.header()
+            self.used=0
+            for render,args in self.blocks:self.draw(render,args)
+        sys.stdout.flush()
+        return True
+
+    def header(self):
+        version,right,initial=self.banner
+        cols=width()
+        label=self.platform or initial
+        if len(label)>cols-9 and self.compact:label=self.compact
+        if selector.reserved_rows==4:
+            print()
+            if cols<11+len(version)+len(right):right=''
+            print(ink('  █   █','accent')+'  '+ink(version)+ink(right.rjust(cols-9-len(version)),'accent'))
+            print(ink('  ▀▄▄▄▀','accent')+'  '+ink(selector.fit(label,cols-9),'muted')+'\033[K')
+            print(ink('  '+'─'*(cols-2),'rule'))
+        else:
+            label=self.compact or label
+            if len(label)>cols-2:label=label.replace('Network ','Net ')
+            print(ink('  '+selector.fit(version,cols-2)))
+            print(ink('  '+selector.fit(label,cols-2),'muted')+'\033[K')
 
 
 @contextmanager
 def screen():
-    """Keep the first four lines above the scrolling area and restore the shell."""
-    size = shutil.get_terminal_size((80,24))
-    pinned = selector.visual_terminal() and size.lines >= 15 and size.columns >= 44
-    if not pinned or selector.reserved_rows:
+    """Adapt the fixed header and scroll area to the current terminal."""
+    if not selector.visual_terminal() or selector.reserved_rows:
         yield
         return
     try:
-        selector.reserved_rows = 4
-        print(f'\033[2J\033[5;{size.lines}r\033[H',end='',flush=True)
+        selector.frame=TerminalView()
+        selector.frame.refresh()
         yield
     finally:
-        selector.reserved_rows = 0
+        selector.frame=None
+        selector.reserved_rows=0
         print('\0337\033[r\0338',end='',flush=True)
 
 
 def next_page():
+    if selector.frame:
+        selector.frame.blocks.clear()
+        selector.frame.used=0
+        selector.frame.refresh()
     if selector.reserved_rows:
-        print('\033[5;1H\033[J',end='',flush=True)
+        print(f'\033[{selector.reserved_rows+1};1H\033[J',end='',flush=True)
 
 
 def actions(primary, secondary='Cancel', *, safe_default=False):
     """Choose one of two visible actions. Plain terminals use explicit numbers."""
     with selector.keyboard() as fd:
         if fd is None:
+            if secondary is None:
+                input('  '+primary+' [Enter] > ')
+                return True
             print()
             note(f'1  {primary}      2  {secondary}',tone='accent')
             return input('  Choose [2] > ').strip()=='1'
         print()
         active=1 if safe_default else 0
+        labels=(primary,secondary) if secondary else (primary,)
         previous=0
         while True:
             if previous:
                 print(f'\r\033[{previous}A\033[J',end='')
             buttons=[]
-            for index,label in enumerate((primary,secondary)):
+            for index,label in enumerate(labels):
                 text=(' › ' if index==active else '   ')+label+'  '
                 buttons.append(ink(text,'band' if index==active else 'muted'))
-            if len(primary)+len(secondary)+14<=width():
+            if secondary is None or len(primary)+len(secondary)+14<=width():
                 print('  '+'  '.join(buttons))
                 previous=1
             else:
                 print('  '+'\n  '.join(buttons))
                 previous=2
-            print(ink(selector.fit('  ← → Choose   Enter Select',width()),'muted'),end='',flush=True)
+            hint='  ← → Choose   Enter Select' if secondary else '  Enter to return'
+            print(ink(selector.fit(hint,width()),'muted'),end='',flush=True)
             command=selector.read_command(fd,8)
-            if command in ('UP','DOWN','TAB'):
+            if command=='RESIZE':
+                previous=0
+                print()
+            elif command in ('UP','DOWN','TAB') and secondary:
                 active=1-active
             elif command in ('q','quit',''):
                 print()
                 return not command and active==0
 
 
+@dataclass
+class MenuPosition:
+    # IDs survive changes in the installed apps, menu order and permissions.
+    focus: str = ''
+    action: str = ''
+    immediate: bool = False
+    expected_updates: bool | None = None
+
+
+_position = ContextVar('menu_position',default=None)
+
+
+@contextmanager
+def navigation():
+    token=_position.set(MenuPosition())
+    try:yield
+    finally:_position.reset(token)
+
+
+def resume_menu():
+    position=_position.get()
+    if position:position.immediate=True
+
+
 def continue_menu():
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         return False
-    return actions('Main menu','Exit')
+    actions('Back',None)
+    return True
 
 
 def return_to_catalog(result):
-    """Refresh immediately after deletion. Keep other results visible until dismissed."""
-    return result in ('removed','purged') or (result=='again' and continue_menu())
+    """The caller rechecks the installation before restoring the selected menu."""
+    position=_position.get()
+    if result in ('removed','purged'):
+        if position:_position.set(MenuPosition())
+        return True
+    if result!='again':return False
+    if position and position.immediate:
+        position.immediate=False
+        return True
+    return continue_menu()
 
 
 def brand(where, installed=False, *, preview=False):
-    print()
     version = 'UniFi App Store · '+ucg.VERSION
     right = 'LOCAL MENU' if installed else where
     platform = ('UniFi OS '+OS_VERSION+'   /   Network '+NETWORK_VERSION if preview else 'Gateway compatibility check')
-    if width() >= 9 + max(len(platform),len(version)+len(right)+2):
+    if selector.frame:
+        selector.frame.banner=(version,right,platform)
+        selector.frame.header()
+    elif width() >= 9 + max(len(platform),len(version)+len(right)+2):
+        print()
         logo = ink('  █   █','accent')
         print(logo+'  '+ink(version)+' '*(width()-9-len(version)-len(right))+ink(right,'accent'))
         print(ink('  ▀▄▄▄▀','accent')+'  '+ink(platform,'muted'))
     else:
-        if selector.reserved_rows:pair('  █   █  '+version,'','title')
-        else:pair('  '+version,right,'title')
-        note(('▀▄▄▄▀  ' if selector.reserved_rows else '')+platform,tone='muted')
-    print(ink('  '+'─'*(width()-2),'rule'))
+        pair('  '+version,right,'title')
+        note(platform,tone='muted')
+    if not selector.frame:print(ink('  '+'─'*(width()-2),'rule'))
     if preview:
         note('Local preview. No gateway connection or changes.',tone='muted')
     elif installed:
@@ -191,8 +317,12 @@ def brand(where, installed=False, *, preview=False):
 def show_platform(facts):
     if not getattr(facts,'os_version',''):return
     label=f'UniFi OS {facts.os_version}  /  Network {facts.network_version}  ·  {facts.compatibility}'
-    if selector.reserved_rows:
-        print('\0337\033[3;10H\033[K'+ink(selector.fit(label,width()-9),'muted')+'\0338',end='',flush=True)
+    if selector.frame:
+        selector.frame.platform=label
+        selector.frame.compact=f'OS {facts.os_version} · Network {facts.network_version}'
+        print('\0337\033[H',end='')
+        selector.frame.header()
+        print('\0338',end='',flush=True)
     else:
         note(label,tone='muted')
 
@@ -752,8 +882,154 @@ def display_status(output, *, preparing=False):
         status_line(line)
 
 
+def status_summary(output, *, failed=False):
+    """Summarize only explicit evidence in the installed manager's report."""
+    lines=output.splitlines()
+    report=set(lines)
+    rows=[]
+    def add(name,state,tone='plain'):
+        rows.append((name,state,tone))
+    def after(prefix):
+        return next((line[len(prefix):] for line in lines if line.startswith(prefix)),'')
+
+    services={}
+    for line in lines:
+        hit=re.fullmatch(r'ucgf-(\S+)\.service (\S+) / (\S+)',line)
+        if hit:services[hit[1]]=(hit[2],hit[3])
+    versions=after('UniFi Gateway ')
+    if failed:add('Checks','Incomplete. Open Details.','error')
+    if 'adguard' in services or 'AdGuard Home v' in versions or after('· AdGuard Home · '):
+        dns=services.get('dns')
+        rules=('· DNS rules verified on all selected networks' in report or
+               '· DNS redirection verified for TCP and UDP' in report)
+        ready='· AdGuard Home · DNS blocking verified over UDP and TCP · private dashboard HTTP 401' in report
+        if not ready or services.get('adguard',('active',))[0]!='active':
+            add('AdGuard','Check DNS and dashboard','error')
+        elif rules and dns==('active','enabled'):
+            add('AdGuard','Filtering DNS','green')
+        elif not rules and dns==('inactive','disabled') and not after('[{') and not after('· Selective DNS '):
+            add('AdGuard','On · LAN filtering off','gold')
+        else:add('AdGuard','LAN filtering unconfirmed','gold')
+    node=after('· Tailscale · ')
+    if node or 'tailscale' in services or 'Tailscale ' in versions:
+        states={'Running':'Connected','NeedsLogin':'Not linked','NeedsMachineAuth':'Awaiting approval',
+                'Stopped':'Paused','Starting':'Connecting'}
+        if services.get('tailscale',('active',))[0]!='active':node=''
+        add('Tailscale',states.get(node,'Check connection'),'green' if node=='Running' else 'gold')
+    if node:
+        for line in lines:
+            if not line.startswith('{'):continue
+            try:info=ucg.ts_info(line)
+            except ValueError:continue
+            if not info['protected']:add('Tailscale','Review external settings','gold')
+    policy=after('StopLiga · ')
+    if policy or 'Local stopliga ' in versions or 'app-stopliga' in services:
+        known=re.fullmatch(r'(No active blocks|No matching destinations) · policy off · [0-9:]{8}',policy)
+        active=re.fullmatch(r'(\d+ destinations?) · VPN policy active · [0-9:]{8}',policy)
+        if services.get('app-stopliga',('active',))[0]!='active':
+            add('StopLiga','Service stopped','error')
+        elif known:add('StopLiga',known[1],'green')
+        elif active:add('StopLiga','VPN · '+active[1],'green')
+        elif policy in ('Not configured','Waiting for first check'):add('StopLiga',policy,'muted')
+        else:add('StopLiga','Check VPN policy','gold')
+    mode=after('· Movistar · ')
+    if mode or 'Local movistar ' in versions:
+        if '· Check Movistar settings and network status.' in report:mode=''
+        add('Movistar',{'active':'Active','empty':'Not configured','saved':'Saved · inactive'}.get(mode,
+            'Check TV and phone'),{'active':'green','empty':'muted'}.get(mode,'gold'))
+    if '· Updates every 24 hours · active' in report:add('Updates','Every 24 hours','green')
+    elif '· Automatic updates off · store and all apps' in report:add('Updates','Manual','muted')
+    elif after('· Updates every 24 hours · '):add('Updates','Check schedule','gold')
+    if after('· Last recovery failed') or after('· Check offline recovery'):
+        add('Recovery','Run Repair','gold')
+    elif '· Offline recovery · enabled' in report:add('Recovery','Automatic','green')
+    link=after('UCG_LINK=')
+    if re.fullmatch(r'yes yes (?:[0-9a-f]{64}|unknown) (?:[0-9a-f]{64}|unknown)',link):
+        add('UniFi','Cloud checks passed','green')
+    elif link or versions:add('UniFi','Check Site Manager','gold')
+    warnings=[line for line in lines if line.startswith(('Warning · ','· HTTPS certificate expires ',
+              '· Check the AdGuard','· Cannot read','· Low resources','· Check StopLiga')) or
+              (line.startswith('Last ') and line.endswith(('· check manager update','· check update')))]
+    for service,state in services.items():
+        if state==('active','enabled') or (service=='dns' and state==('inactive','disabled')):continue
+        warnings.append(service+' service · '+state[0]+' / '+state[1])
+    if warnings:add('Review',warnings[0].removeprefix('Warning · ').removeprefix('· ')+
+                    (' (+'+str(len(warnings)-1)+')' if len(warnings)>1 else ''),'gold')
+    if not rows:add('Checks','No summary. Open Details.','gold')
+    return sorted(rows,key=lambda row:row[2] not in ('error','gold'))
+
+
+def status_browser(output, *, failed=False):
+    """Browse the same snapshot at any size. No repeated service checks."""
+    summary=status_summary(output,failed=failed)
+    details=False
+    page=focus=0
+    with selector.keyboard() as fd:
+        if fd is None:
+            heading('Status and diagnostics')
+            for name,state,tone in summary:detail(name,state,tone)
+            if actions('Details','Back',safe_default=True):display_status(output)
+            else:resume_menu()
+            return
+        while True:
+            next_page()
+            cols,height=selector.viewport()
+            limit=selector.content_width(cols)
+            if details:
+                with redirect_stdout(io.StringIO()) as capture:display_status(output)
+                rows=[ink('  '+part,'plain') for line in capture.getvalue().splitlines()
+                      for part in textwrap.wrap(line,limit-2,break_on_hyphens=False) or ['']]
+            else:
+                rows=[]
+                for name,state,tone in summary:
+                    prefix='  '+name.ljust(10)+'  '
+                    for part in textwrap.wrap(state,limit-len(prefix),break_on_hyphens=False):
+                        rows.append(ink(prefix,'title')+ink(part,tone))
+                        prefix=' '*len(prefix)
+            size=max(1,height-5)
+            pages=max(1,(len(rows)+size-1)//size)
+            page=min(page,pages-1)
+            label='Details' if details else 'Status'
+            if pages>1:label+=f' · {page+1}/{pages}'
+            print(ink('  '+label,'accent'))
+            print()
+            for row in rows[page*size:(page+1)*size]:print(row)
+            choices=['Back']
+            if pages>1:choices.append('Next' if page+1<pages else 'First')
+            if not details:choices.append('Details')
+            focus=min(focus,len(choices)-1)
+            print()
+            gap=' ' if limit>=34 else ''
+            print('  '+' '.join(ink(('› ' if i==focus else '  ')+title+gap,'band' if i==focus else 'muted')
+                                  for i,title in enumerate(choices)))
+            hint='  ← → Choose   Enter Select' if len(choices)>1 else '  Enter to return'
+            print(ink(hint,'muted'),end='',flush=True)
+            command=selector.read_command(fd,8)
+            if command=='RESIZE':continue
+            if command in ('UP','DOWN','TAB'):
+                focus=(focus+(-1 if command=='UP' else 1))%len(choices)
+                continue
+            if command not in ('q','quit',''):continue
+            selected='Back' if command else choices[focus]
+            if selected=='Next':page+=1
+            elif selected=='First':page=0
+            elif selected=='Details':details,page,focus=True,0,0
+            elif details:details,page,focus=False,0,0
+            else:
+                resume_menu()
+                return
+
+
 def wizard_status(ssh, *, preparing=False):
     print(ink('  Checking installed services…','accent'),flush=True)
+    position=_position.get()
+    if not preparing and position and (position.focus==':status' or position.action=='status'):
+        try:
+            ucg.execute(ssh,'status',status_view=status_browser,capture_errors=True)
+        except sp.CalledProcessError as exc:
+            if exc.returncode==255:raise
+            status_browser((exc.output or b'').decode(errors='replace'),failed=True)
+        return
     def render(output):
         if preparing or not selector.reserved_rows:
             return display_status(output,preparing=preparing)
@@ -810,30 +1086,33 @@ def sharing_options(facts, info, *, installing=False):
                 ('name',None,'Device name · '+name,'Press Space to rename this router in Tailscale.')])
         rows.append(('continue',None,'Continue','Review the selected options before applying changes.'))
         cols,height = selector.viewport()
-        limit = max(20,min(84,cols-2))
-        count = max(1,height-12)
+        limit = selector.content_width(cols)
+        short=height<17 or limit<56
+        count = max(1,height-(8 if short else 12))
         start = max(0,min(focus-count//2,len(rows)-count))
         next_page()
         pair('  Tailscale','OPTIONS','accent')
-        if installing:
+        if installing and not short:
             note('Review your choices before the router downloads and installs Tailscale.')
-        if not nets and link:
+        if not nets and link and height>=12:
             note('No eligible private LANs detected.',tone='gold')
-        if len(rows)>count:
+        if len(rows)>count and not short:
             note(f'Option {focus+1} of {len(rows)}',tone='muted')
-        print()
+        if not short:print()
         for index,(_,value,label,_) in enumerate(rows[start:start+count],start):
             mark = '   ' if value is None else '[x]' if value else '[ ]'
             line = ('  › ' if index==focus else '    ')+mark+' '+label
             print(ink(selector.fit(line,limit),'band' if index==focus else 'green' if value else 'plain'))
-        print()
+        if height>10:print()
         action,_,_,help_text = rows[focus]
         note(warning or help_text,tone='gold' if warning else 'plain')
-        note('↑ ↓ Move   Space Change   Tab Go to Continue   Enter Select   q Cancel',tone='muted')
+        note('↑↓  Space  Tab Next  q' if short else
+             '↑ ↓ Move   Space Change   Tab Go to Continue   Enter Select   q Cancel',tone='muted')
         print(ink('  Options > ','accent'),end='',flush=True)
         with selector.keyboard() as fd:
             if fd is None:raise ValueError('Terminal changed. Reopen setup.')
             key=selector.read_command(fd,8)
+        if key=='RESIZE':continue
         warning=''
         if key in ('UP','DOWN'):
             focus=(focus+(1 if key=='DOWN' else -1))%len(rows)
@@ -1658,27 +1937,32 @@ def app_actions(key,facts,can_activate):
 
 def store_actions(facts,offline):
     if facts.saved_only:return {':exit':('Exit',None)}
-    updates=[]
-    advanced=[('Repair after a reboot or update','repair','REPAIR')]
+    tools={}
+    maintenance=[]
     if not facts.custom:
-        if facts.unified_updates and not REGISTRY.local:
-            updates.append(('Automatic updates · '+('On' if facts.automatic else 'Off'),'automatic',''))
-        if facts.manager_updates and not REGISTRY.local and (facts.unified_updates or
-                not NETWORK_APPS.intersection(REGISTRY.members(facts.apps))):
-            updates.append(('Manager updates','manager',''))
-        if facts.updates and vendor_updates(facts.apps):
-            names=' and '.join(REGISTRY.labels[k] for k in REGISTRY.members(facts.apps)
-                               if k in ('adguard','tailscale'))
-            updates.append((names+' updates','apps',''))
+        shared=facts.unified_updates and not REGISTRY.local
+        if shared:
+            tools[':automatic']=('Automatic updates · '+('On' if facts.automatic else 'Off'),None)
+        updates=[]
         if not offline:
             updates.append(('Update and keep selected apps and data','update','UPDATE'))
-        advanced.extend([('Roll back to the previous version','rollback','ROLLBACK'),
-                         ('Uninstall and keep data','uninstall','UNINSTALL'),
-                         ('Delete all installed apps and their data','purge','DELETE')])
-    tools={}
-    if updates:tools[':updates']=('Updates',updates)
+        elif facts.manager_updates and not REGISTRY.local and (shared or
+                not NETWORK_APPS.intersection(REGISTRY.members(facts.apps))):
+            updates.append(('Check for store updates','manager',''))
+        # Older gateways can only check the vendor apps together. Keep that
+        # fallback until they support the individual controls on each app.
+        if facts.updates and vendor_updates(facts.apps) and not (facts.app_update or facts.legacy_filter):
+            updates.append(('Check for app updates','apps',''))
+        if shared:
+            maintenance.extend(updates)
+        elif updates:
+            tools[':updates']=('Updates',updates)
+    maintenance.append(('Repair after a reboot or update','repair','REPAIR'))
+    if not facts.custom:
+        maintenance.extend([('Roll back to the previous version','rollback','ROLLBACK'),
+                            ('Uninstall…','removal','')])
     tools[':status']=('Status and diagnostics',None)
-    tools[':advanced']=('Advanced',advanced)
+    tools[':maintenance']=('Maintenance',maintenance)
     tools[':exit']=('Exit',None)
     return tools
 
@@ -1691,12 +1975,26 @@ def maintenance_choice(facts,offline,can_activate):
     states={key:(present if key in installed else 'Available' if key in available else 'Unavailable')
             for key in REGISTRY.keys}
     tools=store_actions(facts,offline)
-    focus=None
+    position=_position.get() or MenuPosition()
+    focus,action=position.focus,position.action
+    expected=position.expected_updates
+    position.expected_updates=None
+    position.focus=position.action=''
+    nested=bool(action and (focus in installed or (focus in tools and tools[focus][1])))
     while True:
-        next_page()
-        focus=selector.catalog(ink,REGISTRY.cards,registry=REGISTRY,single=True,states=states,
-                               tools={key:title for key,(title,_) in tools.items()},initial=focus)
-        if focus is None:return ('Exit','exit','')
+        if not nested:
+            next_page()
+            if expected is not None:
+                if ':automatic' in tools and facts.manager_auto==facts.app_auto==expected:
+                    note('Updates turned '+('on.' if expected else 'off.'),tone='green')
+                else:
+                    note('Update setting not confirmed. Check the schedule before retrying.',tone='gold')
+                expected=None
+            focus=selector.catalog(ink,REGISTRY.cards,registry=REGISTRY,single=True,states=states,
+                                   tools={key:title for key,(title,_) in tools.items()},initial=focus)
+            if focus is None:return ('Exit','exit','')
+        nested=False
+        position.focus,position.action=focus,''
         if focus in available:
             return ('Install '+REGISTRY.labels[focus],'add',focus)
         if focus in tools:
@@ -1710,13 +2008,8 @@ def maintenance_choice(facts,offline,can_activate):
             heading('Saved data','SERVICES REMOVED')
             note('Restore or delete the entire saved installation. This affects all listed apps.',tone='gold')
             title=REGISTRY.label(facts.apps)
-        if focus==':updates':
-            if facts.unified_updates:
-                note('One setting for the store and all installed apps. Stable versions only, every 24 hours.',tone='muted')
-                if facts.app_auto!=facts.manager_auto:
-                    note('Previous settings differed. Automatic updates are off until you enable them.',tone='gold')
-            elif not REGISTRY.local:
-                note('Update the store first to use one schedule for all apps.',tone='muted')
+        if focus==':updates' and not REGISTRY.local:
+            note('Update the store first to use one schedule for all apps.',tone='muted')
         if focus=='stopliga':
             detail('Original project','Jonatan Castro (@jcastro)')
             note('Not configured' if facts.stopliga_mode=='empty' else 'UniFi policy · Checked every 5 minutes')
@@ -1731,13 +2024,24 @@ def maintenance_choice(facts,offline,can_activate):
                 'activate':'DNS filtering','dns-off':'DNS filtering','ts-info':'Connection',
                 'ts':'Connection','app-update':'Updates','remove-app':'Removal',
                 'purge':'Removal','uninstall':'Removal'}
-        for i,(_,action,_) in enumerate(items,1):
-            group=groups.get(action)
+        for i,(_,code,_) in enumerate(items,1):
+            group=groups.get(code)
             if group and group not in sections.values():sections[i]=group
         labels=[item[0] for item in items]+['Back']
         if sections:sections[len(labels)]=''
-        index=choice(title,labels,sections=sections)
-        if index<=len(items):return items[index-1]
+        default=next((i for i,item in enumerate(items,1) if item[1]==action),len(labels) if action else 1)
+        index=choice(title,labels,default=default,sections=sections)
+        action=''
+        if index>len(items):continue
+        item=items[index-1]
+        position.action=item[1]
+        if position.action!='removal':return item
+        next_page()
+        options=[('Uninstall and keep data','uninstall','UNINSTALL'),
+                 ('Delete all installed apps and their data','purge','DELETE')]
+        selected=choice('Uninstall',[row[0] for row in options]+['Back'],default=3)
+        if selected<=len(options):return options[selected-1]
+        action,nested='removal',True
 
 
 def addition_key(result,facts):
@@ -1850,39 +2154,61 @@ def maintenance(ssh,run,facts,host,offline=False,dns_setup=None):
         if not facts.unified_updates or REGISTRY.local:
             raise ValueError('Update the store first.')
         enable=not facts.automatic
-        heading('Automatic updates','STORE AND ALL APPS')
-        if enable:
-            note('Install verified stable versions every 24 hours. Updated services may briefly restart.')
-        else:
-            note('Switch to manual updates for the store and all apps. Installed services keep running.')
+        heading('Automatic updates','OFF' if enable else 'ON')
+        note('Update the store and every installed app every 24 hours. Stable releases only.')
+        if facts.app_auto!=facts.manager_auto:
+            note('The old settings differ. Updates are off until you enable them.',tone='gold')
+        if enable:note('Updates may restart services briefly.',tone='muted')
         if actions('Enable' if enable else 'Disable',safe_default=True):
-            ucg.execute(ssh,'updates-on' if enable else 'updates-off')
+            try:
+                ucg.execute(ssh,'updates-on' if enable else 'updates-off')
+            except sp.CalledProcessError as exc:
+                if exc.returncode==255:raise
+                note('Could not confirm the change. Check the current setting before retrying.',tone='error')
+                return
+            position=_position.get()
+            if position:position.expected_updates=enable
+        resume_menu()
         return
-    if act=='manager':
-        note('Includes installed StopLiga and Movistar updates. Settings are kept. Services may restart briefly.')
-        selected=choice('Manager updates',[
-            'Check for stable updates',
-            'Install the latest stable version now',
-            'Advanced · install a newer pre-release',
-            'Back without changes'])
-        if selected==4:return
-        action=('manager-check','manager-apply','manager-preview')[selected-1]
-        if selected==3:note('Pre-releases are for testing. Back up your settings first.',tone='gold')
-        if selected!=1 and not actions('Update',safe_default=selected==3):return
-        release=ucg.execute(ssh,action)
-        if selected==1 and release:
-            note('Update the manager to '+release+'?')
-            if actions('Update'):ucg.execute(ssh,'manager-apply',(release,))
-        return
-    if act=='app-update':
-        if word not in ('adguard','tailscale') or word not in REGISTRY.members(facts.apps):
+    if act in ('manager','app-update'):
+        store=act=='manager'
+        if not store and (word not in ('adguard','tailscale') or word not in REGISTRY.members(facts.apps)):
             raise ValueError('Reopen the catalog and select an installed app.')
-        heading(REGISTRY.labels[word],'UPDATES')
-        if ucg.execute(ssh,'updates-check',(word,)):
-            note('Only '+REGISTRY.labels[word]+' will restart.',tone='gold')
-            if actions('Update'):
-                ucg.execute(ssh,'updates-apply',(word,))
-                ensure_link(facts,run('doctor'))
+        name='UniFi App Store' if store else REGISTRY.labels[word]
+        heading(name,'UPDATES')
+        print(ink('  Checking for updates…','muted'),flush=True)
+        try:
+            with redirect_stdout(io.StringIO()) as result:
+                release=ucg.execute(ssh,'manager-check') if store else ucg.execute(ssh,'updates-check',(word,))
+        except (sp.CalledProcessError,sp.TimeoutExpired,ValueError,OSError) as exc:
+            if isinstance(exc,sp.CalledProcessError) and exc.returncode==255:raise
+            note('Could not check for updates. Check your connection and try again.',tone='error')
+            return
+        if selector.frame:
+            next_page()
+            heading(name,'UPDATES')
+        for line in result.getvalue().splitlines():
+            if line.startswith(('Installed','Stable manager update available')):
+                note(line,tone='muted')
+            elif line=='No newer stable version.':note('No updates available for the store.',tone='green')
+            else:note(line,tone='gold')
+        if not release:
+            if not store:
+                if release is False:note('No updates available for '+name+'.',tone='green')
+                else:note('Update status unknown. Try again.',tone='gold')
+            return
+        if store:
+            note('Update the store to '+release+'? Settings are kept. Services may restart briefly.')
+        else:
+            note('An update is available. Only '+name+' will restart.',tone='gold')
+        if not actions('Update'):
+            resume_menu()
+            return
+        if store:
+            ucg.execute(ssh,'manager-apply',(release,))
+        else:
+            ucg.execute(ssh,'updates-apply',(word,))
+            ensure_link(facts,run('doctor'))
         return
     if act=='apps':
         selected=choice(label,
@@ -1915,6 +2241,7 @@ def maintenance(ssh,run,facts,host,offline=False,dns_setup=None):
         if actions('Delete',safe_default=True):
             ucg.execute(ssh,'remove-app',(key,facts.apps))
             return 'removed'
+        resume_menu()
         return
     if act=='purge':
         note('This permanently deletes the manager, all listed apps, settings and local keys.',tone='gold')
@@ -1926,6 +2253,7 @@ def maintenance(ssh,run,facts,host,offline=False,dns_setup=None):
         if actions('Delete',safe_default=True):
             run('purge','--confirm','DELETE')
             return 'purged'
+        resume_menu()
         return
     if act=='rollback':
         note('Rolling back also restores AdGuard settings from the previous backup.',tone='gold')
@@ -1942,7 +2270,9 @@ def maintenance(ssh,run,facts,host,offline=False,dns_setup=None):
         if not actions('Remove and update',safe_default=True):return
     elif word:
         heading(label+'?')
-        if not actions('Roll back' if act=='rollback' else word.title(),safe_default=act!='update'):return
+        if not actions('Roll back' if act=='rollback' else word.title(),safe_default=act!='update'):
+            resume_menu()
+            return
     if act=='update' and facts.legacy_filter:
         try:
             run('update','--retire-legacy-filter')
@@ -2012,6 +2342,7 @@ def wizard(host,port,apps,ssh):
     note('Installation verified.',tone='green')
     return 'again'
 
+@navigation()
 def main(argv=None):
     args = sys.argv[1:] if argv is None else argv
     if args:
@@ -2023,7 +2354,7 @@ def main(argv=None):
             demo=ucg.Facts('arm64',{},set(),True,apps=profile,updates=True,ts_options=True,panel_access=True,can_add=True)
             demo.unified_updates=demo.manager_updates=True
             demo.manager_auto=demo.app_auto=True
-            demo.remove_one=True
+            demo.remove_one=demo.app_update=True
             demo.edit_dns=REGISTRY.has(profile,'adguard')
             label,_,_=maintenance_choice(demo,offline=True,can_activate=False)
             detail('Option',label)

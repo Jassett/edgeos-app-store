@@ -220,8 +220,8 @@ class Native(unittest.TestCase):
                 output = io.StringIO()
 
                 def pick(title,labels,**kw):
-                    group,action={'UPDATE':('Updates','Update and keep'), 'ROLLBACK':('Advanced','Roll back'),
-                                  'REPAIR':('Advanced','Repair')}[word]
+                    group,action={'UPDATE':('Updates','Update and keep'), 'ROLLBACK':('Maintenance','Roll back'),
+                                  'REPAIR':('Maintenance','Repair')}[word]
                     self.assertEqual(title,group)
                     prefix=action
                     return next(i for i,label in enumerate(labels,1) if label.startswith(prefix))
@@ -233,7 +233,7 @@ class Native(unittest.TestCase):
                     return 'no'
 
                 with contextlib.redirect_stdout(output), patch.object(router.w, 'choice', side_effect=pick), \
-                     patch.object(router.w.selector,'catalog',return_value=':updates' if word=='UPDATE' else ':advanced'), patch('builtins.input', side_effect=cancel):
+                     patch.object(router.w.selector,'catalog',return_value=':updates' if word=='UPDATE' else ':maintenance'), patch('builtins.input', side_effect=cancel):
                     router.w.maintenance([], go, facts(), '10.24.0.1')
                 go.assert_not_called()
 
@@ -381,7 +381,9 @@ class RemovalNavigation(unittest.TestCase):
         self.assertRegex(self.out.getvalue(),r'AdGuard Home +Available')
 
     def test_cancel_does_not_empty_the_store(self):
-        self.play(['1','3','2'])
+        self.play(['1','3','2','4','q'])
+        self.resume.assert_not_called()
+        self.assertEqual(self.out.getvalue().count('Delete AdGuard Home and the manager'),2)
         self.run.assert_not_called()
         self.assertTrue(self.state.exists())
         self.assertNotIn('were removed',self.out.getvalue())

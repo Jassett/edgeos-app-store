@@ -16,13 +16,14 @@ Choose an **Available** app, review its settings and select **Install**. The loc
 
 ## Manage installed apps
 
-Select an **Installed** app to open its settings. Use **Back** to return to the catalog. Deleting the last app also removes the manager.
+Select an **Installed** app to open its settings. **Back** returns to the previous menu. When the terminal reports a new size, the menu adjusts without losing your selection. Deleting the last app also removes the manager.
 
 ![Installed apps](screenshots/menu.png)
 
 | Task | Menu |
 | --- | --- |
-| Check services and versions | **Status and diagnostics** |
+| Check installed services | **Status and diagnostics** |
+| Show versions, warnings and technical results | **Status and diagnostics → Details** |
 | Find the dashboard URL | [AdGuard Home](screenshots/adguard-menu.png) → **Dashboard URL and sign-in** |
 | Pause filtering and keep the dashboard | **AdGuard Home → Remove DNS rules from port 53** |
 | Resume filtering | **AdGuard Home → Enable DNS for configured networks** |
@@ -30,7 +31,9 @@ Select an **Installed** app to open its settings. Use **Back** to return to the 
 | Check TV and phone setup | [Movistar Triple VLAN](movistar.md) → **Check network setup** |
 | Check the VPN policy | [StopLiga](stopliga.md) → **View policy and status** or **Sync now** |
 | Update one app | **AdGuard Home** or **Tailscale** → **Check for updates** → **Update** |
-| Switch daily software updates on or off | **Updates → Automatic updates → Enable** or **Disable** |
+| Switch daily software updates on or off | **Preferences → Automatic updates → Enable** or **Disable** |
+
+The UniFi cloud checks test connectivity. Confirm the site in [Site Manager](https://unifi.ui.com/).
 
 Update AdGuard blocklists in the dashboard. Use the gateway menu to update the app itself.
 
@@ -50,16 +53,18 @@ Keep a management device on the list. Reserve its IP and test from both allowed 
 
 ## Update the manager
 
-Open `unifistore` and choose **Updates → Automatic updates**. Select **Enable** or **Disable**. One switch controls the store and every installed app.
+Open `unifistore` and choose **Preferences → Automatic updates**. Select **Enable** or **Disable**. The menu refreshes and shows the saved setting for the store and all installed apps.
 
 - **On** (default for new installations) checks for and installs verified stable releases every 24 hours. StopLiga and Movistar ship with the store. AdGuard Home and Tailscale come from their vendors. Major version changes require review.
 - **Off** keeps manual updates available. DNS filtering, AdGuard list refreshes, StopLiga policy checks and offline recovery keep working.
 - **Upgrading from 1.7.7 or earlier** with StopLiga or Movistar requires one run of [Quick start](../README.md#quick-start) and **Updates → Update and keep selected apps and data**. If the old settings differed, automatic updates start off. Choose **Enable** to opt in. Adding an app or running Repair keeps the current setting.
-- **Manual update** — Choose **Updates → Manager updates → Check for stable updates → Update**. For AdGuard Home or Tailscale, choose the app and select **Check for updates**. Pre-releases require a separate manual action in **Advanced**.
+- **Manual update** — Choose **Maintenance → Check for store updates → Update**. For AdGuard Home or Tailscale, choose the app and select **Check for updates**.
 
 The installer verifies the package before stopping services. Changes to the menu alone keep apps running. An app restart may briefly interrupt service. UniFi can answer DNS queries without filtering while AdGuard restarts. Check DNS, the dashboard, Tailscale and Site Manager afterward.
 
 A manual rollback turns automatic updates off for everything so the rejected version stays uninstalled. Re-enable them when ready.
+
+When running the downloaded installer, choose **Maintenance → Update and keep selected apps and data** to install that version. Older installations show this option under **Updates**.
 
 ### Upgrading an older DNS redirect
 
@@ -78,6 +83,6 @@ Back up first. Select the app and confirm **Delete**. This erases its active dat
 
 Deleting the last app removes the manager. The catalog stays open until you quit. Afterward use [Quick start](../README.md#quick-start).
 
-To keep all settings, choose **Advanced → Uninstall and keep data**. This removes the shortcut. Run `/data/ucg-fiber/current/open` and select **Saved data → Restore saved apps and settings** to bring it back with your apps.
+To keep all settings, choose **Maintenance → Uninstall… → Uninstall and keep data**. This removes the shortcut. Run `/data/ucg-fiber/current/open` and select **Saved data → Restore saved apps and settings** to bring it back with your apps.
 
 [Recovery](recovery.md) · [Visual guide](README.md)

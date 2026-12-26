@@ -424,8 +424,8 @@ class Catalog(unittest.TestCase):
                 patch.object(w,'session') as ssh,patch.object(ucg,'main') as cli:
             updates,status,advanced,quit_app = [str(len(APPLICATIONS)+n) for n in range(1,5)]
             for path,label in [([status],'Status and diagnostics'),(['1','2'],'Change dashboard access'),
-                               ([updates,'1'],'Automatic updates · On'),([advanced,'3'],'Uninstall and keep data'),
-                               ([advanced,'4'],'Delete all installed apps and their data'),([advanced,'5',quit_app],'Exit')]:
+                               ([updates],'Automatic updates · On'),([advanced,'4','1'],'Uninstall and keep data'),
+                               ([advanced,'4','2'],'Delete all installed apps and their data'),([advanced,'5',quit_app],'Exit')]:
                 with redirect_stdout(io.StringIO()) as view,patch('builtins.input',side_effect=path):
                     w.main(['--demo-menu'])
                     self.assertIn('No changes were made',view.getvalue())
@@ -520,6 +520,175 @@ class InstalledCatalog(unittest.TestCase):
             finally:
                 os.close(slave)
                 os.close(master)
+
+
+class ResponsiveConsole(unittest.TestCase):
+    def test_idle_pty_resize_preserves_focus_selections_input_and_safe_default(self):
+        import fcntl
+        import select
+        import struct
+        import subprocess
+        import sys
+        import termios
+        import time
+
+        program="""
+import sys
+sys.path.insert(0,'.')
+import wizard as w
+with w.screen():
+    w.brand('PREVIEW',preview=True)
+    w.next_page()
+    assert w.choice('Options',['One','Two','Back'])==2
+    w.next_page()
+    w.heading('Select networks')
+    assert w.selector.network_picker(['Alpha','Beta'],w.ink,initial=[0])==[0,1]
+    w.next_page()
+    w.note('Keep the original settings?')
+    assert not w.actions('Delete',safe_default=True)
+print('COMPLETE')
+"""
+        master,slave=os.openpty()
+        self.addCleanup(os.close,master)
+        self.addCleanup(os.close,slave)
+        def resize(cols,lines):
+            fcntl.ioctl(slave,termios.TIOCSWINSZ,struct.pack('HHHH',lines,cols,0,0))
+        def expect(text):
+            output=bytearray()
+            end=time.monotonic()+6
+            while text.encode() not in output and time.monotonic()<end:
+                if select.select([master],[],[],.1)[0]:output.extend(os.read(master,65536))
+            self.assertIn(text.encode(),output)
+            return output.decode(errors='replace')
+        resize(80,24)
+        env=dict(os.environ,TERM='xterm',NO_COLOR='1',COLUMNS='60',LINES='20',PYTHONUTF8='1')
+        with subprocess.Popen([sys.executable,'-IBu','-c',program],env=env,cwd=ucg.ROOT,
+                              stdin=slave,stdout=slave,stderr=slave) as child:
+            try:
+                self.assertIn('\033[5;24r',expect('Choose [1] > '))
+                os.write(master,b'\x1b[B')
+                expect('Choose [2] > ')
+                resize(38,13)
+                compact=expect('Choose [2] > ')
+                self.assertIn('Options',compact)
+                self.assertIn('› 2  Two',compact)
+                self.assertIn('\033[3;13r',compact)
+                os.write(master,b'2')
+                expect('2')
+                resize(120,30)
+                self.assertIn('─'*110,expect('Choose [2] > 2'))
+                os.write(master,b'\r')
+                expect('Networks > ')
+                for key in (b'\x1b[B',b'\x1b[B',b' '):
+                    os.write(master,key)
+                    expect('Networks > ')
+                resize(42,14)
+                self.assertIn('(2/2)',expect('Networks > '))
+                os.write(master,b'\t\r')
+                expect('Enter Select')
+                resize(26,8)
+                expect('Resize to 30x10')
+                resize(94,24)
+                buttons=expect('Enter Select')
+                self.assertIn('Keep the original settings?',buttons)
+                self.assertIn('› Cancel',buttons)
+                os.write(master,b'\r')
+                expect('COMPLETE')
+                self.assertEqual(child.wait(timeout=5),0)
+            finally:
+                if child.poll() is None:child.kill()
+
+    def test_storefront_fits_short_and_wide_consoles(self):
+        state=selector.Selection(APPLICATIONS,BUNDLES)
+        state.single=True
+        state.states={key:'Installed' for key in state.apps}
+        state.tools={':automatic':'Automatic updates · Off',':status':'Status and diagnostics',
+                     ':maintenance':'Maintenance',':exit':'Exit'}
+        for i,key in enumerate(state.tools,len(APPLICATIONS)+1):state.numbers[key]=str(i)
+        for cols in (30,32,40,52,80,120,160):
+            for height in (8,10,13,16,17,20,30):
+                for index,key in enumerate(state.numbers):
+                    state.focus=index
+                    rows,_=selector.draw(state,lambda line,style:line,True,cols,height,'')
+                    self.assertLessEqual(len(rows)+1,height)
+                    self.assertLessEqual(max(map(len,rows)),cols-2)
+                    selected=next(row for row in rows if '›' in row)
+                    self.assertEqual(selected.split()[1],str(index+1))
+                    if key==':automatic':self.assertIn('Off',selected)
+
+    def test_position_is_scoped_and_uses_action_ids(self):
+        facts=ucg.Facts('arm64',{},set(),True,apps='both',app_update=True,remove_one=True,
+                        unified_updates=True,panel_access=True,ts_options=True)
+        for key in ('adguard','tailscale'):
+            for remove_option in (False,True):
+                facts.app_update=True
+                def pick(label,items,**kwargs):
+                    if pick.first:
+                        pick.first=False
+                        return items.index('Check for updates')+1
+                    self.assertEqual(items[kwargs['default']-1],'Back' if remove_option else 'Check for updates')
+                    return len(items)
+                pick.first=True
+                with self.subTest(key=key,changed=remove_option),w.navigation(),redirect_stdout(io.StringIO()), \
+                     patch.object(selector,'catalog',side_effect=[key,':exit']) as catalog,patch.object(w,'choice',side_effect=pick):
+                    self.assertEqual(w.maintenance_choice(facts,True,False)[1:],('app-update',key))
+                    facts.app_update=not remove_option
+                    self.assertEqual(w.maintenance_choice(facts,True,False)[1],'exit')
+                    self.assertEqual(catalog.call_count,2)
+                    self.assertEqual(catalog.call_args.kwargs['initial'],key)
+                self.assertIsNone(w._position.get())
+
+    def test_switch_returns_to_its_row_and_verifies_effective_setting(self):
+        for changed in (True,False):
+            facts=ucg.Facts('arm64',{},set(),True,apps='both',app_update=True,unified_updates=True)
+            with w.navigation(),patch.object(w,'actions',return_value=True),patch.object(ucg,'execute') as execute, \
+                 patch.object(selector,'catalog',side_effect=[':automatic',':exit']) as catalog, \
+                 patch.object(w,'continue_menu',side_effect=AssertionError('unexpected prompt')),redirect_stdout(io.StringIO()) as out:
+                w.maintenance([],None,facts,'',True)
+                execute.assert_called_once_with([],'updates-on')
+                self.assertTrue(w.return_to_catalog('again'))
+                facts.manager_auto=facts.app_auto=changed
+                self.assertEqual(w.maintenance([],None,facts,'',True),'exit')
+                self.assertEqual(catalog.call_args.kwargs['initial'],':automatic')
+                self.assertIn('turned on' if changed else 'not confirmed',out.getvalue())
+
+    def test_update_check_never_mistakes_a_failure_for_no_updates(self):
+        import subprocess
+        for app in ('adguard','tailscale'):
+            facts=ucg.Facts('arm64',{},set(),True,apps=app,app_update=True)
+            valid=app+' · local 1.2.3 · stable 1.2.3 · up to date\n'
+            for response in [valid,'',valid+valid,valid.replace(app,'other'),'could not check',subprocess.TimeoutExpired('check',1)]:
+                with self.subTest(key=app,response=response),redirect_stdout(io.StringIO()) as out, \
+                     patch.object(w,'maintenance_choice',return_value=('Check for updates','app-update',app)), \
+                     patch.object(ucg.sp,'check_output',side_effect=[response]),patch.object(ucg.sp,'run') as apply:
+                    w.maintenance([],None,facts,'',True)
+                    self.assertIn(('No updates available for '+w.REGISTRY.labels[app]) if response==valid else
+                                  'Could not check for updates',out.getvalue())
+                    self.assertEqual('No updates available' in out.getvalue(),response==valid)
+                    apply.assert_not_called()
+
+    def test_status_uses_confirmed_states_and_keeps_warnings(self):
+        dns='· AdGuard Home · DNS blocking verified over UDP and TCP · private dashboard HTTP 401'
+        rules='· DNS rules verified on all selected networks'
+        ok='\n'.join([dns,rules,'ucgf-dns.service active / enabled','· Tailscale · Running',
+                     'StopLiga · No active blocks · policy off · 10:11:12','· Updates every 24 hours · active',
+                     '· Offline recovery · enabled','UCG_LINK=yes yes unknown unknown'])
+        shown=w.status_summary(ok)
+        self.assertIn(('AdGuard','Filtering DNS','green'),shown)
+        self.assertIn(('Tailscale','Connected','green'),shown)
+        self.assertIn(('StopLiga','No active blocks','green'),shown)
+        self.assertIn(('UniFi','Cloud checks passed','green'),shown)
+        self.assertNotIn('UCG_LINK',str(shown))
+        for bad in (ok.replace(rules,''),ok.replace(dns,''),ok.replace('active / enabled','failed / enabled')):
+            self.assertNotIn('Filtering DNS',str(w.status_summary(bad)))
+        shown=w.status_summary(dns+'\nucgf-dns.service inactive / disabled')
+        self.assertIn('filtering off',str(shown))
+        self.assertNotIn('failed',str(shown))
+        alerts=w.status_summary('· Tailscale · NeedsLogin\nWarning · Limited RAM\nUCG_LINK=unknown yes unknown unknown')
+        self.assertIn('Not linked',str(alerts))
+        self.assertIn('Limited RAM',str(alerts))
+        self.assertNotIn('green',str(alerts))
+        self.assertIn('Incomplete',str(w.status_summary('',failed=True)))
 
 
 if __name__=='__main__':
