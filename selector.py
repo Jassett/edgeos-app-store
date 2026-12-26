@@ -4,10 +4,12 @@ from __future__ import annotations
 from contextlib import contextmanager
 import codecs
 import os
+import re
 import select
 import shutil
 import sys
 import textwrap
+import time
 import unicodedata
 
 from compat import APPLICATIONS, BUNDLES, profiles
@@ -94,9 +96,16 @@ class Selection:
             self.focus = min(self.focus,max(0,len(self.matches())-1))
 
 
+_console_size = None
+
+
+def terminal_type():
+    return 'xterm-256color' if _console_size else os.environ.get('TERM','')
+
+
 def visual_terminal():
     return (os.name == 'posix' and sys.stdin.isatty() and sys.stdout.isatty()
-            and os.environ.get('TERM','').startswith(
+            and terminal_type().startswith(
                 ('xterm','screen','tmux','linux','rxvt','vt100','ansi','alacritty','foot')))
 
 
@@ -112,7 +121,7 @@ def terminal_size():
             return size
     except (AttributeError, OSError, ValueError):
         pass
-    return shutil.get_terminal_size((80,24))
+    return _console_size or shutil.get_terminal_size((80,24))
 
 
 def content_width(columns):
@@ -132,9 +141,9 @@ def menu_size(minimum):
 
 
 @contextmanager
-def keyboard():
+def keyboard(*, probing=False):
     """Keep ISIG, restore the original TTY even on Ctrl+C, EOF or exceptions."""
-    if not visual_terminal():
+    if not probing and not visual_terminal():
         yield None
         return
     try:
@@ -162,6 +171,55 @@ def keyboard():
     finally:
         try:termios.tcsetattr(fd,termios.TCSANOW,original)
         except (termios.error,OSError):pass
+
+
+def _console_geometry():
+    """Some UniFi Debug sessions expose a working terminal as dumb and 0x0."""
+    if (os.name != 'posix' or not sys.stdin.isatty() or not sys.stdout.isatty()
+            or terminal_type() not in ('', 'dumb', 'unknown')):
+        return None
+    try:
+        if os.get_terminal_size(sys.stdout.fileno()) != (0, 0):
+            return None
+        with keyboard(probing=True) as fd:
+            if fd is None or select.select([fd], [], [], 0)[0]:
+                return None
+            # Ask for the bottom-right cursor position once, before any input
+            # prompts. Restore the cursor immediately. Never poll a password field.
+            print('\0337\033[999;999H\033[6n\0338', end='', flush=True)
+            deadline = time.monotonic() + 1
+            reply = bytearray()
+            while len(reply) < 12:
+                left = deadline - time.monotonic()
+                if left <= 0 or not select.select([fd], [], [], left)[0]:
+                    return None
+                byte = os.read(fd, 1)
+                if not byte:
+                    return None
+                reply.extend(byte)
+                if byte == b'R':
+                    match = re.fullmatch(rb'\x1b\[([1-9][0-9]{0,2});([1-9][0-9]{0,2})R', reply)
+                    if match:
+                        rows, cols = map(int, match.groups())
+                        if cols >= 30 and rows >= 10:
+                            return os.terminal_size((cols, rows))
+                    return None
+    except (AttributeError, OSError, ValueError):
+        pass
+    return None
+
+
+@contextmanager
+def gateway_console():
+    """Keep the detected geometry local to this menu. A real PTY size wins."""
+    global _console_size
+    previous = _console_size
+    try:
+        if previous is None:
+            _console_size = _console_geometry()
+        yield
+    finally:
+        _console_size = previous
 
 
 def read_command(fd, cap):

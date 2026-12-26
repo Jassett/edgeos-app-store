@@ -523,6 +523,94 @@ class InstalledCatalog(unittest.TestCase):
 
 
 class ResponsiveConsole(unittest.TestCase):
+    def test_gateway_debug_measures_a_zero_size_pty_and_restores_it(self):
+        import fcntl
+        import select
+        import struct
+        import subprocess
+        import sys
+        import termios
+        import time
+        program="""
+import os,sys
+sys.path.insert(0,'.')
+import wizard as w
+with w.selector.gateway_console(),w.screen():
+    assert w.selector.visual_terminal()
+    assert w.selector.terminal_size()==(100,20)
+    assert w.selector.terminal_type()=='xterm-256color'
+    w.brand('PREVIEW',preview=True)
+    w.next_page()
+    assert w.choice('Options',['One','Two','Back'])==2
+assert not w.selector.visual_terminal()
+assert os.getenv('TERM')=='dumb'
+print('COMPLETE')
+"""
+        master,slave=os.openpty()
+        self.addCleanup(os.close,master)
+        self.addCleanup(os.close,slave)
+        original=termios.tcgetattr(slave)
+        def resize(cols,lines):
+            fcntl.ioctl(slave,termios.TIOCSWINSZ,struct.pack('HHHH',lines,cols,0,0))
+        def expect(text):
+            data=bytearray()
+            end=time.monotonic()+5
+            while text not in data and time.monotonic()<end:
+                if select.select([master],[],[],.1)[0]:data.extend(os.read(master,65536))
+            self.assertIn(text,data)
+            return data
+        resize(0,0)
+        env=dict(os.environ,TERM='dumb',NO_COLOR='1',COLUMNS='80',LINES='24',PYTHONUTF8='1')
+        with subprocess.Popen([sys.executable,'-IBu','-c',program],env=env,cwd=ucg.ROOT,
+                              stdin=slave,stdout=slave,stderr=slave) as child:
+            try:
+                expect(b'\x1b[6n\x1b8')
+                os.write(master,b'\x1b[20;')
+                os.write(master,b'100R')
+                self.assertIn(b'\x1b[5;20r',expect(b'Choose [1] > '))
+                os.write(master,b'\x1b[B')
+                expect(b'Choose [2] > ')
+                resize(44,14)
+                self.assertIn(b'\x1b[3;14r',expect(b'Choose [2] > '))
+                os.write(master,b'\r')
+                expect(b'COMPLETE')
+                self.assertEqual(child.wait(timeout=3),0)
+                # Exercise canonical input again and clear macOS's transient PENDIN flag.
+                os.write(master,b'next\n')
+                self.assertEqual(os.read(slave,16),b'next\n')
+                self.assertEqual(termios.tcgetattr(slave),original)
+            finally:
+                if child.poll() is None:child.kill()
+
+    def test_debug_probe_never_reads_from_pipes_or_sized_or_recognized_terminals(self):
+        for term,tty,size in [('dumb',False,(0,0)),('dumb',True,(80,24)),('xterm',True,(0,0))]:
+            with self.subTest(term=term,tty=tty,size=size), patch.dict(os.environ,{'TERM':term}), \
+                    patch.object(selector.sys.stdin,'isatty',return_value=tty), \
+                    patch.object(selector.sys.stdout,'isatty',return_value=True), \
+                    patch.object(selector.os,'get_terminal_size',return_value=os.terminal_size(size)), \
+                    patch.object(selector,'keyboard') as keyboard, selector.gateway_console():
+                self.assertIsNone(selector._console_size)
+                keyboard.assert_not_called()
+
+    def test_debug_falls_back_on_timeout_pending_input_or_invalid_dimensions(self):
+        for reply in (b'',b'1;1R',b'\x1b[80;0R',b'\x1b[9;100R',b'\x1b[22;1000R',b'\x1b[20;80R',None):
+            ready=([5],[],[])
+            empty=([],[],[])
+            events=[ready] if reply is None else [empty]+([ready]*len(reply) if reply else [empty])
+            with self.subTest(reply=reply), patch.dict(os.environ,{'TERM':'dumb'}), \
+                    patch.object(selector.sys.stdin,'isatty',return_value=True), \
+                    patch.object(selector.sys.stdout,'isatty',return_value=True), \
+                    patch.object(selector.sys.stdout,'fileno',return_value=5), \
+                    patch.object(selector.os,'get_terminal_size',return_value=os.terminal_size((0,0))), \
+                    patch.object(selector,'keyboard',return_value=nullcontext(5)), \
+                    patch.object(selector.select,'select',side_effect=events), patch('builtins.print') as send, \
+                    patch.object(selector.os,'read',side_effect=[bytes([b]) for b in reply or b'']) as read, \
+                    selector.gateway_console():
+                self.assertEqual(selector.visual_terminal(),reply==b'\x1b[20;80R')
+                if not reply:read.assert_not_called()
+                if reply is None:send.assert_not_called()
+                else:send.assert_called_once()
+
     def test_idle_pty_resize_preserves_focus_selections_input_and_safe_default(self):
         import fcntl
         import select

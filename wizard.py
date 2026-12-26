@@ -45,7 +45,7 @@ _STYLES = {
 
 
 def ink(text, style='title', *, stream=None):
-    term = os.environ.get('TERM','')
+    term = selector.terminal_type()
     if ('NO_COLOR' in os.environ or (term in ('','dumb','unknown') and os.environ.get('FORCE_COLOR')!='1')
             or not (stream or sys.stdout).isatty() or style == 'plain' or not text):
         return text

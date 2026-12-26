@@ -415,7 +415,7 @@ def main():
     warnings.simplefilter('error',getpass.GetPassWarning)
     for sig in (signal.SIGHUP,signal.SIGTERM):
         signal.signal(sig,lambda *args:(_ for _ in ()).throw(KeyboardInterrupt()))
-    with w.screen():
+    with w.selector.gateway_console(), w.screen():
         w.brand('ON THE GATEWAY',args.installed)
         with tempfile.TemporaryDirectory(prefix='.unifi-app-',dir='/data') as tmp:
             tempfile.tempdir=tmp
