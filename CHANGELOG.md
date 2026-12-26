@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.7.7](https://github.com/jcastro/unifi-app-store/releases/tag/v1.7.7) · 2026-12-26
+
+**Less work on each network check and lower memory use when checking for releases**
+
+- **AdGuard Home** checks routes and addresses in one command when supported. On older gateways it retries both reads separately. It also verifies more filter formats in blocks while preserving rule order and individual lists.
+- **Recovery** reads the Network package database once and checks each service definition and its overrides together. Missing or conflicting service details stop installation.
+- **StopLiga 0.1.6** processes large block feeds with fewer repeated checks and still validates record boundaries and timestamps.
+- **Manager updates** scan release entries one at a time and reject incomplete pages and duplicate versions.
+- **During the upgrade** from 1.7.6 the DNS monitor and StopLiga may restart. UniFi may briefly answer DNS queries without filtering. You can keep your settings without rebooting.
+- **How to update.** With StopLiga or Movistar installed, rerun the [installer](https://github.com/jcastro/unifi-app-store/blob/v1.7.7/README.md#quick-start) and choose **Updates → Update and keep selected apps and data**. Otherwise open `unifistore` and choose **Updates → Manager updates → Check for stable updates → Update**.
+
 ## [1.7.6](https://github.com/jcastro/unifi-app-store/releases/tag/v1.7.6) · 2026-12-25
 
 **Faster filter checks and safer recovery when networks or settings change**

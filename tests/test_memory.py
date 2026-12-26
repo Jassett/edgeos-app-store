@@ -439,6 +439,22 @@ class Refresh(unittest.TestCase):
             self.old.write_bytes(b'a\n'*32767+bad)
             with self.assertRaises(ValueError):lan.list_digest(self.old)
 
+    def test_inline_special_characters_and_hosts_preserve_exact_digest(self):
+        raw=b'0.0.0.0 host.test\n||a.test^$replace=/[a]/!/#\na<b\nx\ty\none\vword\n'
+        for size in (1,2000):
+            for suffix in (b'',b'next',b' \t\n!ignore\n  #skip\n[block]\n space  \n',b'\rtest\f\n'):
+                data=raw*size+suffix
+                self.old.write_bytes(data)
+                lines=[s.strip() for s in data.split(b'\n')]
+                keep=[s+b'\n' for s in lines if s and not s.startswith((b'!',b'#',b'['))]
+                self.assertEqual(lan.list_digest(self.old),(hashlib.sha256(b''.join(keep)).hexdigest(),len(keep)))
+        for special in (b'!',b'[',b'#',b'\t',b' ',b'\r',b'\v',b'\f'):
+            self.old.write_bytes(b'number\n'+special+b'<html>\n')
+            if special in b'![#':
+                self.assertEqual(lan.list_digest(self.old),(hashlib.sha256(b'number\n').hexdigest(),1))
+            else:
+                with self.assertRaises(ValueError):lan.list_digest(self.old)
+
     def test_low_memory_after_download_discards_only_uncommitted_files(self):
         now=lan.time.time()
         stamp=now-86400+500

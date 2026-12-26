@@ -531,6 +531,18 @@ class DNSChains(unittest.TestCase):
                 lan.check_policy(rows,1053,apply=True)
 
 class SharedDNS(unittest.TestCase):
+    def test_inventory_fallback_never_uses_partial_results(self):
+        manager=str(lan.D/'current/manage')
+        with patch.object(lan,'command',side_effect=[RuntimeError('unsupported'),'br0 10.77.0.1/24\n']) as run:
+            self.assertEqual(lan.available(),[['br0','10.77.0.1/24']])
+            self.assertEqual(run.call_args_list,[call(manager,'lan-records','--batch'),call(manager,'lan-records')])
+        with patch.object(lan,'command',side_effect=RuntimeError('failed')),self.assertRaises(RuntimeError):
+            lan.available()
+        with patch.object(lan,'command',side_effect=lan.sp.TimeoutExpired('ip',8)) as run, \
+                self.assertRaises(lan.sp.TimeoutExpired):
+            lan.available()
+        self.assertEqual(run.call_count,1)
+
     rows=[dict(dev='br0',addr='10.24.0.1/23',src='10.24.0.0/23',zone='UBIOS_LAN_LOCAL_USER',target=HOST),
           dict(dev='br4',addr='172.30.0.17/28',src='172.30.0.16/28',zone='UBIOS_GUEST_LOCAL_USER',target=HOST)]
     def test_original_dns_only(self):

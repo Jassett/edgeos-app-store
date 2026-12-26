@@ -13,6 +13,10 @@ Confirm that [Site Manager](https://unifi.ui.com/) shows the gateway online. If 
 
 **[Share your results](https://github.com/jcastro/unifi-app-store/issues/new?template=gateway-test.yml)** even if everything worked or setup stopped at the compatibility check. Reports are public. Omit credentials, login links, IP addresses, device names, screenshots and raw logs.
 
+## Checking an upgrade
+
+Compare the same settings, routes and selected networks before and after the upgrade. Check DNS over UDP and TCP from a client throughout the change. Verify that StopLiga still uses the selected VPN. When measuring resource use, compare equal time windows under similar traffic and record filter refreshes separately.
+
 ## Gateway results
 
 ### UniFi Express 7 results
@@ -56,7 +60,7 @@ Use Python 3.9 or later. Before tagging a release, run the Mac tests locally.
 bash ci/check-mac.sh
 ```
 
-This tests a temporary copy of the last commit. Uncommitted edits are excluded. To check a published version, pass its tag, for example `bash ci/check-mac.sh v1.7.6`. The command does not push code or contact a gateway.
+This tests a temporary copy of the last commit. Uncommitted edits are excluded. To check a published version, pass its tag, for example `bash ci/check-mac.sh v1.7.7`. The command does not push code or contact a gateway.
 
 For the full set of packaging checks, use a clean checkout.
 

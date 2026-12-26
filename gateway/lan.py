@@ -100,7 +100,14 @@ def parse_row(row):
     return a,n
 
 def available():
-    return [l.split() for l in command(str(D/'current/manage'),'lan-records').splitlines() if l.strip()]
+    args=(str(D/'current/manage'),'lan-records')
+    try:
+        listing=command(*args,'--batch')
+    except RuntimeError:
+        # Older ip tools may lack batch mode. Discard all partial output and
+        # require a fresh, successful read of both routes and addresses.
+        listing=command(*args)
+    return [line.split() for line in listing.splitlines() if line.strip()]
 
 def validate(rows):
     require(isinstance(rows,list) and 1<=len(rows)<=16,'Select one to sixteen networks')
@@ -1153,6 +1160,18 @@ def sync_dir(folder):
     finally:os.close(fd)
 
 
+def canonical_block(block):
+    """Only boundary whitespace, blank lines and leading markers need parsing."""
+    if not block.endswith(b'\n') or block.startswith(b'\n') or b'\n\n' in block:
+        return False
+    for symbol in b'!#[< \t\r\v\f':
+        if symbol not in block:continue
+        marker=bytes((symbol,))
+        if block.startswith(marker) or b'\n'+marker in block:return False
+        if symbol in b' \t\r\v\f' and marker+b'\n' in block:return False
+    return True
+
+
 def list_digest(path):
     """Hash normalized rules in bounded blocks, preserving the per-line size limit."""
     digest=hashlib.sha256()
@@ -1166,9 +1185,8 @@ def list_digest(path):
                 require(len(tail)<=remaining,'Invalid filter line')
                 block+=tail
             require(b'\x00' not in block,'Invalid filter line')
-            # Plain domain lists already have exactly the canonical form.
-            if (block.endswith(b'\n') and not block.startswith(b'\n') and b'\n\n' not in block
-                    and not any(ch in block for ch in b'!#[< \t\r\v\f')):
+            # Hosts files can also be hashed unchanged, including inline spaces.
+            if canonical_block(block):
                 digest.update(block)
                 count+=block.count(b'\n')
                 continue

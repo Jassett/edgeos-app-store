@@ -352,6 +352,22 @@ class ManagerUpdates(unittest.TestCase):
             return json.dumps(self.rows)
         path.write_bytes((self.root/path.name).read_bytes())
 
+    def test_release_history_is_scanned_one_entry_at_a_time(self):
+        body=json.dumps([dict(self.row,body='text ] , [ { and \u2603'),*self.rows[1:]],indent=2).encode()
+        with patch.object(up,'get',return_value=b'\n'+body+b'\r\n'), \
+                patch.object(up.json,'loads',side_effect=AssertionError('full history retained')):
+            self.assertEqual(up.release_info()['tag_name'],'v1.4.15')
+            self.assertEqual(up.release_info(True)['tag_name'],'v1.4.19')
+        with patch.object(up,'get',return_value='[ \n ]'):
+            self.assertIsNone(up.release_info())
+
+    def test_bad_release_history_never_returns_a_partial_match(self):
+        row=json.dumps(self.row)
+        for value in (row,'['+row+',]','['+row+',','['+row+']junk','['+row+' '+row+']',
+                      '['+row+','+row+']',json.dumps([None]*100+[self.row]),'['+row+',,'+row+']'):
+            with self.subTest(sample=value[-15:]),patch.object(up,'get',return_value=value):
+                with self.assertRaises(ValueError):up.release_info()
+
     def test_only_stable_unless_explicit(self):
         with patch.object(up,'get',self.fetch):
             self.assertEqual(up.release_info()['tag_name'],'v1.4.15')

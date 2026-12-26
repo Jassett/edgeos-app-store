@@ -134,19 +134,21 @@ check_ports() {
     done
 }
 lan_records() {
-    # One line per route includes every multipath next hop. Stream both
-    # inventories through one parser, including when there are no defaults.
+    # One parser for both iproute2 batch mode and the portable inventory.
+    # One-line routes include every next hop. Address rows start with an index.
     {
-        ip -4 -o route show table all || return 1
-        printf '%s\n' '@addresses'
-        ip -o -4 addr show scope global
+        if [[ ${1:-} == --batch ]]; then
+            ip -4 -o -batch - <<< $'route show table all\naddr show scope global'
+        else
+            ip -4 -o route show table all || return 1
+            ip -o -4 addr show scope global
+        fi
     } | awk '
-        $0=="@addresses" {addresses=1; next}
-        !addresses {
-            if ($1=="default" || $1=="0.0.0.0/0")
-                for(i=1;i<NF;i++) if($i=="dev") wan[$(i+1)]=1
+        $1=="default" || $1=="0.0.0.0/0" {
+            for(i=1;i<NF;i++) if($i=="dev") wan[$(i+1)]=1
             next
         }
+        $1 !~ /^[0-9]+:$/ || $3!="inet" {next}
         { dev=$2;sub(/@.*/,"",dev) }
         dev ~ /^(lo$|tun|tap|tailscale|wg|vtun|vti|ipsec|ppp|wan|docker|veth|zt)/ || wan[dev] {next}
         dev !~ /^[A-Za-z0-9_.-]+$/ || $4 !~ /^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)/ {next}
@@ -159,7 +161,7 @@ if [[ ${1:-} == lan-records ]]; then
         load_apps "$C"
         if has_ag; then read_ports "$D/ports.conf"; fi
     fi
-    lan_records
+    lan_records "${2:-}"
     exit 0
 fi
 
@@ -194,7 +196,7 @@ platform() {
     [[ $EUID = 0 && $(uname -s) = Linux ]] || die 'Root access on a Linux gateway required'
     need bash ss curl systemctl systemd-run timeout od sha256sum tar awk ip flock grep sed df dd tr install cmp findmnt dpkg-query ubnt-device-info
     [[ -d /data && -d /run/systemd/system ]] || die 'Unsupported · missing /data or systemd'
-    local model version version_id net='' pkg info prefix arch options
+    local model version version_id net='' packages info prefix arch options
     arch=$(uname -m)
     case "$arch" in
         aarch64|arm64) ARCH=arm64 ;;
@@ -215,20 +217,23 @@ platform() {
     [[ $version =~ $release ]] || die 'Unsupported · cannot identify UniFi OS'
     UOS=${BASH_REMATCH[1]}
     MODEL_ID=$prefix
-    for pkg in unifi-native unifi unifi-network; do
-        info=$(dpkg-query -W -f='${Status} ${Version}\n' "$pkg" 2>/dev/null || true)
+    # dpkg-query reads the package database once. A missing alias returns 1
+    # alongside the installed records. A database error must stop the check.
+    packages=$(dpkg-query -W -f='${Status} ${Version}\n' unifi-native unifi unifi-network 2>/dev/null) ||
+        [[ $? == 1 ]] || die 'Unsupported · cannot read the package database'
+    while IFS= read -r info; do
         [[ $info == "install ok installed "* || $info == "hold ok installed "* ]] || continue
         info=${info#* installed }
         if [[ $info =~ ^[0-9]+: ]]; then info=${info#*:}; fi
-        [[ $info =~ $release ]] || die "Unsupported · cannot identify Network in $pkg"
+        [[ $info =~ $release ]] || die 'Unsupported · cannot identify Network version'
         version_id=${BASH_REMATCH[1]}
         [[ -z $net || $net == "$version_id" ]] || die 'Unsupported · conflicting Network packages'
         net=$version_id
-    done
+    done <<< "$packages"
     [[ -n $net ]] || die 'Unsupported · cannot verify a local Network installation'
     NETWORK=$net
     need python3 stat readlink mktemp
-    python3 -IBc 'import sys; sys.exit(sys.version_info < (3,9) or sys.byteorder!="little")' ||
+    python3 -IBSc 'import sys; sys.exit(sys.version_info < (3,9) or sys.byteorder!="little")' ||
         die 'Unsupported · little-endian Linux with Python 3.9 or later required'
     local systemd_version
     systemd_version=$(systemctl --version | awk 'NR==1 {print $2}')
@@ -250,14 +255,25 @@ check_units() {
     fi
 }
 check_unit_files() {
-    local name fragment overrides path
+    local name fragment overrides path properties line
     for name in "$@"; do
         path=$UNITS/$name
         if [[ -e $path || -L $path ]]; then
             if ! marked || ! owned "$path"; then die "Unmanaged file · $path"; fi
         fi
-        fragment=$(systemctl show -p FragmentPath --value "$name" 2>/dev/null || true)
-        overrides=$(systemctl show -p DropInPaths --value "$name" 2>/dev/null || true)
+        properties=$(systemctl show --all -p FragmentPath -p DropInPaths "$name" 2>/dev/null) ||
+            die "Cannot inspect unit · $name"
+        # Empty values are valid for a missing unit. Missing properties are
+        # not evidence that a service has no external overrides.
+        unset fragment overrides
+        while IFS= read -r line; do
+            case "$line" in
+                FragmentPath=*) [[ ! ${fragment+x} ]] || die "Duplicate unit path · $name"; fragment=${line#*=} ;;
+                DropInPaths=*) [[ ! ${overrides+x} ]] || die "Duplicate unit overrides · $name"; overrides=${line#*=} ;;
+                *) die "Unrecognized unit properties · $name" ;;
+            esac
+        done <<< "$properties"
+        [[ ${fragment+x} && ${overrides+x} ]] || die "Incomplete unit properties · $name"
         [[ -z $fragment || $fragment == "$path" ]] || die "Another unit named $name exists at $fragment"
         [[ -z $overrides ]] || die "External overrides detected for $name"
     done

@@ -24,8 +24,14 @@ need() { :; }
 uname() { if [[ $1 == -m ]]; then echo "$CHIP"; else echo Linux; fi; }
 ubnt-device-info() { if [[ $1 == model ]]; then echo "$MODEL"; else echo "$FW"; fi; }
 dpkg-query() {
-    if [[ $3 == "$PKG" ]]; then echo "$STATUS $NET";
-    elif [[ $3 == unifi ]]; then echo "deinstall ok config-files 10.1.0"; else return 1; fi
+    shift 2
+    [[ $# == 3 && $* == 'unifi-native unifi unifi-network' ]] || return 2
+    for package in "$@"; do
+        if [[ $package == "$PKG" ]]; then echo "$STATUS $NET"
+        elif [[ $package == unifi ]]; then echo "deinstall ok config-files 10.1.0"
+        elif [[ -n ${SECOND:-} ]]; then echo "hold ok installed $SECOND"; fi
+    done
+    return "${DB_RESULT:-1}"
 }
 systemctl() { echo "systemd ${SYSTEMD:-252}"; }
 findmnt() { echo "$MOUNT_OPTS"; }
@@ -61,6 +67,12 @@ findmnt() { echo "$MOUNT_OPTS"; }
         for pkg in ("unifi", "unifi-native", "unifi-network"):
             rc,out=self.probe(PKG=pkg,NET="1:11.1.61-49001-1",STATUS="hold ok installed")
             self.assertEqual(rc,0,out)
+
+    def test_one_package_scan_accepts_missing_aliases_and_rejects_conflicts(self):
+        self.assertEqual(self.probe(SECOND="11.1.61")[0],0)
+        self.assertNotEqual(self.probe(SECOND="11.1.62")[0],0)
+        self.assertNotEqual(self.probe(SECOND="invalid")[0],0)
+        self.assertNotEqual(self.probe(DB_RESULT="2")[0],0)
 
     def test_reject_incompatible(self):
         for override in (dict(CHIP="mips"),dict(MODEL="UniFi Switch 8"),dict(PKG="absent"),

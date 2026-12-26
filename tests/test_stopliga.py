@@ -39,6 +39,25 @@ def feed(rows, **kwargs):
 
 
 class Feed(unittest.TestCase):
+    def test_record_separators_and_whitespace_across_read_boundaries(self):
+        obj=json.dumps(row()).encode()
+        head=b'{"lastUpdate":"'+stamp(NOW).encode()+b'","data":['
+        for offset in (-1,0,1):
+            prefix=head+obj+b' '*(65536-len(head)-len(obj)+offset)
+            valid=prefix+b',\r\n\t'+obj+b']}'
+            self.assertEqual(sl.parse_feed(io.BytesIO(valid),NOW)['records'],2)
+            for bad in (b','+obj+b',',b',,'+obj,obj,b',false',b','):
+                with self.assertRaises(sl.Problem):
+                    sl.parse_feed(io.BytesIO(prefix+bad+b']}'),NOW)
+
+    def test_all_timestamps_validated_even_for_expired_rows(self):
+        first=row(when=NOW-172800)
+        for invalid in (None,False,[],{},'2024-01-01T00:00:00','0'*41):
+            second=copy.deepcopy(first)
+            second['stateChanges'].append(dict(state=False,timestamp=invalid))
+            with self.assertRaises(sl.Problem):
+                sl.parse_feed(feed([first,second]),NOW)
+
     def test_short_reads_do_not_decode_a_large_partial_record_repeatedly(self):
         class Short(io.BytesIO):
             def read(self,n):

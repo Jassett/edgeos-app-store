@@ -493,21 +493,45 @@ REPOSITORY='jcastro/unifi-app-store'
 RELEASES='https://api.github.com/repos/'+REPOSITORY+'/releases?per_page=100'
 
 
+def release_rows(body):
+    """Scan a bounded release page without retaining the entire decoded list."""
+    if isinstance(body,bytes):body=body.decode('utf-8')
+    decoder=json.JSONDecoder()
+    whitespace=re.compile(r'[ \t\r\n]*').match
+    error='Invalid GitHub release list'
+    pos=whitespace(body).end()
+    require(body.startswith('[',pos),error)
+    pos=whitespace(body,pos+1).end()
+    if not body.startswith(']',pos):
+        while True:
+            row,pos=decoder.raw_decode(body,pos)
+            yield row
+            pos=whitespace(body,pos).end()
+            if body.startswith(']',pos):break
+            require(body.startswith(',',pos),error)
+            pos=whitespace(body,pos+1).end()
+    require(whitespace(body,pos+1).end()==len(body),error)
+
+
 def release_info(preview=False):
     """Select published numeric tags. Never execute a branch or a URL from metadata."""
-    rows=json.loads(get(RELEASES))
-    require(isinstance(rows,list),'Invalid GitHub release list')
-    candidates={}
-    for row in rows:
+    best=None
+    seen=set()
+    count=0
+    for count,row in enumerate(release_rows(get(RELEASES)),1):
+        require(count<=100,'Unexpected GitHub release count')
         if not isinstance(row,dict) or row.get('draft') is not False or row.get('prerelease') is not preview:
             continue
         tag=row.get('tag_name','')
         if not isinstance(tag,str) or not re.fullmatch('v'+VERSION,tag):continue
-        candidates[version(tag[1:])]=row
-    if not candidates:
-        require(len(rows)<100,'No matching release in the first 100 results. Review GitHub.')
+        number=version(tag[1:])
+        require(number not in seen,'Duplicate GitHub release')
+        seen.add(number)
+        if best is None or number>best[0]:best=(number,row)
+    if best is None:
+        require(count<100,'No matching release in the first 100 results. Review GitHub.')
         return None
-    return candidates[max(candidates)]
+    return best[1]
 
 
 def download_manager(row,folder):
@@ -744,7 +768,7 @@ if __name__=='__main__':
                 print('Last check ·',time.strftime('%Y-%m-%d %H:%M:%S',time.localtime(entry['time'])),
                       '·',entry.get('summary','no details'))
         else:check(*sys.argv[1:])
-    except (OSError,ValueError,TypeError,KeyError,IndexError,AttributeError,sp.SubprocessError,tarfile.TarError,zipfile.BadZipFile) as err:
+    except (OSError,ValueError,TypeError,KeyError,IndexError,AttributeError,RecursionError,sp.SubprocessError,tarfile.TarError,zipfile.BadZipFile) as err:
         if sys.argv[1]=='manager-daily' and D.is_dir():record(False,'check manager update',MANAGER_LOG)
         if len(sys.argv)==2 and sys.argv[1] in ('apply','daily') and D.is_dir():record(False,'check update')
         if isinstance(err,ValueError) and not isinstance(err,json.JSONDecodeError):

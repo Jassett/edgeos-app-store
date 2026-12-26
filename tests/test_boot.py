@@ -125,6 +125,50 @@ class Snapshot(unittest.TestCase):
 
 
 class Recovery(unittest.TestCase):
+    def test_batch_inventory_one_ip_call_excludes_aliases_tunnels_and_all_uplinks(self):
+        source=(ucg.GATEWAY/'manage').read_text()
+        fake_ip=r'''
+ip() {
+    [[ $* == '-4 -o -batch -' ]] || return 2
+    [[ $(cat) == $'route show table all\naddr show scope global' ]] || return 3
+    printf '%s\n' 'default proto static\ nexthop via 10.1.0.1 dev eth0 weight 1\ nexthop via 10.2.0.1 dev eth1 weight 2' \
+        '0.0.0.0/0 dev br5 table 8' '10.77.0.0/16 dev br0' '1: eth0 inet 10.1.0.2/24' \
+        '2: eth1 inet 10.2.0.2/24' '3: br0 inet 10.77.0.1/16' '4: br4@eth2 inet 172.16.0.1/24' \
+        '5: br5 inet 10.4.0.1/24' '6: tun3 inet 10.5.0.1/24' '7: eth3 inet 203.0.113.1/28'
+    [[ $FAIL != yes ]]
+}
+'''
+        script=source.replace('D=/data/ucg-fiber\n','D=$3\nFAIL=$4\n'+fake_ip)
+        with tempfile.TemporaryDirectory() as tmp:
+            for mode in ('no','yes'):
+                result=sp.run(['bash','-s','--','lan-records','--batch',tmp,mode],input=script,
+                              text=True,capture_output=True,timeout=10)
+                if mode=='no':
+                    self.assertEqual(result.returncode,0,result.stderr)
+                    self.assertEqual(result.stdout,'br0 10.77.0.1/16\nbr4 172.16.0.1/24\n')
+                else:self.assertNotEqual(result.returncode,0)
+
+    def test_unit_properties_are_read_together_and_must_be_complete(self):
+        script=r'''
+systemctl(){
+    [[ $1 == show && $* == *FragmentPath* && $* == *DropInPaths* ]] || exit 91
+    echo query >>"$D/calls"
+    printf '%s\n' "$REPLY"
+    return "$RC"
+}
+check_unit_files sample.service
+[[ $(cat "$D/calls") == query ]]
+'''
+        for reply,rc,ok in [('FragmentPath=\nDropInPaths=',0,True),
+                ('DropInPaths=\nFragmentPath=',0,True),
+                ('DropInPaths=/etc/override.conf\nFragmentPath=',0,False),
+                ('FragmentPath=/etc/something\nDropInPaths=',0,False),
+                ('FragmentPath=\nFragmentPath=\nDropInPaths=',0,False),
+                ('FragmentPath=',0,False),('',0,False),
+                ('FragmentPath=\nDropInPaths=',1,False)]:
+            with self.subTest(reply=reply,rc=rc):
+                self.check_script("REPLY='"+reply+"'\nRC="+str(rc)+"\n"+script,ok)
+
     def test_multipath_wan_and_ip_failures_never_qualify_as_lans(self):
         source=(ucg.GATEWAY/'manage').read_text()
         fake_ip=r'''

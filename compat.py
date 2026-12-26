@@ -37,7 +37,7 @@ BUILTINS = (
     App('adguard', 'AdGuard Home', 'DNS', AGH.lstrip('v'), 'Block ads and manage local DNS records.'),
     App('tailscale', 'Tailscale', 'VPN', TS, 'Connect to your home network remotely using Tailscale.'),
     App('movistar', 'Movistar Triple VLAN', 'ISP', '0.2.5', 'TV and phone for Spain. Based on research by Heriberto (@ghosthvj).'),
-    App('stopliga', 'StopLiga', 'VPN', '0.1.5', 'Route affected IPs via a UniFi VPN. By Jonatan Castro (@jcastro).'),
+    App('stopliga', 'StopLiga', 'VPN', '0.1.6', 'Route affected IPs via a UniFi VPN. By Jonatan Castro (@jcastro).'),
 )
 NETWORK_APPS = frozenset({'movistar', 'stopliga'})
 BUNDLES = {'both': ('adguard', 'tailscale')}

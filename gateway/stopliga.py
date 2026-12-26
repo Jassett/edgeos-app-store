@@ -50,13 +50,13 @@ def require(ok, message):
         raise Problem(message)
 
 
-def feed_time(value):
-    if not isinstance(value, str) or len(value) > 40:
+def feed_time(value, parse=dt.datetime.fromisoformat):
+    if type(value) is not str or len(value) > 40:
         raise Problem('Missing feed timestamp')
     try:
         if not NATIVE_UTC_SUFFIX and value.endswith('Z'):
             value = value[:-1] + '+00:00'
-        moment = dt.datetime.fromisoformat(value)
+        moment = parse(value)
         if moment.tzinfo is None:
             raise Problem('Missing time zone')
         return moment
@@ -101,16 +101,32 @@ class Stream:
 
     def peek(self):
         while True:
-            while self.pos < len(self.text) and self.text[self.pos] in ' \r\n\t':
-                self.pos += 1
-            if self.pos < len(self.text):
-                return self.text[self.pos]
+            pos, text = self.pos, self.text
+            while pos < len(text) and text[pos] in ' \r\n\t':
+                pos += 1
+            self.pos = pos
+            if pos < len(text):
+                return text[pos]
             if self.done:
                 return ''
             self.fill()
 
     def take(self, char):
         require(self.peek() == char, 'Unexpected feed format')
+        self.pos += 1
+
+    def rows(self):
+        """Consume exactly one separator between records, even across chunks."""
+        self.take('[')
+        if self.peek() != ']':
+            while True:
+                yield self.value()
+                token = self.peek()
+                if token == ']':
+                    break
+                if token != ',':
+                    raise Problem('Unexpected feed format')
+                self.pos += 1
         self.pos += 1
 
     def value(self):
@@ -191,11 +207,7 @@ def parse_feed(source, now, isp='', *, preview=False):
             require(key in ('lastUpdate', 'isBlocked', 'blocked', 'state'), 'Unsupported feed fields')
             meta[key] = stream.value()
         else:
-            stream.take('[')
-            while stream.peek() != ']':
-                if count:
-                    stream.take(',')
-                row = stream.value()
+            for row in stream.rows():
                 count += 1
                 require(isinstance(row, dict) and count <= 100000, 'Invalid feed row')
                 value = row.get('isp', '')
@@ -218,7 +230,7 @@ def parse_feed(source, now, isp='', *, preview=False):
                 # bounds every other entry for the future-date check.
                 newest, active = None, False
                 for item in changes:
-                    if not isinstance(item, dict) or type(item.get('state')) is not bool:
+                    if type(item) is not dict or type(item.get('state')) is not bool:
                         raise Problem('Invalid blocking status')
                     raw = item.get('timestamp')
                     if last_time is None or raw != last_time:
@@ -250,7 +262,6 @@ def parse_feed(source, now, isp='', *, preview=False):
                 if report != last_report:
                     last_report = report
                 remember_report(latest, addr, last_report)
-            stream.take(']')
         if stream.peek() == '}':
             break
         stream.take(',')
