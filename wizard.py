@@ -25,7 +25,7 @@ import textwrap
 import ucg
 from gateway.lan import dhcp_records, probe, validate as validate_dns
 
-from compat import OS_VERSION, NETWORK_VERSION, NETWORK_APPS, REGISTRY, Registry, LocalService, SAMPLE_SERVICE, BUILTINS
+from compat import OS_VERSION, NETWORK_VERSION, NETWORK_APPS, REGISTRY, Registry, LocalService, SAMPLE_SERVICE, BUILTINS, beta_apps
 import selector
 
 # Dark and light 256-colour palettes, then the terminal's own basic colours.
@@ -2020,6 +2020,9 @@ def store_actions(facts,offline):
     if not facts.custom:
         maintenance.extend([('Roll back to the previous version','rollback','ROLLBACK'),
                             ('Uninstall…','removal','')])
+    if (not facts.custom and not REGISTRY.local and facts.beta_releases is not None
+            and beta_apps(facts.arch,facts.model)):
+        tools[':betas']=('Beta releases · '+('On' if facts.beta_releases else 'Off'),None)
     tools[':status']=('Status and diagnostics',None)
     tools[':maintenance']=('Maintenance',maintenance)
     tools[':exit']=('Exit',None)
@@ -2034,6 +2037,9 @@ def maintenance_choice(facts,offline,can_activate):
     states={key:(present if key in installed else 'Available' if key in available else 'Unavailable')
             for key in REGISTRY.keys}
     tools=store_actions(facts,offline)
+    betas=beta_apps(facts.arch,facts.model) if ':betas' in tools and facts.beta_releases else {}
+    cards=REGISTRY.cards+tuple(betas.values())
+    states.update(dict.fromkeys(betas,'Beta'))
     position=_position.get() or MenuPosition()
     focus,action=position.focus,position.action
     uninstall=position.uninstall_choice
@@ -2051,11 +2057,13 @@ def maintenance_choice(facts,offline,can_activate):
                 else:
                     note('Update setting not confirmed. Check the schedule before retrying.',tone='gold')
                 expected=None
-            focus=selector.catalog(ink,REGISTRY.cards,registry=REGISTRY,single=True,states=states,
+            focus=selector.catalog(ink,cards,registry=REGISTRY,single=True,states=states,
                                    tools={key:title for key,(title,_) in tools.items()},initial=focus)
             if focus is None:return ('Exit','exit','')
         nested=False
         position.focus,position.action=focus,''
+        if focus in betas:
+            return (betas[focus].name,'beta',focus)
         if focus in available:
             return ('Install '+REGISTRY.labels[focus],'add',focus)
         if focus in tools:
@@ -2147,11 +2155,66 @@ def local_dns_action(act,run,facts,dns_setup):
         note(str(exc),tone='error')
 
 
+def beta_menu(ssh,facts,action,key):
+    if ':betas' not in store_actions(facts,False):
+        raise ValueError('Beta releases unavailable.')
+    if action=='betas':
+        enable=not facts.beta_releases
+        heading('Beta releases','OFF' if enable else 'ON')
+        note('Show temporary test builds in Apps.' if enable else 'Hide temporary test builds from Apps.')
+        note('Betas never run automatically. Stable updates are unchanged.',tone='muted')
+        if actions('Enable' if enable else 'Disable',safe_default=True):
+            try:ucg.execute(ssh,'beta-on' if enable else 'beta-off')
+            except sp.CalledProcessError as exc:
+                if exc.returncode==255:raise
+                note('Could not change beta releases. Check Preferences and try again.',tone='error')
+                return
+        resume_menu()
+        return
+    app=beta_apps(facts.arch,facts.model).get(key)
+    if not app or not facts.beta_releases:raise ValueError('Reopen the catalog and select an available beta.')
+    heading(app.name,'BETA')
+    print(ink('  Checking for a compatible beta…','muted'),flush=True)
+    try:
+        info=sp.check_output(ucg.transport(ssh,[ucg.REMOTE,'beta-check',key]),text=True,timeout=100).strip()
+        if info=='none':
+            note('No compatible beta is available right now.',tone='gold')
+            return
+        release,digest=info.split()
+        if not (re.fullmatch(re.escape(app.version)+r'\.[0-9]{1,4}-beta\.[1-9][0-9]{0,3}',release)
+                and re.fullmatch('[a-f0-9]{64}',digest)):
+            raise ValueError('Invalid beta details.')
+    except (ValueError,OSError,sp.SubprocessError) as exc:
+        if isinstance(exc,sp.CalledProcessError) and exc.returncode==255:raise
+        note('Could not verify a beta. Check your connection and try again.',tone='gold')
+        return
+    detail('Version',release)
+    note(app.description)
+    note('Keep this terminal open. Test builds may be unstable.',tone='gold')
+    if key=='netbird':
+        note('Use a one-off setup key for an isolated group. Start with Client only.')
+        note('Leave your existing client running if you rely on it for access.',tone='muted')
+    if not actions('Run beta',safe_default=True):
+        resume_menu()
+        return
+    next_page()
+    print('  Verifying the beta download…',flush=True)
+    # Request a remote terminal only here. Setup keys stay in the preview TTY.
+    terminal=[ssh[0],'-t',*ssh[1:]] if ssh else ssh
+    try:ucg.execute(terminal,'beta-run',(key,release,digest))
+    except sp.CalledProcessError as exc:
+        if exc.returncode==255:raise
+        note('Beta stopped. Check the message above before retrying.',tone='gold')
+        return
+    note('Beta session ended. No app was installed.',tone='green')
+
+
 def maintenance(ssh,run,facts,host,offline=False,dns_setup=None):
     label,act,word=maintenance_choice(facts,offline,bool(dns_setup))
     if act=='exit':return 'exit'
     if act=='add':return 'add:'+word
     next_page()
+    if act in ('betas','beta'):return beta_menu(ssh,facts,act,word)
     if act.startswith('stopliga-'):
         try:
             return stopliga_menu(act,ssh,facts,host)

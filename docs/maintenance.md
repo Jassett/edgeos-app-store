@@ -55,6 +55,16 @@ Keep a management device on the list. Reserve its IP and test from both allowed 
 
 ![Dashboard access](screenshots/access.png)
 
+## Try a beta
+
+On a supported UCG Fiber, open `unifistore` and choose **Preferences → Beta releases → Enable**. Select **NetBird** in Apps to check GitHub for a compatible build. Review the version, then choose **Run beta** or **Cancel**. The store keeps checking only stable releases for automatic updates.
+
+Use **Client only** first, with a one-off setup key for an isolated test group. If an existing NetBird client provides your access, leave it running and skip the test. The preview refuses to replace it. **Routing peer** can grant access through the gateway. [Read the test guide](https://github.com/jcastro/unifi-app-store/releases/tag/netbird-v0.1.0-beta.1) before trying it.
+
+Keep the terminal open. Choose **Stop and remove** and delete the test peer in NetBird. The temporary client expires after 60 minutes. A disconnected terminal may leave it running until then. To end the test early, run `systemctl stop uas-netbird-preview.service` in another administrator terminal.
+
+Choose **Preferences → Beta releases → Disable** to hide beta apps again. This preference does not stop a running session. Beta releases are off by default. They do not replace the store or appear in installed app profiles.
+
 ## Update the manager
 
 Open `unifistore` and choose **Preferences → Automatic updates**. Select **Enable** or **Disable**. The menu refreshes and shows the saved setting for the store and all installed apps.

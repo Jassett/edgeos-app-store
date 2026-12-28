@@ -374,6 +374,10 @@ doctor() {
         if [[ -f $D/enabled && ! -e $D/pending && -f $C/updates.py ]] && grep -q '^def manager(action' "$C/updates.py"; then
             printf 'UCG_MANAGER_UPDATES=1\n'
             if grep -Fq 'UCG_UNIFIED_UPDATES=1' "$C/manage"; then printf 'UCG_UNIFIED_UPDATES=1\n'; fi
+            if [[ ! -L $D/pending && ${SYSTEMD_VERSION:-0} -ge 247 ]] && grep -Fq '    beta-on|beta-off)' "$C/manage"; then
+                if [[ -f $D/beta-releases && ! -L $D/beta-releases ]]; then echo UCG_BETA_RELEASES=1
+                else echo UCG_BETA_RELEASES=0; fi
+            fi
             if [[ -f $D/manager-auto ]]; then printf 'UCG_MANAGER_AUTO=1\n'; fi
         fi
         if [[ -f $C/updates.py ]]; then
@@ -1966,6 +1970,23 @@ case "${1:-}" in
         exec 8>/run/ucg-fiber.updates.lock
         flock -n 8 || die 'Another version check is running'
         python3 -IB "$C/updates.py" "${1#updates-}" "${@:2}" ;;
+    beta-on|beta-off)
+        lock
+        marked && [[ $# == 1 && -f $D/enabled && ! -e $D/pending && ! -L $D/pending ]] || die 'Repair the installation first'
+        flag=$D/beta-releases
+        if [[ $1 == beta-off ]]; then rm -f -- "$flag"; exit 0; fi
+        (( ${#LOCAL_KEYS[@]} == 0 )) && [[ ! -e $D/site-dns && ! -L $flag ]] || die 'Unsupported beta settings'
+        [[ ! -e $flag || -f $flag ]] || die 'Invalid beta preference'
+        [[ -f $flag ]] || (set -C; : >"$flag") ;;
+    beta-check|beta-run)
+        # No update or deployment lock across an interactive test session.
+        marked && [[ -f $D/enabled && -f $D/beta-releases && ! -L $D/beta-releases &&
+            ! -e $D/site-dns && ! -e $D/pending && ! -L $D/pending ]] || die 'Beta releases unavailable'
+        (( ${#LOCAL_KEYS[@]} == 0 )) || die 'Unsupported custom installation'
+        platform >/dev/null
+        (( SYSTEMD_VERSION >= 247 )) || die 'Beta sessions need systemd 247 or later'
+        verify_release "$C"
+        python3 -IB "$C/updates.py" "$1" "$ARCH" "$MODEL_ID" "${@:2}" ;;
     updates-on|manager-on|updates-off|manager-off)
         exec 8>/run/ucg-fiber.updates.lock
         flock -n 8 || die 'A version check is running. Try again when it finishes.'

@@ -363,14 +363,14 @@ def storefront(picker, ink, keys, columns, height, message):
         lead = ('  › ' if active else '    ')+picker.numbers[key].rjust(digits)+'  '
         limit = width-len(lead)-2
         if width < 40 and tool:
-            name = name.replace('Status and diagnostics','Status').replace('Automatic updates','Auto updates')
+            name = name.replace('Status and diagnostics','Status').replace('Automatic updates','Auto updates').replace('Beta releases','Betas')
         label = fit(name, max(1,limit-len(state)-1))
         left = lead + label
         right = state.rjust(width-len(left)-2)+'  '
         if active:
             rows.append(ink(left,'focus')+ink(right,'picked' if state=='Installed' else 'focus'))
         else:
-            color = {'Installed':'green','Unavailable':'muted','Saved data':'gold'}.get(state,'muted')
+            color = {'Installed':'green','Unavailable':'muted','Saved data':'gold','Beta':'gold'}.get(state,'muted')
             rows.append(ink(lead,'muted')+ink(label,'plain' if tool else 'title')+ink(right.rstrip(),color))
         if details and not tool:
             card = picker.apps[key]

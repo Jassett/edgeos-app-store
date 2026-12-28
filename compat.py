@@ -41,6 +41,19 @@ BUILTINS = (
     App('movistar', 'Movistar Triple VLAN', 'ISP', BUNDLED_VERSIONS['movistar'], 'TV and phone for Spain. Based on research by Heriberto (@ghosthvj).'),
     App('stopliga', 'StopLiga', 'VPN', BUNDLED_VERSIONS['stopliga'], 'Route affected IPs via a UniFi VPN. By Jonatan Castro (@jcastro).'),
 )
+# Temporary previews are never members of an installed profile. Only reviewed
+# app IDs can discover new builds in their supported release series.
+BETA_APPS = {
+    'netbird': App('netbird', 'NetBird', 'VPN', '0.1', 'Try a temporary VPN client or routing peer for up to 60 minutes.'),
+}
+
+
+def beta_apps(arch, model):
+    if arch == 'arm64' and model in ('UCGFIBER', 'CLOUDGATEWAYFIBER'):
+        return BETA_APPS
+    return {}
+
+
 NETWORK_APPS = frozenset(BUNDLED_VERSIONS)
 BUNDLES = {'both': ('adguard', 'tailscale')}
 DEFAULT_PROFILE = 'both'
@@ -370,6 +383,8 @@ class Facts:
     movistar_mode: str = "active"
     stopliga_mode: str = "active"
     unified_updates: bool = False
+    model: str = ''
+    beta_releases: bool | None = None  # Older managers do not support this preference.
 
     @property
     def automatic(self):
@@ -433,7 +448,9 @@ class Facts:
                    remove_one=values("REMOVE_ONE")==["1"],app_update=values("APP_UPDATE")==["1"],
                    movistar_mode=(values("MOVISTAR") or ["legacy"])[0],
                    stopliga_mode=(values("STOPLIGA") or ["active"])[0],
-                   unified_updates=values("UNIFIED_UPDATES")==["1"])
+                   unified_updates=values("UNIFIED_UPDATES")==["1"],
+                   model=values("MODEL")[0] if len(values("MODEL"))==1 else "",
+                   beta_releases={("0",):False, ("1",):True}.get(tuple(values("BETA_RELEASES"))))
 
     def resolve(self, value, host):
         if value == "auto":

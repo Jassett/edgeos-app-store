@@ -545,14 +545,20 @@ def download_manager(row,folder):
     tag=row['tag_name']
     require(re.fullmatch('v'+VERSION,tag),'Unexpected GitHub tag')
     name='UniFi-App-Store-'+tag[1:]+'.zip'
+    return download_release(row,folder,name)
+
+
+def download_release(row,folder,name,maximum=32*1024**2):
+    # Callers derive both the tag and filename from a strict version pattern.
+    tag=row['tag_name']
     base='https://github.com/'+REPOSITORY+'/releases/download/'+tag+'/'
     target=folder/name
-    for filename,limit in ((name+'.sha256',1024),(name,32*1024**2)):
-        matches=[a for a in row['assets'] if a.get('name')==filename]
+    for filename,limit in ((name+'.sha256',1024),(name,maximum)):
+        matches=[a for a in row['assets'] if isinstance(a,dict) and a.get('name')==filename]
         require(len(matches)==1,'Missing or duplicate release asset')
         asset=matches[0]
         require(asset.get('state')=='uploaded' and asset.get('browser_download_url')==base+filename
-                and 0<asset['size']<=limit,'Unexpected GitHub asset')
+                and type(asset.get('size')) is int and 0<asset['size']<=limit,'Unexpected GitHub asset')
         path=folder/filename
         get(base+filename,path,limit)
         require(path.stat().st_size==asset['size'],'GitHub asset size mismatch')
@@ -564,8 +570,159 @@ def download_manager(row,folder):
             expected=validate_pin(parts[0])
         else:
             # Compare both independently published values to the same bytes.
-            require(digest==expected,'Manager ZIP checksum mismatch')
+            require(digest==expected,'Release ZIP checksum mismatch')
     return target
+
+
+def beta_info(app):
+    """Discover only a reviewed app's temporary package series. Never follow URLs from metadata."""
+    pattern=re.compile(re.escape(app.key+'-v'+app.version)+r'\.(0|[1-9][0-9]{0,3})-beta\.([1-9][0-9]{0,3})')
+    best=None
+    seen=set()
+    for count,row in enumerate(release_rows(get(RELEASES)),1):
+        require(count<=100,'Unexpected GitHub release count')
+        if not isinstance(row,dict) or row.get('draft') is not False or row.get('prerelease') is not True:continue
+        tag=row.get('tag_name')
+        match=pattern.fullmatch(tag) if isinstance(tag,str) else None
+        if not match:continue
+        require(tag not in seen,'Duplicate beta release')
+        seen.add(tag)
+        rank=tuple(map(int,match.groups()))
+        if not best or rank>best[0]:best=(rank,row)
+    if not best:return None
+    row=best[1]
+    number=row['tag_name'].removeprefix(app.key+'-v')
+    name='UniFi-'+app.name+'-'+number+'.zip'
+    assets=[a for a in row['assets'] if isinstance(a,dict) and a.get('name')==name]
+    require(len(assets)==1 and assets[0].get('state')=='uploaded','Missing or duplicate beta package')
+    digest=assets[0].get('digest')
+    require(isinstance(digest,str) and digest.startswith('sha256:'),'Missing beta digest')
+    return number,validate_pin(digest[7:]),name,row
+
+
+def beta_enabled():
+    flag=D/'beta-releases'
+    return (flag.is_file() and not flag.is_symlink() and (D/'enabled').is_file()
+            and not os.path.lexists(D/'pending') and not os.path.lexists(D/'site-dns'))
+
+
+def beta(action,arch,model,key,*expected):
+    from compat import beta_apps
+    app=beta_apps(arch,model).get(key)
+    require(beta_enabled() and app and key not in REGISTRY.keys and not REGISTRY.local,
+            'No compatible beta channel')
+    require((action=='beta-check' and not expected) or (action=='beta-run' and len(expected)==2),
+            'Check the beta version first')
+    info=beta_info(app)
+    if action=='beta-check':
+        print(' '.join(info[:2]) if info else 'none')
+        return
+    require(info and expected==info[:2],'Beta changed or withdrawn. Check again before running.')
+    require(sys.stdin.isatty() and sys.stdout.isatty(),'A beta needs an interactive terminal')
+    _,_,name,row=info
+    require(key=='netbird','No sandbox for this beta')
+    netbird_ready()
+    with tempfile.TemporaryDirectory(prefix='.uas-netbird.',dir=D.parent) as tmp:
+        bundle=download_release(row,Path(tmp),name,maximum=18000000)
+        # download_release checks the confirmed digest and the companion checksum.
+        # Recheck the preference after any time spent downloading.
+        require(beta_enabled(),'Beta releases were disabled during download')
+        # Only the read-only mount can traverse the private parent directory.
+        bundle.chmod(0o644)
+        netbird_ready()
+        netbird_sandbox(bundle)
+
+
+NETBIRD_UNIT='uas-netbird-preview'
+
+
+def netbird_ready():
+    """Never start a competing client in the gateway network namespace."""
+    import socket
+    require(not os.path.lexists(Path("/run")/NETBIRD_UNIT), "A preview may still be running. Do not start a second one.")
+    for comm in Path("/proc").glob("[0-9]*/comm"):
+        try:
+            live = comm.read_bytes().strip()
+        except (FileNotFoundError, ProcessLookupError, PermissionError):
+            continue
+        if live == b"netbird":
+            try:
+                local = (comm.parent / "ns/net").samefile("/proc/self/ns/net")
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+            require(not local, "A NetBird client is already running. No change was made.")
+    for unit in ("netbird", NETBIRD_UNIT):
+        state = sp.run(["systemctl", "is-active", unit], capture_output=True, timeout=4, text=True)
+        require(
+            state.stdout.strip() in ("inactive", "unknown", "failed"),
+            "An existing NetBird service may be active.",
+        )
+    ram = next(
+        (
+            int(s.split()[1])
+            for s in Path("/proc/meminfo").read_text().splitlines()
+            if s.startswith("MemAvailable:")
+        ),
+        0,
+    )
+    require(
+        ram >= 280 * 1024 and shutil.disk_usage("/run").free >= 96 * 1024**2,
+        "Allow 280 MiB of available memory and 96 MiB of free space in /run.",
+    )
+    ports=(
+        ("127.0.0.1", 11080, socket.SOCK_STREAM),
+        ("0.0.0.0", 51831, socket.SOCK_DGRAM),
+        ("127.0.0.1", 15053, socket.SOCK_DGRAM),
+        ("127.0.0.1", 15053, socket.SOCK_STREAM),
+    )
+    for ip, port, kind in ports:
+        with socket.socket(socket.AF_INET, kind) as probe:
+            try:
+                if kind == socket.SOCK_STREAM:
+                    probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                probe.bind((ip, port))
+                if kind == socket.SOCK_STREAM:
+                    probe.listen(1)
+            except OSError:
+                raise ValueError(f"Port {port} is busy. The existing listener was left alone.") from None
+
+
+def netbird_sandbox(bundle):
+    # The store owns the sandbox. Never run downloaded preview code as root,
+    # even for preflight checks or removal.
+    restrictions = [
+        "DynamicUser=yes",
+        "RuntimeDirectory=" + NETBIRD_UNIT,
+        "RuntimeDirectoryMode=0700",
+        "WorkingDirectory=/run/" + NETBIRD_UNIT,
+        "UMask=0077",
+        "PrivateTmp=yes",
+        "PrivateDevices=yes",
+        "ProtectSystem=strict",
+        "ProtectHome=yes",
+        "NoNewPrivileges=yes",
+        "CapabilityBoundingSet=",
+        "ProtectKernelModules=yes",
+        "ProtectKernelTunables=yes",
+        "ProtectControlGroups=yes",
+        "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK",
+        "ProtectProc=invisible",
+        "RestrictNamespaces=yes",
+        "RestrictSUIDSGID=yes",
+        "TasksMax=48",
+        "MemoryMax=176M",
+        "RuntimeMaxSec=3600s",
+        "TimeoutStopSec=8s",
+        "LimitCORE=0",
+        "KillMode=control-group",
+        "InaccessiblePaths=-/data/ucg-fiber -/run/ucg-fiber -/run/ucgf-stopliga -/var/lib/netbird -/etc/netbird",
+        "BindReadOnlyPaths=" + str(bundle) + ":/tmp/uas-test.zip",
+    ]
+    args = ["systemd-run", "--unit=" + NETBIRD_UNIT, "--quiet", "--collect", "--wait", "--pty"]
+    for entry in restrictions:
+        args += ["-p", entry]
+    args += ["/usr/bin/python3", "-IBu", "/tmp/uas-test.zip", "--session"]
+    require(sp.run(args,check=False).returncode==0, "Session ended or reached its time limit.")
 
 
 def stage_helper(release,member,dest,arch,pin):
@@ -801,6 +958,8 @@ if __name__=='__main__':
             if entry:
                 print('Last manager check ·',time.strftime('%Y-%m-%d %H:%M:%S',time.localtime(entry['time'])),
                       '·',entry.get('summary','no details'))
+        elif sys.argv[1] in ('beta-check','beta-run'):
+            beta(*sys.argv[1:])
         elif sys.argv[1].startswith('manager-'):
             manager(*sys.argv[1:])
         elif sys.argv[1]=='status':
@@ -810,6 +969,10 @@ if __name__=='__main__':
                       '·',entry.get('summary','no details'))
         else:check(*sys.argv[1:])
     except (OSError,ValueError,TypeError,KeyError,IndexError,AttributeError,RecursionError,sp.SubprocessError,tarfile.TarError,zipfile.BadZipFile) as err:
+        if sys.argv[1] in ('beta-check','beta-run'):
+            if isinstance(err,ValueError) and not isinstance(err,json.JSONDecodeError):
+                sys.exit('Beta stopped · '+str(err))
+            sys.exit('Beta stopped. Check connectivity, available memory and service status.')
         if sys.argv[1]=='manager-daily' and D.is_dir():record(False,'check manager update',MANAGER_LOG)
         if len(sys.argv)==2 and sys.argv[1] in ('apply','daily') and D.is_dir():record(False,'check update')
         if isinstance(err,ValueError) and not isinstance(err,json.JSONDecodeError):
