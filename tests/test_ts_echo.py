@@ -67,7 +67,7 @@ class Echo(unittest.TestCase):
                 tick.return_value+=6
                 return ([],[],[])
             with patch.object(ts.time,'monotonic',return_value=1.0) as tick,patch.object(ts.sp,'Popen') as launch:
-                launch.side_effect=lambda *a,**kw:Mock(returncode=code,poll=Mock(return_value=code))
+                launch.side_effect=lambda *a,**kw:Mock(pid=-1,returncode=code,poll=Mock(return_value=code))
                 ts.echo_loop(listener,select)
                 self.assertEqual(launch.call_count,8)
                 self.assertEqual(launch.call_args.args[0],['/usr/bin/ping','-n','-c','1','-W','3','-w','3','127.0.0.1'])
@@ -75,6 +75,26 @@ class Echo(unittest.TestCase):
                     client.close.assert_called_once()
                     if code==0 and i<8:client.sendall.assert_called_once_with(b'1')
                     else:client.sendall.assert_not_called()
+
+    def test_child_completion_wakes_relay_without_fixed_delay(self):
+        client,listener=Mock(),Mock()
+        listener.accept.return_value=(client,None)
+        client.recv.return_value=b'::1\n'
+        child=Mock(pid=1234,returncode=0)
+        child.poll.side_effect=[None,0]
+        def select(readers,w,x,delay):
+            if not listener.accept.called:return [listener],[],[]
+            if len(readers)==2:
+                self.assertEqual(readers[1],54)
+                self.assertGreater(delay,3)
+                return [54],[],[]
+            tick.return_value+=6
+            return [],[],[]
+        with patch.object(ts.time,'monotonic',return_value=1.0) as tick,patch.object(ts.sp,'Popen',return_value=child), \
+                patch.object(os,'pidfd_open',create=True,return_value=54),patch.object(os,'close') as close:
+            ts.echo_loop(listener,select)
+            close.assert_called_once_with(54)
+            client.sendall.assert_called_once_with(b'1')
 
     def test_stalled_hosts_are_bounded_and_do_not_report_success(self):
         clients=[Mock() for _ in range(6)]
@@ -86,7 +106,7 @@ class Echo(unittest.TestCase):
             tick.return_value+=6
             return ([],[],[])
         with patch.object(ts.time,'monotonic',return_value=1.0) as tick,patch.object(ts.sp,'Popen') as launch:
-            children=[Mock(returncode=-9,poll=Mock(return_value=None)) for _ in range(4)]
+            children=[Mock(pid=-1,returncode=-9,poll=Mock(return_value=None)) for _ in range(4)]
             launch.side_effect=children
             ts.echo_loop(listener,select)
             self.assertEqual(launch.call_count,4)

@@ -249,9 +249,8 @@ platform() {
     need python3 stat readlink mktemp
     python3 -IBSc 'import sys; sys.exit(sys.version_info < (3,9) or sys.byteorder!="little")' ||
         die 'Unsupported · little-endian Linux with Python 3.9 or later required'
-    local systemd_version
-    systemd_version=$(systemctl --version | awk 'NR==1 {print $2}')
-    [[ $systemd_version =~ ^[0-9]+$ && $systemd_version -ge 243 ]] ||
+    SYSTEMD_VERSION=$(systemctl --version | awk 'NR==1 {print $2}')
+    [[ $SYSTEMD_VERSION =~ ^[0-9]+$ && $SYSTEMD_VERSION -ge 243 ]] ||
         die 'Unsupported · systemd with ExecCondition support required'
     options=$(findmnt -no OPTIONS -T /data)
     # Sandboxed startup checks can see read-only mounts under ProtectSystem.
@@ -269,28 +268,39 @@ check_units() {
     fi
 }
 check_unit_files() {
-    local name fragment overrides path properties line
+    local name fragment overrides path properties line identifier
+    local -a fields=(-p FragmentPath -p DropInPaths)
+    local batch=0
+    if (( $# > 1 )); then batch=1; fields+=(-p Id); fi
     for name in "$@"; do
         path=$UNITS/$name
         if [[ -e $path || -L $path ]]; then
             if ! marked || ! owned "$path"; then die "Unmanaged file · $path"; fi
         fi
-        properties=$(systemctl show --all -p FragmentPath -p DropInPaths "$name" 2>/dev/null) ||
-            die "Cannot inspect unit · $name"
-        # Empty values are valid for a missing unit. Missing properties are
-        # not evidence that a service has no external overrides.
-        unset fragment overrides
-        while IFS= read -r line; do
-            case "$line" in
-                FragmentPath=*) [[ ! ${fragment+x} ]] || die "Duplicate unit path · $name"; fragment=${line#*=} ;;
-                DropInPaths=*) [[ ! ${overrides+x} ]] || die "Duplicate unit overrides · $name"; overrides=${line#*=} ;;
-                *) die "Unrecognized unit properties · $name" ;;
-            esac
-        done <<< "$properties"
-        [[ ${fragment+x} && ${overrides+x} ]] || die "Incomplete unit properties · $name"
-        [[ -z $fragment || $fragment == "$path" ]] || die "Another unit named $name exists at $fragment"
-        [[ -z $overrides ]] || die "External overrides detected for $name"
     done
+    # Request every unit in one call. Verify the identity and the two
+    # properties of each record, including units that are not installed yet.
+    properties=$(systemctl show --all "${fields[@]}" "$@" 2>/dev/null) ||
+        die "Cannot inspect units · $*"
+    unset identifier fragment overrides
+    while IFS= read -r line; do
+        (( $# )) || die 'Unexpected extra unit'
+        name=$1
+        case "$line" in
+            Id=*) [[ $batch == 1 && ! ${identifier+x} ]] || die "Unexpected unit ID · $name"; identifier=${line#*=} ;;
+            FragmentPath=*) [[ ! ${fragment+x} ]] || die "Duplicate unit path · $name"; fragment=${line#*=} ;;
+            DropInPaths=*) [[ ! ${overrides+x} ]] || die "Duplicate unit overrides · $name"; overrides=${line#*=} ;;
+            '')
+                [[ $batch == 0 || ${identifier:-} == "$name" ]] || die "Unexpected unit ID · $name"
+                [[ ${fragment+x} && ${overrides+x} ]] || die "Incomplete unit properties · $name"
+                [[ -z $fragment || $fragment == "$UNITS/$name" ]] || die "Another unit named $name exists at $fragment"
+                [[ -z $overrides ]] || die "External overrides detected for $name"
+                unset identifier fragment overrides
+                shift ;;
+            *) die "Unrecognized unit properties · $name" ;;
+        esac
+    done <<< "$properties"$'\n'
+    (( $# == 0 )) || die "Missing unit properties · $*"
 }
 check_ts_conflict() {
     local own pid
@@ -306,12 +316,10 @@ check_ts_conflict() {
 }
 preflight() {
     platform
-    local free ram systemd_version
+    local free ram
     if (( ${#EXTRAS[@]} )); then
-        systemd_version=$(systemctl --version | awk 'NR==1 {print $2}')
-        [[ $systemd_version =~ ^[0-9]+$ && $systemd_version -ge 247 ]] || die 'Local apps require systemd 247 or later'
-        need python3 systemd-run
-        python3 -IBc 'import sys; sys.exit(sys.version_info < (3,9))' || die 'Python 3.9 or later required'
+        # platform has already verified Python, systemd-run and this version.
+        (( SYSTEMD_VERSION >= 247 )) || die 'Local apps require systemd 247 or later'
     fi
     free=$(df -Pk /data | awk 'END{print $4}')
     ram=$(awk '/^MemAvailable:/{print $2}' /proc/meminfo)

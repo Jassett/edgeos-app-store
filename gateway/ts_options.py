@@ -314,23 +314,32 @@ def serve_echo():
 
 def echo_loop(listener,select):
     import collections
+    import os
     jobs={}
     recent=collections.deque(maxlen=8)
     idle=time.monotonic()+5
     while True:
         now=time.monotonic()
-        for proc,(client,deadline) in list(jobs.items()):
+        for proc,(client,deadline,fd) in list(jobs.items()):
             if proc.poll() is None:
                 if now<deadline:continue
                 proc.kill()
                 proc.wait()
+            if fd is not None:os.close(fd)
             if proc.returncode==0:
                 try:client.sendall(b'1')
                 except OSError:pass
             client.close()
             del jobs[proc]
         if not jobs and now>=idle:return
-        if not select([listener],[],[],0.02 if jobs else max(0,idle-now))[0]:continue
+        # Wake as soon as a child exits. Older kernels use a bounded poll.
+        readers=[listener]
+        wait=max(0,idle-now) if not jobs else 3.5
+        for _,deadline,fd in jobs.values():
+            if fd is None:wait=min(wait,0.02)
+            else:readers.append(fd)
+            wait=min(wait,max(0,deadline-now))
+        if listener not in select(readers,[],[],wait)[0]:continue
         client,_=listener.accept()
         try:
             now=time.monotonic()
@@ -348,7 +357,9 @@ def echo_loop(listener,select):
             target=echo_target(data)
             proc=sp.Popen(['/usr/bin/ping','-n','-c','1','-W','3','-w','3',target],
                           stdin=sp.DEVNULL,stdout=sp.DEVNULL,stderr=sp.DEVNULL)
-            jobs[proc]=(client,now+3.5)
+            try:fd=os.pidfd_open(proc.pid)
+            except (OSError,AttributeError):fd=None
+            jobs[proc]=(client,now+3.5,fd)
             recent.append(now)
             idle=now+5
         except (ValueError,OSError):

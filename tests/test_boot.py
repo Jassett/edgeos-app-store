@@ -169,6 +169,25 @@ check_unit_files sample.service
             with self.subTest(reply=reply,rc=rc):
                 self.check_script("REPLY='"+reply+"'\nRC="+str(rc)+"\n"+script,ok)
 
+    def test_unit_batch_matches_every_expected_unit(self):
+        script="""
+systemctl(){
+    [[ $1 == show && $* == *"-p Id"* && $* == *"first.service second.socket"* ]] || exit 91
+    echo query >>"$D/calls"
+    printf '%s\\n' "$REPLY"
+}
+check_unit_files first.service second.socket
+[[ $(cat "$D/calls") == query ]]
+"""
+        a='Id=first.service\nFragmentPath=\nDropInPaths='
+        b='Id=second.socket\nDropInPaths=\nFragmentPath='
+        for rows,ok in [([a,b],True),([b,a],False),([a],False),([a,a],False),
+                ([a,b,a],False),([a,b+'unexpected'],False),([a,b+'\nId=second.socket'],False),
+                ([a,b.replace('DropInPaths=','DropInPaths=/etc/override')],False),
+                ([a,b.split('\n',1)[1]],False),([a,b.rsplit('\n',1)[0]],False)]:
+            with self.subTest(rows=rows):
+                self.check_script("REPLY='"+'\n\n'.join(rows)+"'\n"+script,ok)
+
     def test_multipath_wan_and_ip_failures_never_qualify_as_lans(self):
         source=(ucg.GATEWAY/'manage').read_text()
         fake_ip=r'''
