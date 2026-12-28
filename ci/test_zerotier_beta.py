@@ -1,0 +1,181 @@
+"""Verify the separate beta without a controller, credentials or privileges."""
+from copy import deepcopy
+import hashlib
+import ipaddress as ip
+import json
+import os
+from pathlib import Path
+import socket
+import struct
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import zerotier_beta as check
+
+sys.path.insert(0, str(check.ci.ROOT / 'beta/zerotier'))
+import manager
+import policy
+import worker
+
+NETWORK = '0123456789abcdef'
+PEER = '123456789a'
+ASSIGNMENT = '192.168.241.8/24'
+ROW = dict(id=NETWORK, type='PRIVATE', status='OK', portDeviceName='ztlab1',
+           assignedAddresses=[ASSIGNMENT], **policy.OPTIONS)
+LINK = dict(peer=PEER, port='8123', target='10.1.2.3', via='192.168.241.8')
+
+
+class Archive(unittest.TestCase):
+    def test_deterministic_separate_archive_and_pin(self):
+        tag, expected = check.sources()
+        name, body, pin = check.builder.build()
+        self.assertEqual('zerotier-v' + policy.VERSION, tag)
+        self.assertEqual(expected[name], body)
+        self.assertEqual(hashlib.sha256(body).hexdigest(), pin)
+        with patch.object(check.updates, 'ZEROTIER_BETAS', {}), self.assertRaises(ValueError):
+            check.sources()
+
+    def test_only_exact_prerelease_assets(self):
+        tag, expected = check.sources()
+        assets = [dict(id=i, name=k, state='uploaded', size=len(v),
+                       digest='sha256:' + hashlib.sha256(v).hexdigest(),
+                       browser_download_url=check.ci.notes.REPO + '/releases/download/' + tag + '/' + k)
+                  for i, (k, v) in enumerate(expected.items())]
+        base = dict(tag_name=tag, prerelease=True, draft=False, body='Test notes', assets=assets)
+        row = deepcopy(base)
+
+        def api(path, binary):
+            if not binary:
+                self.assertEqual('/releases/tags/' + tag, path)
+                return json.dumps(row)
+            return list(expected.values())[int(path.split('/')[-1])]
+
+        check.published(tag, expected, api)
+        for change in (dict(prerelease=False), dict(draft=True), dict(body=' '),
+                       dict(tag_name='v1.8.0'), dict(assets=assets[1:])):
+            row = dict(base, **change)
+            with self.assertRaises(ValueError):
+                check.published(tag, expected, api)
+        for change in (dict(digest='sha256:'+'0'*64), dict(id=1), dict(state='replaced'),
+                       dict(browser_download_url='https://example.org/other.zip')):
+            row = deepcopy(base)
+            row['assets'][0].update(change)
+            with self.assertRaises(ValueError):
+                check.published(tag, expected, api)
+
+
+class Policy(unittest.TestCase):
+    def test_exact_peer_and_service(self):
+        self.assertEqual(policy.peer_mac(NETWORK, PEER), 'ee:df:9f:df:1f:df')
+        self.assertTrue(policy.peer_mac(NETWORK[:-2] + '52', PEER).startswith('32:'))
+        for bad in ('', 'ff00000000', '0'*10, PEER+'\n', '42'*6, '0;exit'):
+            with self.assertRaises(ValueError):
+                policy.device(bad, LINK['target'], '443')
+        for bad in ('0','65536','-1','1/2','080','443 -j ACCEPT',443):
+            with self.assertRaises(ValueError):
+                policy.device(PEER, LINK['target'], bad)
+        for target in ('0.0.0.0', '8.8.8.8', '127.1.2.3', '100.64.1.1', '224.0.0.1',
+                       '172.31.255.250', '198.18.1.1', '10.0.0.1/32', 'fe80::4'):
+            with self.assertRaises(ValueError):
+                policy.device(PEER, target, '443')
+
+    def test_only_one_approved_private_address(self):
+        expected = 'ztlab1', ip.ip_interface(ASSIGNMENT)
+        self.assertEqual(policy.selected_address(ROW, NETWORK, []), expected)
+        self.assertEqual(policy.selected_address(dict(ROW, assignedAddresses=[ASSIGNMENT,'fd00::a/64']),
+                                                 NETWORK, []), expected)
+        for change in (dict(id='1'*16), dict(type='PUBLIC'), dict(status='ACCESS_DENIED'),
+                       dict(portDeviceName='br0'), dict(portDeviceName='zt0 -j ACCEPT'),
+                       *({k:True} for k in policy.OPTIONS)):
+            with self.assertRaises(ValueError):
+                policy.selected_address(dict(ROW, **change), NETWORK, [])
+        for values in ([], [ASSIGNMENT]*2, ['10.0.0.1/7'], ['10.1.2.255/24'], ['10.2.1.0/24'],
+                       ['172.31.255.20/24'], ['8.8.8.7/24'], ['fd00::1/64'], ['10.2.1.8/32']):
+            with self.assertRaises(ValueError):
+                policy.selected_address(dict(ROW, assignedAddresses=values), NETWORK, [])
+        with self.assertRaises(ValueError):
+            policy.selected_address(ROW, NETWORK, [ip.ip_network('192.168.241.122/32')])
+
+    def test_local_attached_device_only(self):
+        lan = dict(ifname='br5',addr_info=[dict(family='inet',local='10.1.2.1',prefixlen=24,scope='global')])
+        routes = [dict(dst='default'), dict(dst='172.18.14.0/24')]
+        networks, bridge, subnet = policy.layout([lan], routes, LINK)
+        self.assertEqual((bridge,subnet),('br5','10.1.2.0/24'))
+        self.assertIn('172.18.14.0/24', networks)
+        for target in ('10.1.2.0','10.1.2.1','10.1.2.255','10.12.3.4'):
+            with self.assertRaises(ValueError):
+                policy.layout([lan], routes, dict(LINK, target=target))
+        for rows in ([lan,lan], [dict(lan, ifname='tailscale0')], [dict(lan,ifname='eth0')]):
+            with self.assertRaises(ValueError):
+                policy.layout(rows,routes,LINK)
+
+    def test_policy_is_closed_before_authorization(self):
+        for endpoint in (None, policy.selected_address(ROW, NETWORK, [])):
+            rules = worker.rules(['198.51.100.3'], endpoint)
+            self.assertIn(':FORWARD DROP', rules)
+            self.assertNotIn('-A FORWARD', rules)
+            self.assertNotIn('MASQUERADE', rules)
+            self.assertIn('-d 198.51.100.3 -j DROP', rules)
+        table = worker.rules([], endpoint, LINK, NETWORK)
+        forward = [line for line in table.splitlines() if line.startswith('-A FORWARD -i ztlab1')]
+        self.assertEqual(len(forward), 2)
+        for line, proto in zip(forward, ('tcp','udp')):
+            self.assertIn('--mac-source '+policy.peer_mac(NETWORK,PEER), line)
+            self.assertIn('-d 10.1.2.3 -p '+proto+' --dport 8123 -j ACCEPT', line)
+        self.assertEqual(table.count('--ctstate ESTABLISHED'), 2)
+
+    def test_public_revoked_ambiguous_and_reassigned(self):
+        for row, expected in ((dict(ROW,type='PUBLIC'),'private-only'),
+                              (dict(ROW,status='ACCESS_DENIED'),'approval'),
+                              (dict(ROW,assignedAddresses=[]),'address'),
+                              (dict(ROW,assignedAddresses=['192.168.241.9/24']),'changed')):
+            with patch.object(worker,'api',return_value=[row]):
+                self.assertEqual(worker.inspect(NETWORK,[],LINK), (expected,None))
+        for rows in ([], [ROW,ROW], [dict(ROW,id='a'*16)]):
+            with patch.object(worker,'api',return_value=rows), self.assertRaises(ValueError):
+                worker.inspect(NETWORK, [], LINK)
+
+    def test_no_host_namespace_modification(self):
+        for mapping in ('0 0 4294967295', '0 0 1', '0 1000 2', '1 1000 1', ''):
+            with patch.object(Path,'read_text',return_value=mapping), patch.object(os,'fork') as fork:
+                with self.assertRaises(policy.Refused):
+                    worker.isolate('wan')
+                fork.assert_not_called()
+
+    def test_route_notifications(self):
+        def msg(kind, payload):
+            return struct.pack('=IHHII',len(payload)+16,kind,0,0,0) + payload
+        def route(address, size=32):
+            return msg(24,bytes([socket.AF_INET,size])+bytes(10)+struct.pack('=HH',8,1)+socket.inet_aton(address))
+        targets = [ip.ip_network(LINK['target'])]
+        other = route('10.1.3.0',24)
+        self.assertFalse(worker.changed(other,1,targets))
+        self.assertTrue(worker.changed(other+route('10.1.2.0',24),1,targets))
+        self.assertTrue(worker.changed(msg(17,struct.pack('=BBHiII',0,0,0,1,0,0)),1,targets))
+        with self.assertRaises(ValueError):
+            worker.changed(other[:-1],1,targets)
+
+
+class Manager(unittest.TestCase):
+    def test_pause_even_when_restart_is_impossible(self):
+        item = dict(active=True, access=LINK, revision='1'*16)
+        with tempfile.TemporaryDirectory() as root, patch.object(manager,'ROOT',Path(root)), \
+                patch.object(manager,'opted_in'), patch.object(manager,'read_config',return_value=item), \
+                patch.object(manager,'stop') as stop, patch.object(manager,'preflight',side_effect=policy.Refused('low')):
+            with self.assertRaises(policy.Refused):
+                manager.dispatch(['clear',item['revision']])
+            stop.assert_called_once_with(item)
+            saved = json.loads((Path(root)/'settings.json').read_text())
+            self.assertFalse(saved['active'])
+            self.assertIsNone(saved['access'])
+            self.assertNotEqual(item['revision'],saved['revision'])
+
+    def test_missing_opt_in_never_downloads(self):
+        with tempfile.TemporaryDirectory() as root, patch.object(manager,'STORE',Path(root)), \
+                patch.object(manager,'fetch') as fetch, patch.object(manager,'run') as command:
+            with self.assertRaises(policy.Refused):
+                manager.install(NETWORK)
+            fetch.assert_not_called()
+            command.assert_not_called()

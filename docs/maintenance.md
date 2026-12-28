@@ -57,13 +57,12 @@ Keep a management device on the list. Reserve its IP and test from both allowed 
 
 ## Try a beta
 
-On a UCG Fiber, open `unifistore` and choose **Preferences → Beta releases → Enable**. This opens a separate menu. Select a preview to check GitHub, then choose **Run beta** or **Cancel**. If no compatible release exists, nothing runs.
+Run `unifistore` on a UCG Fiber. Choose **Preferences → Beta releases → Enable**. The beta store is off by default. Opening it installs nothing.
 
-- **Store and installer** runs a separate copy of the wizard for up to 15 minutes. It uses sample networks and has no network access. Even if you confirm installation, your gateway stays unchanged.
+- **[ZeroTier](zerotier.md)** joins a private network after you choose **Install beta**. LAN sharing starts off. Disabling betas pauses this member and keeps its identity. Enable betas again and choose **Resume** to reconnect.
+- **Store and installer → Run beta** opens a sample wizard with no network access for up to 15 minutes. It cannot change your gateway. This temporary session can finish after you disable betas.
 
-[NetBird](netbird.md) is in the regular catalog. End any old test session before installing it.
-
-Press **Esc** to return to the stable store. Choose **Preferences → Beta releases → Disable beta releases** to turn previews off. This preference does not stop a running session. Beta releases are off by default. They do not replace the store or appear in installed app profiles.
+Press **Esc** to return. Choose **Preferences → Beta releases → Disable beta releases** to turn the beta store off. Stable app profiles and daily updates exclude beta packages.
 
 ## Update the manager
 

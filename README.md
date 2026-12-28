@@ -2,7 +2,7 @@
 
 Install **one app at a time** on your UniFi gateway. Already installed? [Update from the menu](#update-unifi-app-store).
 
-[1.8.0 · Stable](https://github.com/jcastro/unifi-app-store/releases/tag/v1.8.0)  [![Installer checks](https://github.com/jcastro/unifi-app-store/actions/workflows/checks.yml/badge.svg?branch=main&event=push)](https://github.com/jcastro/unifi-app-store/actions/workflows/checks.yml)
+[Latest stable](https://github.com/jcastro/unifi-app-store/releases/latest)  [![Installer checks](https://github.com/jcastro/unifi-app-store/actions/workflows/checks.yml/badge.svg?branch=main&event=push)](https://github.com/jcastro/unifi-app-store/actions/workflows/checks.yml)
 
 ![UniFi App Store terminal tour showing the catalog, DNS network selection, Tailscale sharing and automatic updates](https://raw.githubusercontent.com/jcastro/unifi-app-store/main/docs/screenshots/menu-tour.gif)
 
@@ -15,7 +15,7 @@ Back up UniFi and [check compatibility](COMPATIBILITY.md) first. UniFi Network m
 **2.** Paste this command and press **Enter**.
 
 ```sh
-( installer=$(curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 https://raw.githubusercontent.com/jcastro/unifi-app-store/v1.8.0/install.sh) && bash -c "$installer" )
+( installer=$(curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 https://raw.githubusercontent.com/jcastro/unifi-app-store/v1.8.1/install.sh) && bash -c "$installer" )
 ```
 
 **3.** Choose an app, review its options and select **Continue → Install**.

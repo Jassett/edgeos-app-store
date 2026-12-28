@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.8.1](https://github.com/jcastro/unifi-app-store/releases/tag/v1.8.1) · 2026-12-28
+
+**Opt-in ZeroTier beta on UCG Fiber**
+
+- Open **Preferences → Beta releases → Enable** to see ZeroTier. This store update does not install it. The stable catalog, installed profiles and automatic updates stay separate.
+- Join one private IPv4 network and authorize the member in ZeroTier Central. Optionally share a single LAN service with one remote member.
+- Disabling beta releases pauses ZeroTier and keeps its identity. Turning betas on again requires a separate **Resume**.
+- Update the store from **Maintenance → Check for store updates → Update**. [Beta setup and limits](https://github.com/jcastro/unifi-app-store/blob/v1.8.1/docs/zerotier.md).
+
 ## [1.8.0](https://github.com/jcastro/unifi-app-store/releases/tag/v1.8.0) · 2026-12-28
 
 **NetBird joins the stable catalog**

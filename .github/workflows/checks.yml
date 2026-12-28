@@ -38,6 +38,8 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: Wizard, catalog, settings, updates and recovery
         run: python3 -EB -m unittest discover -s tests -v
+      - name: Opt-in ZeroTier adapter identity and isolation
+        run: python3 -IB ci/zerotier_beta.py
       - name: HTTPS dashboard · six clients on three isolated networks
         if: "!cancelled() && matrix.python != '3.9'"
         run: sudo -n unshare --net --pid --fork --mount-proc /usr/bin/python3 -IB tests/linux_panel.py
@@ -80,7 +82,7 @@ jobs:
       - name: Changelog, version, links and screenshots
         run: |
           tag=""
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then tag="$GITHUB_REF_NAME"; fi
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != zerotier-v* ]]; then tag="$GITHUB_REF_NAME"; fi
           python3 -IB ci/verify.py source --tag "$tag"
       - name: Reject incorrect versions, notes and assets
         run: |
@@ -93,7 +95,12 @@ jobs:
         if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && github.ref_type == 'tag')
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 -IB ci/verify.py release --tag "$GITHUB_REF_NAME"
+        run: |
+          if [[ "$GITHUB_REF_NAME" == zerotier-v* ]]; then
+            python3 -IB ci/zerotier_beta.py --published "$GITHUB_REF_NAME"
+          else
+            python3 -IB ci/verify.py release --tag "$GITHUB_REF_NAME"
+          fi
       - id: bundle
         run: echo "name=release-$GITHUB_SHA-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
       - name: Keep the ZIP, checksum and release notes for seven days
@@ -112,7 +119,7 @@ jobs:
   publish:
     name: Publish verified stable release
     needs: [compatibility, distribution]
-    if: github.event_name == 'push' && github.ref_type == 'tag' && github.event.deleted == false
+    if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref_name, 'v') && github.event.deleted == false
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 8
     permissions:

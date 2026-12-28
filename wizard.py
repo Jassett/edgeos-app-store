@@ -2528,7 +2528,13 @@ def store_actions(facts,offline):
         # A separate menu keeps preview IDs out of the installation selector.
         items=None
         if facts.beta_releases:
-            items=[(app.name,'beta-'+key,key) for key,app in beta_apps(facts.arch,facts.model).items()]
+            items=[]
+            for key,app in beta_apps(facts.arch,facts.model).items():
+                label=app.name
+                if key=='zerotier':
+                    if facts.zerotier_beta not in ('installed','available'):continue
+                    label+=' · '+facts.zerotier_beta.title()
+                items.append((label,'beta-'+key,key))
             items.append(('Disable beta releases','betas',''))
         tools[':betas']=('Beta releases · '+('On' if items else 'Off'),items)
     tools[':status']=('Status and diagnostics',None)
@@ -2583,7 +2589,7 @@ def maintenance_choice(facts,offline,can_activate):
             title=REGISTRY.label(facts.apps)
         if focus==':betas':
             title='Beta store'
-            note('Temporary sessions only. Your installed apps stay on stable releases.',tone='muted')
+            note('Separate from stable apps and automatic updates.',tone='muted')
         if focus==':updates' and not REGISTRY.local:
             note('Update the store first to use one schedule for all apps.',tone='muted')
         if focus=='netbird':
@@ -2666,14 +2672,176 @@ def local_dns_action(act,run,facts,dns_setup):
         note(str(exc),tone='error')
 
 
+ZT_STATES={
+    'connecting':'Connecting to ZeroTier',
+    'approval':'Waiting for approval',
+    'private-only':'Public network blocked',
+    'address':'Assign a private IPv4 subnet that differs from your LAN',
+    'ready':'Private IPv4 ready',
+    'paused':'Paused',
+    'stopped':'Stopped · check your network, then resume',
+    'changed':'Address changed · stop sharing and review the service',
+    'denied':'Access refused',
+}
+
+
+def zerotier_call(ssh,*args):
+    cmd=ucg.transport(ssh,[ucg.REMOTE,'beta-zerotier',*args])
+    out=sp.check_output(cmd,text=True,timeout=600 if args[0]=='install' else 105)
+    if len(out)>4096:raise ValueError('Unexpected ZeroTier response.')
+    result=json.loads(out)
+    if not isinstance(result,dict):raise ValueError('Invalid beta status.')
+    if args[0]=='check':
+        if result and not (re.fullmatch(r'0\.1\.[0-9]{1,4}-beta\.[1-9][0-9]{0,3}',result['version'])
+                           and re.fullmatch('[a-f0-9]{64}',result['digest'])):
+            raise ValueError('Unexpected beta version.')
+        return result
+    if result.get('installed') is False and args[0] in ('info','remove','discard'):return result
+    if (args[0]=='info' and result.get('installed') is True and result.get('damaged') is True
+            and re.fullmatch('[a-f0-9]{16}',result['instance'])):return result
+    if (result.get('installed') is not True or result.get('state') not in ZT_STATES or
+            not re.fullmatch('[a-f0-9]{16}',result['revision']) or
+            not re.fullmatch('[a-f0-9]{10}',result['node']) or
+            not re.fullmatch('[a-f0-9]{16}',result['network']) or
+            not re.fullmatch(r'0\.1\.[0-9]{1,4}-beta\.[1-9][0-9]{0,3}',result['version'])):
+        raise ValueError('Invalid beta settings.')
+    if result['state']=='ready':result['ip']=str(ip.IPv4Address(result['ip']))
+    access=result['access']
+    if access is not None:
+        if not re.fullmatch('[a-f0-9]{10}',access['peer']):raise ValueError('Invalid peer.')
+        access['target'],access['port']=endpoint(access['target']+':'+access['port'])
+    return result
+
+
+def zerotier_field(label,check,warning):
+    while True:
+        value=ask(label).lower()
+        if value in ('q','back','\x1b',''):raise selector.BackRequested
+        if check(value):return value
+        note(warning,tone='gold')
+
+
+def zerotier_access(ssh,status):
+    next_page()
+    heading('ZeroTier','SHARE ONE SERVICE')
+    note('Allow one remote member to reach one private LAN device. Leave any field blank to cancel.')
+    peer=zerotier_field('Remote member ID',lambda s:re.fullmatch('[0-9a-f]{10}',s) and int(s,16)
+                         and not s.startswith('ff') and s!=status['node'],
+                         'Use the 10-digit node ID of the other member.')
+    def private(value):
+        try:return ':' not in value and endpoint(value)[0]==value
+        except ValueError:return False
+    target=zerotier_field('LAN device IPv4',private,'Enter a private LAN address.')
+    port=zerotier_field('Service port',lambda s:re.fullmatch('[1-9][0-9]{0,4}',s) and int(s)<=65535,
+                         'Enter a port from 1 to 65535.')
+    next_page()
+    heading('ZeroTier','REVIEW ACCESS')
+    detail('Member',peer)
+    detail('LAN service',target+':'+port+' · TCP and UDP')
+    note('The device will see the gateway as the source. Use a trusted private network.',tone='gold')
+    if not actions('Allow access',safe_default=True):return status
+    note('Applying access inside ZeroTier…',tone='muted')
+    return zerotier_call(ssh,'allow',status['revision'],peer,target,port)
+
+
+def zerotier_menu(ssh):
+    status=zerotier_call(ssh,'info')
+    if not status['installed']:
+        note('Checking for a reviewed beta…',tone='muted')
+        info=zerotier_call(ssh,'check')
+        if not info:
+            note('No compatible ZeroTier beta is available right now.',tone='gold')
+            return
+        detail('Beta',info['version'])
+        note('Use a private network at https://central.zerotier.com/. No API key needed.')
+        note('Enter a network ID, or leave it blank to go back.',tone='muted')
+        network=zerotier_field('Network ID',lambda s:re.fullmatch('[0-9a-f]{16}',s) and int(s,16)
+                                and not s.startswith('ff'),'Use the 16-digit hexadecimal network ID.')
+        next_page()
+        heading('ZeroTier','INSTALL BETA')
+        detail('Network',network)
+        note('Download ZeroTier One and pasta. Start an isolated IPv4 member after installation and on reboot.')
+        note('LAN access is off. UniFi keeps its DNS and routes.',tone='muted')
+        if not actions('Install beta',safe_default=True):
+            resume_menu()
+            return
+        note('Verifying both downloads and creating a private identity…',tone='muted')
+        status=zerotier_call(ssh,'install',info['version'],info['digest'],network)
+    while True:
+        next_page()
+        if status.get('damaged'):
+            heading('ZeroTier','CHECK BETA FILES',danger=True)
+            note('The saved beta could not be verified and may still be running.',tone='gold')
+            note('Disable beta releases to stop it and keep your files. Removing it also deletes its identity.')
+            if actions('Remove damaged beta',safe_default=True,danger=True):
+                zerotier_call(ssh,'discard',status['instance'])
+                note('ZeroTier removed. Remove the old member and its managed route in Central.',tone='green')
+            else:resume_menu()
+            return
+        state=status['state']
+        link=status['access']
+        revision=status['revision']
+        heading('ZeroTier','BETA · '+status['version'])
+        detail('Status',ZT_STATES[state],tone='green' if state=='ready' else 'gold')
+        detail('Network',status['network'])
+        detail('Member ID',status['node'])
+        if state=='ready':detail('ZeroTier IP',status['ip'])
+        if state in ('connecting','approval'):
+            note('Authorize this member in your private network at https://central.zerotier.com/. Then refresh.')
+        if link:
+            detail('Saved service',link['peer']+' → '+link['target']+':'+link['port']+' · TCP and UDP')
+            if state=='ready':
+                note('Add this managed route in ZeroTier Central. Remove it when you stop sharing.')
+                detail('Destination',link['target']+'/32')
+                detail('Via',status['ip'])
+            elif state=='changed':note('Access blocked. Remove the old route in Central before sharing again.',tone='gold')
+            else:note('Sharing waits for an approved private IPv4 address.',tone='muted')
+        else:detail('LAN sharing','Off')
+        items=[('Refresh status','info')]
+        if link:items.append(('Stop sharing this service','clear'))
+        elif state=='ready':items.append(('Share a LAN service','allow'))
+        items.append(('Resume','resume') if state in ('paused','stopped') else ('Pause','pause'))
+        items.extend([('Remove ZeroTier','remove'),('Back','back')])
+        selected=choice('ZeroTier settings',[name for name,_ in items],
+                        destructive={i for i,(_,a) in enumerate(items,1) if a in ('remove','clear')})
+        label,op=items[selected-1]
+        if op=='back':
+            resume_menu()
+            return
+        if op=='info':
+            status=zerotier_call(ssh,'info')
+            if not status['installed']:
+                note('ZeroTier has been removed. Reopen the beta store.')
+                return
+        elif op=='allow':
+            try:status=zerotier_access(ssh,status)
+            except selector.BackRequested:continue
+        else:
+            next_page()
+            heading('ZeroTier',label.upper(),danger=op in ('clear','remove'))
+            if op=='remove':
+                note('Delete this beta, its identity and settings. Remove the member and any managed route in Central too.')
+            elif op=='clear':note('Access stops here. Remove the managed route in Central too.')
+            elif op=='pause':note('Stop this member and keep its identity and saved settings.')
+            else:note('Reconnect with the saved identity and any service access shown above.')
+            if not actions({'clear':'Stop sharing','remove':'Remove'}.get(op,label),
+                           safe_default=True,danger=op in ('clear','remove')):continue
+            status=zerotier_call(ssh,op,revision)
+            if op=='remove':
+                note('ZeroTier removed. Remove the old member and its managed route in Central.',tone='green')
+                return
+
+
 def beta_menu(ssh,facts,action,key):
     if ':betas' not in store_actions(facts,False):
         raise ValueError('Beta releases unavailable.')
     if action=='betas':
         enable=not facts.beta_releases
         heading('Beta releases','OFF' if enable else 'ON')
-        note('Open a separate store for installer and app previews.' if enable else 'Hide the beta store. Active sessions can finish.')
-        note('Betas never run automatically. Stable updates are unchanged.',tone='muted')
+        note('Open the separate beta store.' if enable else 'Hide the beta store. Temporary previews can finish.')
+        if facts.zerotier_beta=='installed' and not enable:
+            note('ZeroTier will pause. Re-enable betas and choose Resume to reconnect.',tone='gold')
+        note('Enabling betas installs nothing. Automatic updates stay on stable releases.',tone='muted')
         if actions('Enable' if enable else 'Disable',safe_default=True):
             print(ink('  Saving preference…','muted'),flush=True)
             try:
@@ -2688,6 +2856,16 @@ def beta_menu(ssh,facts,action,key):
     app=beta_apps(facts.arch,facts.model).get(key)
     if not app or not facts.beta_releases:raise ValueError('Reopen the catalog and select an available beta.')
     heading(app.name,'BETA')
+    if key=='zerotier':
+        if facts.zerotier_beta not in ('installed','available'):
+            raise ValueError('Update the store before opening ZeroTier.')
+        try:return zerotier_menu(ssh)
+        except selector.BackRequested:
+            resume_menu()
+        except (ValueError,TypeError,KeyError,OSError,sp.SubprocessError) as exc:
+            if isinstance(exc,sp.CalledProcessError) and exc.returncode==255:raise
+            note('Check the last message. Reopen ZeroTier to check the saved state.',tone='gold')
+        return
     print(ink('  Checking for a compatible beta…','muted'),flush=True)
     try:
         info=sp.check_output(ucg.transport(ssh,[ucg.REMOTE,'beta-check',key]),text=True,timeout=100).strip()
@@ -2911,6 +3089,8 @@ def maintenance(ssh,run,facts,host,offline=False,dns_setup=None):
         return
     if act=='purge':
         note('This permanently deletes the manager, all listed apps, settings and local keys.',tone='gold')
+        if facts.zerotier_beta=='installed':
+            note('ZeroTier beta and its local identity will also be deleted. Remove the member in Central.')
         if REGISTRY.has(facts.apps,'netbird'):
             note('Delete the corresponding peer in your NetBird dashboard after removal.')
         if REGISTRY.has(facts.apps,'stopliga'):

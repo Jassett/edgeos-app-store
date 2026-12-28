@@ -34,7 +34,7 @@ lock() {
     # Never queue a deployment, network change or app operation.
     local options=(-n)
     case "${1:-}" in
-        netbird-info|stopliga-info|stopliga-status|movistar-info|ipv6-info|beta-on|beta-off) options=(-w 8) ;;
+        netbird-info|stopliga-info|stopliga-status|movistar-info|ipv6-info|beta-on|beta-off|zerotier-info) options=(-w 8) ;;
     esac
     exec 9>/run/ucg-fiber.lock
     flock "${options[@]}" 9 || die 'Another operation is in progress'
@@ -62,6 +62,7 @@ parse_apps() {
         previous=$key
         case "$key" in
             adguard|tailscale) ;;
+            zerotier) die 'ZeroTier is only available in the beta store' ;;
             movistar|stopliga|netbird)
                 EXTRAS+=("$key")
                 EXTRA_UNITS+=("ucgf-app-$key.service") ;;
@@ -391,6 +392,12 @@ doctor() {
             if [[ ! -L $D/pending && ${SYSTEMD_VERSION:-0} -ge 247 ]] && grep -Fq '    beta-on|beta-off)' "$C/manage"; then
                 if [[ -f $D/beta-releases && ! -L $D/beta-releases ]]; then echo UCG_BETA_RELEASES=1
                 else echo UCG_BETA_RELEASES=0; fi
+                # Include paused identities in the warning before deleting all
+                # apps. The separate beta preference still gates every menu.
+                if grep -Fq '    beta-zerotier)' "$C/manage"; then
+                    if [[ -e $D/beta-zerotier || -L $D/beta-zerotier ]]; then echo UCG_ZEROTIER_BETA=1
+                    else echo UCG_ZEROTIER_BETA=0; fi
+                fi
             fi
             if [[ -f $D/manager-auto ]]; then printf 'UCG_MANAGER_AUTO=1\n'; fi
         fi
@@ -1502,6 +1509,9 @@ restore_previous() {
     update_scope "$backup"
     failed=$(readlink "$C")
     verify_release "$D/$prev"
+    if [[ $backup == "$D" && -e $D/beta-zerotier ]] && ! grep -Fq '    beta-zerotier)' "$D/$prev/manage"; then
+        die 'Remove ZeroTier in Preferences → Beta releases before rolling back to this older manager.'
+    fi
     if [[ -e $D/lan6.json || -L $D/lan6.json || -e $D/ipv6-deferred || -L $D/ipv6-deferred ]] &&
             ! grep -Fq '    ipv6-info|ipv6-apply)' "$D/$prev/manage"; then
         die 'Remove DNS rules from port 53 before rolling back to a manager without IPv6 support.'
@@ -2196,8 +2206,23 @@ release_stopliga() {
     python3 -IB "$C/local/stopliga.py" "$1"
 }
 
+zerotier_suspend() {
+    [[ -e $D/beta-zerotier || -L $D/beta-zerotier ]] || return 0
+    verify_files updates.py ui/compat.py
+    python3 -IB "$C/updates.py" beta-zerotier - - suspend
+}
+
+zerotier_recover() {
+    [[ -d $D/beta-zerotier && ! -L $D/beta-zerotier && -f $D/beta-releases &&
+       ! -L $D/beta-releases && ! -e $D/pending && ! -L $D/pending && ! -e $D/site-dns ]] || return 0
+    (( ${#LOCAL_KEYS[@]} == 0 )) || return 0
+    verify_files updates.py ui/compat.py
+    python3 -IB "$C/updates.py" beta-zerotier "$ARCH" "$MODEL_ID" recover
+}
+
 uninstall() {
     marked || die 'No managed installation found'
+    zerotier_suspend
     # No key or controller operation is possible until the first install
     # commits. Rollback may run before even the empty settings file exists.
     if [[ "+$APPS+" == *+stopliga+* && ${2:-} != initial ]]; then
@@ -2320,9 +2345,11 @@ case "${1:-}" in
             set -e
             read_ports "$D/ports.conf"
             ipv6_resume
+            ( zerotier_recover ) || log 'Check the ZeroTier beta in Preferences'
             exit "$recovery_rc"
         fi
-        recover ;;
+        recover
+        ( zerotier_recover ) || log 'Check the ZeroTier beta in Preferences' ;;
     check-lan) check_addresses "$D" ;;
     lan-preview) platform; multi_dns preview "${@:2}" ;;
     lan-on) lock; platform; lan_on "${@:2}" ;;
@@ -2376,10 +2403,25 @@ case "${1:-}" in
         [[ $beta_before == "$(readlink "$C")" ]] || die 'Store changed. Reopen the menu'
         marked && [[ $# == 1 && -f $D/enabled && ! -e $D/pending && ! -L $D/pending ]] || die 'Repair the installation first'
         flag=$D/beta-releases
-        if [[ $1 == beta-off ]]; then rm -f -- "$flag"; exit 0; fi
+        if [[ $1 == beta-off ]]; then zerotier_suspend; rm -f -- "$flag"; exit 0; fi
         (( ${#LOCAL_KEYS[@]} == 0 )) && [[ ! -e $D/site-dns && ! -L $flag ]] || die 'Unsupported beta settings'
         [[ ! -e $flag || -f $flag ]] || die 'Invalid beta preference'
         [[ -f $flag ]] || (set -C; : >"$flag") ;;
+    beta-zerotier)
+        # Never route a persistent beta through stable profiles or temporary previews.
+        beta_before=$(readlink "$C") || die 'Reopen the installed menu'
+        if [[ ${2:-} == info && $# == 2 ]]; then lock zerotier-info
+        else lock "$1"; fi
+        [[ $beta_before == "$(readlink "$C")" && $# -ge 2 && ${2:-} != recover && ${2:-} != suspend ]] ||
+            die 'Reopen the ZeroTier beta menu'
+        marked && [[ -f $D/enabled && ! -L $D/enabled && -f $D/beta-releases && ! -L $D/beta-releases &&
+            ! -e $D/site-dns && ! -L $D/site-dns && ! -e $D/pending && ! -L $D/pending ]] ||
+            die 'Enable beta releases in Preferences first'
+        (( ${#LOCAL_KEYS[@]} == 0 )) || die 'Unsupported custom installation'
+        platform >/dev/null
+        (( SYSTEMD_VERSION >= 247 )) || die 'Beta releases need systemd 247 or later'
+        verify_files manage updates.py ui/compat.py
+        python3 -IB "$C/updates.py" beta-zerotier "$ARCH" "$MODEL_ID" "${@:2}" ;;
     beta-check|beta-run)
         # No update or deployment lock across an interactive test session.
         marked && [[ -f $D/enabled && -f $D/beta-releases && ! -L $D/beta-releases &&

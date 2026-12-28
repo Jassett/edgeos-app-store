@@ -46,10 +46,10 @@ BUILTINS = (
     App('stopliga', 'StopLiga', 'VPN', BUNDLED_VERSIONS['stopliga'], 'Route affected IPs via a UniFi VPN. By Jonatan Castro (@jcastro).'),
     App('netbird', 'NetBird', 'VPN', NB, 'Connect to NetBird Cloud or a self-hosted server.'),
 )
-# Temporary previews are never members of an installed profile. Only reviewed
-# app IDs can discover new builds in their supported release series.
+# Previews and installable betas live outside every stable profile.
 BETA_APPS = {
     'store': App('store', 'Store and installer', 'Store', '1.8', 'Try a separate copy of the setup wizard with sample devices. No network or live settings.'),
+    'zerotier': App('zerotier', 'ZeroTier', 'VPN', '0.1', 'Join a private ZeroTier network. Sharing a LAN service is optional.'),
 }
 
 
@@ -166,6 +166,8 @@ class Registry:
         self.labels = profiles(self.cards)
         self.local = {service.card.key: service for service in services}
         self.keys = tuple(card.key for card in self.cards)
+        if 'zerotier' in self.keys:
+            raise ValueError('ZeroTier is reserved for the beta store.')
         for key, service in self.local.items():
             refs = (*service.requires, *service.conflicts)
             if (key in refs or len(set(refs)) != len(refs)
@@ -403,6 +405,7 @@ class Facts:
     beta_releases: bool | None = None  # Older managers do not support this preference.
     ipv6_dns: bool = False
     netbird_mode: str = 'unlinked'
+    zerotier_beta: str = ''  # Older managers can only run a temporary store preview.
 
     @property
     def automatic(self):
@@ -470,6 +473,7 @@ class Facts:
                    model=values("MODEL")[0] if len(values("MODEL"))==1 else "",
                    ipv6_dns=values("IPV6_DNS")==["1"],
                    netbird_mode=(values("NETBIRD") or ["unlinked"])[0],
+                   zerotier_beta={('0',):'available', ('1',):'installed'}.get(tuple(values('ZEROTIER_BETA')), ''),
                    beta_releases={("0",):False, ("1",):True}.get(tuple(values("BETA_RELEASES"))))
 
     def resolve(self, value, host):

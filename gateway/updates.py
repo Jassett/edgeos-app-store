@@ -616,14 +616,116 @@ def beta_info(app):
 
 def beta_enabled():
     flag=D/'beta-releases'
-    return (flag.is_file() and not flag.is_symlink() and (D/'enabled').is_file()
+    return (flag.is_file() and not flag.is_symlink() and (D/'enabled').is_file() and not (D/'enabled').is_symlink()
             and not os.path.lexists(D/'pending') and not os.path.lexists(D/'site-dns'))
+
+
+# Installable betas are privileged adapters, unlike the sandboxed store
+# preview. Only this reviewed archive may run. A release tag alone never grants
+# access. Keep previous pins for offline removal when a new adapter is added.
+ZEROTIER_BETAS = {
+    '0.1.0-beta.1': '74e91ac2818cae527897afb031d08d824f742003245f810cdf645f578ed68ad9',
+}
+
+
+def zerotier_owner(root):
+    """Keep the stop path independent of the beta archive and mutable settings."""
+    token = root / 'instance'
+    require(root.is_dir() and not root.is_symlink() and not root.stat().st_uid
+            and stat.S_IMODE(root.stat().st_mode) == 0o700 and not token.is_symlink()
+            and token.is_file() and not token.stat().st_uid and token.stat().st_nlink == 1
+            and not (token.stat().st_mode & 0o077) and token.stat().st_size == 16,
+            'Cannot confirm ownership of the ZeroTier installation.')
+    instance = token.read_text()
+    require(re.fullmatch('[0-9a-f]{16}', instance), 'Invalid ZeroTier service identifier.')
+    return instance
+
+
+def zerotier_suspend(root, instance):
+    """Stop only this installation's transient unit. Never execute a damaged ZIP."""
+    name = 'uas-zt-' + instance
+    unit = name + '.service'
+
+    def active():
+        out = sp.check_output(['systemctl', 'show', unit, '-p',
+                              'LoadState,ActiveState,Transient,Description,RuntimeDirectory'],
+                              text=True, timeout=12)
+        row = dict(s.split('=', 1) for s in out.splitlines() if '=' in s)
+        if row.get('LoadState') == 'not-found':
+            return False
+        require(row.get('Transient') == 'yes' and row.get('RuntimeDirectory') == name
+                and row.get('Description') == 'UniFi App Store ZeroTier beta ' + instance,
+                'Another service owns this unit. Check ZeroTier before continuing.')
+        return row.get('ActiveState') != 'inactive'
+
+    with tempfile.NamedTemporaryFile(dir=root, delete=False) as out:
+        out.write(os.urandom(8).hex().encode())
+        out.flush()
+        os.fsync(out.fileno())
+    os.replace(out.name, root / 'suspended')
+    if active():
+        sp.run(['systemctl', 'stop', unit], check=True, timeout=18)
+    require(not active(), 'ZeroTier is still running.')
+
+
+def zerotier_beta(arch, model, action, *args):
+    from compat import beta_apps
+    app = beta_apps(arch, model).get('zerotier')
+    root = D / 'beta-zerotier'
+    archive = root / 'adapter.zip'
+    # Stopping the exact owned adapter must work even when a flag was lost.
+    suspend = action == 'suspend' and not args
+    require(suspend or (app and not REGISTRY.local and beta_enabled()),
+            'Enable beta releases on a supported UCG Fiber first.')
+    require(action in ('check','install','info','pause','resume','remove','allow','clear','recover','suspend','discard')
+            and (action != 'suspend' or suspend), 'Unknown ZeroTier action.')
+    if not os.path.lexists(root):
+        if action == 'info' and not args:
+            print('{"installed":false}')
+            return
+        require((action == 'check' and not args) or
+                (action == 'install' and len(args) == 3 and re.fullmatch('[a-f0-9]{16}', args[2])),
+                'Choose Install in the ZeroTier beta menu.')
+        info = beta_info(app)
+        if action == 'check' and not info:
+            print('{}')
+            return
+        require(info and ZEROTIER_BETAS.get(info[0]) == info[1],
+                'No reviewed build matches this store. Check for a store update.')
+        version, digest, name, release = info
+        if action == 'check':
+            print(json.dumps(dict(version=version, digest=digest)))
+            return
+        require(args[:2] == (version, digest), 'The beta changed. Check again before installing.')
+        with tempfile.TemporaryDirectory(prefix='.uas-zt.', dir=D) as tmp:
+            package = download_release(release, Path(tmp), name, maximum=256*1024)
+            require(beta_enabled() and not os.path.lexists(root) and sha(package) == digest,
+                    'Beta disabled or changed during download.')
+            sp.run([sys.executable, '-ISB', package, 'install', args[2]], check=True)
+        return
+    require(action not in ('check','install'), 'ZeroTier is already installed.')
+    instance = zerotier_owner(root)
+    if suspend or action == 'discard':
+        require(suspend or args == (instance,), 'Reopen the ZeroTier menu before removing the beta.')
+        zerotier_suspend(root, instance)
+        if not suspend:
+            shutil.rmtree(root)
+            print('{"installed":false}')
+        return
+    valid = (not archive.is_symlink() and archive.is_file() and not archive.stat().st_uid
+             and not (archive.stat().st_mode & 0o022) and archive.stat().st_nlink == 1
+             and archive.stat().st_size <= 256*1024 and sha(archive) in ZEROTIER_BETAS.values())
+    if not valid and action == 'info' and not args:
+        print(json.dumps(dict(installed=True, damaged=True, instance=instance)))
+        return
+    require(valid, 'Cannot verify the local ZeroTier beta.')
+    sp.run([sys.executable, '-ISB', archive, action, *args], check=True)
 
 
 def beta(action,arch,model,key,*expected):
     from compat import beta_apps
     app=beta_apps(arch,model).get(key)
-    require(beta_enabled() and app and key not in REGISTRY.keys and not REGISTRY.local,
+    require(beta_enabled() and app and key=='store' and key not in REGISTRY.keys and not REGISTRY.local,
             'No compatible beta channel')
     require((action=='beta-check' and not expected) or (action=='beta-run' and len(expected)==2),
             'Check the beta version first')
@@ -934,6 +1036,8 @@ if __name__=='__main__':
             if entry:
                 print('Last manager check ·',time.strftime('%Y-%m-%d %H:%M:%S',time.localtime(entry['time'])),
                       '·',entry.get('summary','no details'))
+        elif sys.argv[1]=='beta-zerotier':
+            zerotier_beta(*sys.argv[2:])
         elif sys.argv[1] in ('beta-check','beta-run'):
             beta(*sys.argv[1:])
         elif sys.argv[1].startswith('manager-'):
@@ -945,7 +1049,9 @@ if __name__=='__main__':
                       '·',entry.get('summary','no details'))
         else:check(*sys.argv[1:])
     except (OSError,ValueError,TypeError,KeyError,IndexError,AttributeError,RecursionError,sp.SubprocessError,tarfile.TarError,zipfile.BadZipFile) as err:
-        if sys.argv[1] in ('beta-check','beta-run'):
+        if sys.argv[1]=='beta-zerotier' and isinstance(err,sp.CalledProcessError):
+            sys.exit(1)
+        if sys.argv[1] in ('beta-check','beta-run','beta-zerotier'):
             if isinstance(err,ValueError) and not isinstance(err,json.JSONDecodeError):
                 sys.exit('Beta stopped · '+str(err))
             sys.exit('Beta stopped. Check connectivity, available memory and service status.')

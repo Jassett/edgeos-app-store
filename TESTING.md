@@ -22,6 +22,12 @@ Compare the same settings, routes and selected networks before and after the upg
 
 On isolated Linux ARM64, two clients used a real self-hosted controller. Checks covered the local TCP proxy, IPv4 and IPv6 routing and exit access, denied destinations, policy removal, loss of the controller, restart, upgrade and removal. The lab used a private test group. NetBird Cloud account approval and existing customer policies need separate verification.
 
+## ZeroTier beta lab
+
+The [ZeroTier beta](docs/zerotier.md) uses a separate download. Isolated ARM64 tests used a private controller, a remote member and a LAN service. They covered menu installation, rejection with betas off, TCP and UDP access, blocked destinations, disabling and re-enabling betas, removal and a full guest reboot. The Tailscale process stayed running during the menu test.
+
+The lab used local discovery and local copies of the release assets. Public Central, mobile networks and physical gateway performance still need real-world checks.
+
 ## Gateway results
 
 ### UniFi Express 7 results
