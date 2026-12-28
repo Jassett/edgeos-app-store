@@ -14,11 +14,15 @@ Queries can fail briefly or go unfiltered. UniFi needs a working upstream DNS se
 
 ## After a restart or firmware upgrade
 
+Before updating, save separate backups of UniFi and your apps. Keep local console access available. UniFi may restore Internet access and native DNS several minutes before the apps start. During that gap, AdGuard blocking and local rewrites are unavailable.
+
 1. Open **Status and diagnostics**.
 2. Run [both DNS checks](installation.md#check-dns-before-changing-dhcp) from a selected client.
 3. Check the dashboard, [Tailscale](tailscale.md#check-approvals) and [Site Manager](https://unifi.ui.com/).
 
-Startup recovery uses local files. It retries after 90 seconds of uptime and every five minutes. **If firmware removes every startup entry, run Repair manually.** Lost persistent data requires an external backup.
+The store waits for UniFi to finish restoring its applications. Recovery uses local files and checks the menu shortcut, services and DNS rules. The timer schedules a check at 90 seconds of uptime and every five minutes. A pending UniFi restore can delay those checks. [See the measured upgrade times](../TESTING.md#ucg-fiber-results).
+
+**If firmware removes every startup entry, run Repair manually.** Lost persistent data requires an external backup.
 
 ## Restore an installation
 

@@ -26,10 +26,20 @@ Use **↑ ↓** to move, **Space** to toggle, **Tab** to jump to Continue and **
 
 | Gateway | UniFi OS | UniFi Network |
 | --- | --- | --- |
+| [UCG Fiber](TESTING.md#ucg-fiber-results) | 6.1.12 | 11.1.65 |
 | [UCG Fiber](TESTING.md#ucg-fiber-results) | 6.0.19 | 11.1.61, 11.1.65 |
 | [UniFi Express 7 (UX7)](TESTING.md#unifi-express-7-results) | 5.2.17 | 10.6.111 |
 
-The Fiber passed a reboot test with AdGuard Home and Tailscale. The Express 7 passed isolated tests only. [See the test scope](TESTING.md#gateway-results).
+The Express 7 passed isolated tests only.
+
+### Update tests on the UCG Fiber
+
+| Update | From → To | App Store | Result |
+| --- | --- | --- | --- |
+| UniFi Network | 11.1.61 → 11.1.65 | 1.6.1 | ✅ Apps stayed running |
+| UniFi OS | 6.0.19 → 6.1.12 | 1.7.11 | ✅ Apps restarted automatically |
+
+Both updates kept the store and app settings. [Test results and downtime](TESTING.md#ucg-fiber-results) · [Recovery guide](docs/recovery.md#after-a-restart-or-firmware-upgrade)
 
 ## Catalog · 4 apps available
 

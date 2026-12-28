@@ -32,7 +32,21 @@ Still untested on this model: persistent installation, LAN filtering, remote das
 
 ### UCG Fiber results
 
-On December 23, 2026, one UCG Fiber running UniFi OS 6.0.19 and Network 11.1.61 completed a reboot with UniFi App Store 1.5.0. Both apps started automatically.
+**UniFi OS upgrade from 6.0.19 to 6.1.12** · December 28, 2026. The UCG Fiber rebooted once. UniFi App Store 1.7.11 and Network 11.1.65 came back online automatically. No repair or reinstallation was needed.
+
+- UniFi kept the store files, settings and systemd units. The recovery service recreated the `unifistore` shortcut. The menu opened and 38 read-only checks passed.
+- A LAN client lost Internet access for about two minutes. Native DNS returned first. AdGuard filtering returned about three minutes later, after UniFi finished restoring its own applications. The client verified normal answers, blocking and rewrites over UDP and TCP, plus the authenticated HTTPS dashboard.
+- Tailscale reconnected with the same identity, subnet and exit node settings. StopLiga reached the local API and verified the VPN and policy state. The daily updater started and Site Manager came back online.
+
+These timings apply to this upgrade only. A different firmware version can remove startup entries or app data. [Keep a backup and check recovery](docs/recovery.md#after-a-restart-or-firmware-upgrade).
+
+**UniFi Network update from 11.1.61 to 11.1.65** · December 24, 2026. UniFi OS stayed on 6.0.19. The gateway did not reboot. UniFi App Store 1.6.1 opened after the update. AdGuard Home, Tailscale, the DNS watcher and the updater kept running with their original settings.
+
+The Network interface was temporarily unavailable. Across 238 rounds from a LAN client, blocking passed every time over UDP and TCP. In one round, both normal lookups exceeded the one-second timeout. The next 141 rounds passed.
+
+**Reboot on unchanged firmware** · December 23, 2026.
+
+One UCG Fiber running UniFi OS 6.0.19 and Network 11.1.61 completed a reboot with UniFi App Store 1.5.0. Both apps started automatically.
 
 | Check | Observed after reboot |
 | --- | --- |
@@ -40,7 +54,9 @@ On December 23, 2026, one UCG Fiber running UniFi OS 6.0.19 and Network 11.1.61 
 | Tailscale 1.106.6 | The gateway kept its identity and advertised subnet. A client downloaded data through its IPv4 exit node. |
 | UniFi | Local access returned and Site Manager showed the gateway online. |
 
-This run covered one reboot on the same firmware. A physical firmware upgrade, long-term stability and IPv6 exit traffic remain unverified. If a firmware upgrade removes every startup entry, [run Repair locally](https://github.com/jcastro/unifi-app-store/blob/main/docs/recovery.md#after-a-restart-or-firmware-upgrade).
+IPv6 exit traffic remains unverified on this gateway.
+
+**StopLiga routing**
 
 On Network 11.1.65, a local build running StopLiga 0.1.1 completed a live feed sync with AdGuard and Tailscale installed. An earlier controlled test sent traffic from one client to one reported address through a real UniFi VPN. A second address kept its original route. Removing the policy restored normal routing. A real mass blocking event remains untested.
 
