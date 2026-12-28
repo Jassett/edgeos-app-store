@@ -101,6 +101,21 @@ class DNSRecovery(unittest.TestCase):
         with self.assertRaises(ValueError):self.selection('auto','apply')
         self.assertTrue(self.deferred.is_file())
 
+    def test_edit_preflight_checks_existing_and_deferred_networks_without_writes(self):
+        check=self.mock(lan,'plan',return_value=self.rows)
+        for deferred in (False,True):
+            with self.subTest(deferred=deferred):
+                if deferred:self.defer()
+                self.fw.links=[bridge()]
+                with self.assertRaisesRegex(ValueError,'saved IPv6 network'):
+                    self.selection('edit-check','network')
+                self.fw.links=[bridge(address())]
+                self.assertEqual(self.selection('edit-check','network'),[record()])
+                self.assertEqual(self.scope.read_bytes(),self.saved)
+                self.assertFalse((self.d/'dns-previous').exists())
+                self.assertFalse(self.fw.changes)
+        self.assertEqual(check.call_count,4)
+
     def test_resume_only_when_same_network_has_returned(self):
         self.defer()
         self.fw.links=[bridge()]

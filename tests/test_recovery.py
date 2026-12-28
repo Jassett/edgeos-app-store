@@ -64,7 +64,11 @@ check_units(){ :; }
 verify_release(){ :; }
 verify_files(){ [[ $1 == lan.py ]]; }
 multi_dns(){
- if [[ $1 == ipv6-auto ]]; then echo '[]'; fi
+ if [[ $1 == ipv6-edit-check && $MODE == unavailable ]]; then return 34; fi
+ if [[ $1 == ipv6-auto ]]; then
+    [[ $MODE != fail-race ]] || return 35
+    echo '[]'
+ fi
  if [[ $1 == dns-journal ]]; then
     case "$2" in
       begin) cp "$D/lan.json" "$D/dns-previous" ;;
@@ -81,16 +85,18 @@ multi_dns(){
 systemctl(){ [[ ${!#} == "$LAN" ]] || exit 81; echo "$*" >>"$D/log"; }
 tsdns_off(){ exit 82; }
 ts_dns(){ exit 83; }
-clear_rules(){ :; }
+# Use the real clear_rules. In a Linux EXIT trap, implicit return could
+# propagate the original error after the cleanup itself succeeded.
 wait_rules(){ [[ $MODE != fail-after || $(cat "$D/lan.json") == old ]]; }
 edit_dns "$3" test
 """
-        for mode,remote in product(('stale','ok','fail-before','fail-after'),(True,False)):
+        for mode,remote in product(('stale','ok','unavailable','fail-before','fail-after','fail-race'),(True,False)):
             with self.subTest(mode=mode,remote=remote),tempfile.TemporaryDirectory() as d:
                 base=Path(d)
                 if remote:(base/'tsdns.json').write_text('remote configuration')
                 f=base/'lan.json'
                 f.write_text('old')
+                if mode in ('unavailable','fail-race'):(base/'lan6.json').write_text('saved')
                 (base/'enabled').touch()
                 (base/'owner').write_text('# ucg-fiber-tools v1\n')
                 digest=hashlib.sha256(f.read_bytes()).hexdigest() if mode!='stale' else 'mismatch'
@@ -102,7 +108,9 @@ edit_dns "$3" test
                 else:self.assertFalse((base/'tsdns.json').exists())
                 if mode.startswith('fail'):
                     self.assertIn('Previous DNS networks restored',result.stdout,result.stderr)
-                if mode=='stale':self.assertFalse((base/'log').exists())
+                    self.assertIn('start ucgf-dns.service',(base/'log').read_text())
+                self.assertFalse((base/'dns-previous').exists())
+                if mode in ('stale','unavailable'):self.assertFalse((base/'log').exists())
 
 
 class PanelStartupTests(unittest.TestCase):

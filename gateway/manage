@@ -653,7 +653,7 @@ dns_recover_change() {
         # Both stacks already passed. Complete an interrupted journal commit.
         if [[ -e $D/ipv6-pending ]]; then multi_dns ipv6-settings commit; fi
         multi_dns dns-journal finish
-        return
+        return "$?"
     fi
     dns_stop_for_recovery "$LAN" "$restart"
     clear_rules
@@ -903,7 +903,9 @@ wait_rules() {
     return 1
 }
 clear_rules() {
-    if [[ -f $D/lan.json ]]; then multi_dns clear; return; fi
+    # A bare return in an EXIT trap can take the original failure status
+    # even after successful cleanup. Recovery must continue to restore DNS.
+    if [[ -f $D/lan.json ]]; then multi_dns clear; return "$?"; fi
     [[ -f $D/scope ]] || return 0
     scope
     local proto rc
@@ -2048,6 +2050,11 @@ edit_dns() {
         $(sha256sum "$D/lan.json" | cut -d' ' -f1) == "$digest" ]] || die 'DNS settings changed. Reopen the menu.'
     verify_release "$C"
     multi_dns verify
+    # Check before pausing DNS, then recheck the committed selection in
+    # ipv6_sync in case the live prefix or policy changed during the edit.
+    if [[ -e $D/lan6.json || -e $D/ipv6-deferred ]]; then
+        multi_dns ipv6-edit-check "$@" >/dev/null
+    fi
     multi_dns dns-journal begin
     trap 'ipv6_abort edit' EXIT
     trap 'exit 1' INT TERM HUP

@@ -1173,6 +1173,10 @@ def ipv6_guard_recovery(records,port):
 
 def ipv6_command(action,args):
     mode=''
+    proposed=None
+    if action=='ipv6-edit-check':
+        proposed=plan(args)
+        action,mode,args='ipv6-auto','edit',()
     if action=='ipv6-auto' and args:
         require(len(args)==1 and args[0] in ('apply','edit'),'Unexpected IPv6 arguments')
         mode,args=args[0],()
@@ -1184,7 +1188,9 @@ def ipv6_command(action,args):
         return
     if action=='ipv6-clear' and not saved:return
     if action in ('ipv6-info','ipv6-auto'):
-        if args:
+        if proposed is not None:
+            rows=proposed
+        elif args:
             rows=[]
             for item in args:
                 dev,_,addr=item.partition('=')
@@ -1206,7 +1212,7 @@ def ipv6_command(action,args):
         previous={r['dev'] for r in saved}
         if not saved and not args and os.path.lexists(D/'ipv6-deferred'):
             fingerprint,deferred,_=ipv6_deferred(port)
-            origin=D/'dns-previous' if mode=='edit' else FILE
+            origin=D/'dns-previous' if mode=='edit' and proposed is None else FILE
             require(fingerprint==hashlib.sha256(_ag6_read(origin)).hexdigest(),
                     'IPv6 recovery belongs to a different LAN selection')
             previous={r['dev'] for r in deferred}
@@ -2555,7 +2561,7 @@ def main(action,*args):
     if action=='ipv6-resume':return ipv6_resume(*args)
     if action=='ipv6-worker':return ipv6_worker(*args)
     if action=='ipv6-settings':return ipv6_settings(*args)
-    if action in ('ipv6-info','ipv6-plan','ipv6-clear','ipv6-guard','ipv6-verify','ipv6-auto'):
+    if action in ('ipv6-info','ipv6-plan','ipv6-clear','ipv6-guard','ipv6-verify','ipv6-auto','ipv6-edit-check'):
         return ipv6_command(action,args)
     if action in ('cache-review','cache-repair'):
         try:
