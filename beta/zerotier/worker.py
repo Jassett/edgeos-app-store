@@ -16,7 +16,7 @@ import time
 from manager import PROXY, lans, run
 from policy import OPTIONS, PRIVATE, TRANSIT, Refused, peer_mac, require, selected_address
 
-TOOLS = Path('/run/uas-zt-tools')
+TOOLS = Path.cwd() / 'tools'
 STATE = Path('member')
 NS = Path('/proc/self/ns/net')
 # Only public UDP endpoints may be contacted by the transport. No local peer
@@ -94,7 +94,10 @@ def isolate(interface):
                     '--no-netns-quit', '-i', interface, '-f', '-q', '-4', '--no-map-gw',
                     '-t', 'none', '-u', 'none', '-T', 'none', '-U', 'none', '--no-dhcp',
                     '--no-ndp', '--no-dhcpv6', '-a', str(TRANSIT[2]), '-g', str(TRANSIT[1]),
-                    '-n', '30', '-I', 'underlay', '--config-net', '-m', '1500']
+                    '-D', 'none', '-S', 'none', '-n', '30', '-I', 'underlay', '--config-net', '-m', '1500']
+            # Some gateway kernels lack close_range. Drop the inherited route
+            # watcher and any other non-standard descriptors before exec.
+            os.closerange(3, max(map(int, os.listdir('/proc/self/fd'))) + 1)
             os.execv(args[0], args)
         finally:
             os._exit(1)

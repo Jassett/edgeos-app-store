@@ -166,6 +166,21 @@ def fetch(root, name):
     archive.unlink()
 
 
+def create_identity(agent):
+    # A bind mount may leave a zero-byte target on the host. Keep every mount
+    # inside this unit's private runtime directory so systemd removes it on exit.
+    name = 'uas-zt-key-' + secrets.token_hex(8)
+    target = f'/run/{name}/zerotier-one'
+    props = properties(['PrivateNetwork=yes', 'RuntimeDirectory=' + name,
+                        'RuntimeDirectoryMode=0700', 'RuntimeMaxSec=55',
+                        f'BindReadOnlyPaths={agent}:{target}'])
+    # The secret travels only through the private pipe.
+    result = run('systemd-run', '--quiet', '--pipe', '--wait', '--collect', *props,
+                 '/usr/bin/env', target, '-i', 'generate', timeout=60).strip()
+    require(SECRET.fullmatch(result), 'Could not create a private ZeroTier identity.')
+    return result
+
+
 def install(network):
     opted_in()
     identifier(network, 16)
@@ -175,12 +190,7 @@ def install(network):
         folder = Path(temp)
         for name in PACKAGES:
             fetch(folder, name)
-        agent = folder / 'zerotier-one'
-        # This command writes a secret to a private pipe, never the terminal or journal.
-        identity = run('systemd-run', '--quiet', '--pipe', '--wait', '--collect',
-                       *properties(['PrivateNetwork=yes', f'BindReadOnlyPaths={agent}:/run/zerotier-one']),
-                       '/usr/bin/env', '/run/zerotier-one', '-i', 'generate', timeout=60).strip()
-        require(SECRET.fullmatch(identity), 'Could not create a private ZeroTier identity.')
+        identity = create_identity(folder / 'zerotier-one')
         write(folder / 'identity.secret', identity.encode())
         shutil.copyfile(sys.argv[0], folder / 'adapter.zip')
         (folder / 'adapter.zip').chmod(0o644)
@@ -273,18 +283,19 @@ def launch(item):
         require(trusted(ROOT / name, public=True) and digest(ROOT / name) == spec[-1], 'Beta executable has changed.')
     lans(item['access'])
     name = service(item)
+    tools = f'/run/{name}/tools'
     props = properties([
         'RuntimeDirectory=' + name, 'RuntimeDirectoryMode=0700', 'WorkingDirectory=/run/' + name,
         'DevicePolicy=closed', 'DeviceAllow=/dev/net/tun rw',
         'RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK AF_PACKET',
         'InaccessiblePaths=-/run/ucg-fiber -/run/ucgf-stopliga -/var/lib/netbird -/etc/netbird',
-        *[f'BindReadOnlyPaths={ROOT / f}:/run/uas-zt-tools/{f}' for f in (*PACKAGES, 'adapter.zip')],
+        *[f'BindReadOnlyPaths={ROOT / f}:{tools}/{f}' for f in (*PACKAGES, 'adapter.zip')],
         *[f'LoadCredential={f}:{ROOT / f}' for f in ('identity.secret', 'settings.json')],
     ])
     run('systemd-run', '--quiet', '--collect', '--service-type=exec', '--unit=' + name,
         '--description=UniFi App Store ZeroTier beta ' + item['instance'], *props,
         '/usr/bin/unshare', '--map-root-user', '/usr/bin/python3', '-ISB',
-        '/run/uas-zt-tools/adapter.zip', 'worker')
+        tools + '/adapter.zip', 'worker')
     until = time.monotonic() + 15
     while time.monotonic() < until:
         if (RUNTIME / name / 'status').is_file():

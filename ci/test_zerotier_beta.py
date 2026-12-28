@@ -230,6 +230,35 @@ class Policy(unittest.TestCase):
 
 
 class Manager(unittest.TestCase):
+    def test_identity_helper_mounts_only_inside_a_temporary_runtime_directory(self):
+        secret = 'a'*10 + ':0:' + 'b'*128 + ':' + 'c'*128
+        with patch.object(manager, 'run', return_value=secret) as command:
+            self.assertEqual(manager.create_identity('/tmp/agent'), secret)
+        args = command.call_args.args
+        name, = (x.split('=', 1)[1] for x in args if x.startswith('RuntimeDirectory='))
+        self.assertRegex(name, r'^uas-zt-key-[0-9a-f]{16}$')
+        self.assertIn('RuntimeDirectoryMode=0700', args)
+        self.assertIn('PrivateNetwork=yes', args)
+        self.assertIn(f'BindReadOnlyPaths=/tmp/agent:/run/{name}/zerotier-one', args)
+        self.assertIn(f'/run/{name}/zerotier-one', args)
+        self.assertNotIn(secret, ' '.join(args))
+
+    def test_worker_mounts_belong_to_its_runtime_directory(self):
+        item = dict(active=True, access=None, instance='d'*16)
+        with patch.object(manager, 'opted_in'), patch.object(manager, 'active', side_effect=[False, True]), \
+                patch.object(manager, 'trusted', return_value=True), patch.object(manager, 'lans'), \
+                patch.object(manager, 'digest', side_effect=lambda p: manager.PACKAGES[p.name][-1]), \
+                patch.object(Path, 'is_file', return_value=True), patch.object(manager, 'run') as command:
+            manager.launch(item)
+        args = command.call_args.args
+        name = manager.service(item)
+        self.assertIn('RuntimeDirectory=' + name, args)
+        self.assertIn('WorkingDirectory=/run/' + name, args)
+        binds = {x.split(':', 1)[1] for x in args if x.startswith('BindReadOnlyPaths=')}
+        self.assertEqual(binds, {f'/run/{name}/tools/{f}' for f in (*manager.PACKAGES, 'adapter.zip')})
+        self.assertIn(f'/run/{name}/tools/adapter.zip', args)
+        self.assertEqual(worker.TOOLS, Path.cwd() / 'tools')
+
     def test_pause_even_when_restart_is_impossible(self):
         item = dict(active=True, access=LINK, revision='1'*16)
         with tempfile.TemporaryDirectory() as root, patch.object(manager,'ROOT',Path(root)), \
