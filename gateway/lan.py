@@ -335,7 +335,7 @@ def check_policy(rows,port,apply=False,verify=False,*,previous=None,live=None):
         fingerprints=tuple(hashlib.sha256(body.encode()).digest() for body in listings.values())
         key=(fingerprints,port,json.dumps([rows,devs],sort_keys=True))
         now=time.monotonic()
-        if previous is not None and previous[0]==key and 0<=now-previous[1]<FULL_CHECK_SECONDS:
+        if previous is not None and previous[0]==key and previous[1]<=now<previous[1]+FULL_CHECK_SECONDS:
             return previous
         changed=False
     parents={'PREROUTING':[]}
@@ -962,7 +962,7 @@ def ipv6_check(rows,records,port,*,apply,previous=None,live=None,cold=False):
                json.dumps([rows,records],sort_keys=True))
     now=time.monotonic()
     cached=bool(apply and previous and previous[0][0]==guard_key and
-                0<=now-previous[1]<FULL_CHECK_SECONDS)
+                previous[1]<=now<previous[1]+FULL_CHECK_SECONDS)
     if not cached:
         ipv6_backend()
         drops,targets=ipv6_rules(records,port)

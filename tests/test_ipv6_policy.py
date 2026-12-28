@@ -594,10 +594,14 @@ class IPv6Policy(unittest.TestCase):
     def test_recent_read_only_pass_reuses_rule_checks_but_retests_filtering(self):
         self.start()
         lan.watch_ipv6(self.rows,PORT)
-        previous=lan.watch_ipv6(self.rows,PORT)
+        # At this uptime, adding and then subtracting the interval produces
+        # 119.99999999999997. Compare with the deadline, not the difference.
+        with patch.object(lan.time,'monotonic',return_value=145.001):
+            previous=lan.watch_ipv6(self.rows,PORT)
         self.fw.commands.clear()
         self.probe.reset_mock()
-        self.assertIs(lan.watch_ipv6(self.rows,PORT,previous),previous)
+        with patch.object(lan.time,'monotonic',return_value=145.002):
+            self.assertIs(lan.watch_ipv6(self.rows,PORT,previous),previous)
         self.assertFalse(any('-C' in cmd for cmd in self.fw.commands))
         self.assertEqual(len(self.fw.commands),5)
         self.assertEqual(self.probe.call_count,2)
