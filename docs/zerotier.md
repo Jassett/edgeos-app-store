@@ -33,6 +33,8 @@ If the local beta archive is damaged, disable beta releases to stop it without r
 
 The store verifies a separate, pinned pre-release and downloads [ZeroTier One](https://www.zerotier.com/download/) and [pasta](https://packages.debian.org/trixie/passt) directly from their publishers. Only the verified executables are used. The gateway package database, DNS, DHCP, routing tables and firewall configuration stay intact.
 
-The client runs as an unprivileged user in a separate network namespace. The control API stays inside that namespace. The store checks the private network and IPv4 assignment before enabling the selected path. An active installation can restart from its verified local files after a reboot. A paused beta stays stopped.
+The client runs as an unprivileged user in a separate network namespace. Its control API and the optional TCP listener stay inside that namespace. Sharing uses the gateway’s built-in `systemd-socket-proxyd` for the one TCP destination and a private forwarding rule for UDP. The store checks the private network and IPv4 assignment before enabling either path.
+
+An active installation can restart from its verified local files after a reboot. A paused beta stays stopped.
 
 [ZeroTier authorization](https://docs.zerotier.com/start/) · [Managed routes](https://docs.zerotier.com/route-between-phys-and-virt/) · [Back to maintenance](maintenance.md#try-a-beta)

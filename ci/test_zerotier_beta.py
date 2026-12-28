@@ -5,6 +5,7 @@ import ipaddress as ip
 import json
 import os
 from pathlib import Path
+import signal
 import socket
 import struct
 import sys
@@ -118,13 +119,56 @@ class Policy(unittest.TestCase):
             self.assertNotIn('-A FORWARD', rules)
             self.assertNotIn('MASQUERADE', rules)
             self.assertIn('-d 198.51.100.3 -j DROP', rules)
-        table = worker.rules([], endpoint, LINK, NETWORK)
+        for invalid in (None, -1, 0, '1199', 65536):
+            with self.assertRaises(policy.Refused):
+                worker.rules([], endpoint, LINK, NETWORK, invalid)
+        table = worker.rules([], endpoint, LINK, NETWORK, 41120)
         forward = [line for line in table.splitlines() if line.startswith('-A FORWARD -i ztlab1')]
-        self.assertEqual(len(forward), 2)
-        for line, proto in zip(forward, ('tcp','udp')):
+        self.assertEqual(len(forward), 1)
+        self.assertIn('-o underlay -d 10.1.2.3 -p udp --dport 8123 -j ACCEPT', forward[0])
+        ingress, = [line for line in table.splitlines() if line.startswith('-A PREROUTING -i ztlab1')]
+        self.assertIn('-d 10.1.2.3 -p tcp --dport 8123 -j REDIRECT --to-ports 41120', ingress)
+        allow, = [line for line in table.splitlines() if line.startswith('-A INPUT -i ztlab1') and '-p tcp' in line]
+        self.assertIn('-d 192.168.241.8 -p tcp --dport 41120', allow)
+        self.assertIn('--ctorigdst 10.1.2.3 --ctorigdstport 8123 -j ACCEPT', allow)
+        for line in (forward[0],ingress,allow):
             self.assertIn('--mac-source '+policy.peer_mac(NETWORK,PEER), line)
-            self.assertIn('-d 10.1.2.3 -p '+proto+' --dport 8123 -j ACCEPT', line)
         self.assertEqual(table.count('--ctstate ESTABLISHED'), 2)
+
+    @unittest.skipUnless(sys.platform == 'linux', 'Descriptor passing on Linux')
+    def test_listener_passes_one_local_socket(self):
+        a, b = socket.socketpair()
+        with a, b:
+            port = worker.tcp_listener(a, '127.0.0.1')
+            message, fds, _, _ = socket.recv_fds(b, 1, 1)
+            self.assertEqual((message, len(fds)), (b'T', 1))
+            with socket.socket(fileno=fds[0]) as listener:
+                self.assertEqual(listener.getsockname(),('127.0.0.1', port))
+                self.assertTrue(listener.getsockopt(socket.SOL_SOCKET,socket.SO_ACCEPTCONN))
+                self.assertEqual(listener.getsockopt(socket.IPPROTO_TCP,socket.TCP_MAXSEG),1220)
+                for option in (socket.SO_SNDBUF, socket.SO_RCVBUF):
+                    self.assertLessEqual(listener.getsockopt(socket.SOL_SOCKET, option), 256*1024)
+
+    @unittest.skipUnless(sys.platform == 'linux' and manager.PROXY.is_file(), 'Linux systemd socket proxy')
+    def test_relay_transfers_both_directions_on_loopback(self):
+        with socket.create_server(('127.0.0.1', 0)) as service:
+            service.settimeout(4)
+            pid, sender = worker.tcp_relay(dict(target='127.0.0.1',port=str(service.getsockname()[1])))
+            try:
+                port = worker.tcp_listener(sender,'127.0.0.1')
+                with socket.create_connection(('127.0.0.1', port), timeout=4) as member:
+                    member.sendall(b'hello')
+                    connection, _ = service.accept()
+                    with connection:
+                        connection.settimeout(4)
+                        self.assertEqual(connection.recv(5, socket.MSG_WAITALL), b'hello')
+                        connection.sendall(b'world')
+                        self.assertEqual(member.recv(5, socket.MSG_WAITALL), b'world')
+            finally:
+                sender.close()
+                if not os.waitpid(pid, os.WNOHANG)[0]:
+                    os.kill(pid, signal.SIGKILL)
+                    os.waitpid(pid, 0)
 
     def test_public_revoked_ambiguous_and_reassigned(self):
         for row, expected in ((dict(ROW,type='PUBLIC'),'private-only'),

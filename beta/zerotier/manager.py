@@ -19,6 +19,7 @@ from policy import VERSION, Refused, device, identifier, layout, require
 STORE = Path('/data/ucg-fiber')
 ROOT = STORE / 'beta-zerotier'
 RUNTIME = Path('/run')
+PROXY = Path('/usr/lib/systemd/systemd-socket-proxyd')
 # The ARM64 executables are fetched from the publisher, never redistributed.
 # Pins cover both the signed repository artifact and the extracted program.
 PACKAGES = {
@@ -37,7 +38,8 @@ SECRET = re.compile(r'[0-9a-f]{10}:0:[0-9a-f]{128}:[0-9a-f]{128}')
 BASIC = ['DynamicUser=yes', 'NoNewPrivileges=yes', 'CapabilityBoundingSet=', 'PrivateTmp=yes',
          'ProtectSystem=strict', 'ProtectHome=yes', 'ProtectKernelModules=yes', 'ProtectControlGroups=yes',
          'LockPersonality=yes', 'RestrictSUIDSGID=yes', 'UMask=0077', 'TasksMax=48', 'LimitCORE=0',
-         'MemoryMax=128M', 'CPUQuota=100%', 'KillMode=control-group', 'TimeoutStopSec=10s']
+         'MemoryMax=128M', 'CPUQuota=100%', 'CPUQuotaPeriodSec=10ms',
+         'KillMode=control-group', 'TimeoutStopSec=10s']
 STATES = ('connecting', 'approval', 'private-only', 'address', 'ready', 'changed', 'denied')
 
 
@@ -263,6 +265,10 @@ def report(item):
 def launch(item):
     opted_in()
     require(item['active'] and not active(item), 'Check the active beta first.')
+    if item['access']:
+        # Host root is intentionally unmapped inside the isolated worker.
+        require(trusted(PROXY, public=True) and os.access(PROXY, os.X_OK),
+                'LAN sharing requires the systemd socket proxy.')
     for name, spec in PACKAGES.items():
         require(trusted(ROOT / name, public=True) and digest(ROOT / name) == spec[-1], 'Beta executable has changed.')
     lans(item['access'])

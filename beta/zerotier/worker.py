@@ -13,7 +13,7 @@ import subprocess as sp
 import sys
 import time
 
-from manager import lans, run
+from manager import PROXY, lans, run
 from policy import OPTIONS, PRIVATE, TRANSIT, Refused, peer_mac, require, selected_address
 
 TOOLS = Path('/run/uas-zt-tools')
@@ -92,7 +92,47 @@ def isolate(interface):
     raise Refused('Private transport not available.')
 
 
-def rules(local, endpoint=None, link=None, network=None):
+def tcp_relay(link):
+    """Wait for one private listener. The destination comes only from the saved grant."""
+    sender, receiver = socket.socketpair()
+    pid = os.fork()
+    if pid:
+        receiver.close()
+        return pid, sender
+    try:
+        sender.close()
+        message, descriptors, flags, _ = socket.recv_fds(receiver, 1, 1)
+        if message != b'T' or len(descriptors) != 1 or flags & socket.MSG_CTRUNC:
+            os._exit(1)
+        receiver.close()
+        fd = descriptors[0]
+        if fd != 3:
+            os.dup2(fd, 3)
+            os.close(fd)
+        os.set_inheritable(3, True)
+        os.execve(PROXY, [str(PROXY), '--connections-max=32', link['target'] + ':' + link['port']],
+                  {'LISTEN_FDS':'1', 'LISTEN_PID':str(os.getpid())})
+    finally:
+        os._exit(1)
+
+
+def tcp_listener(sender, address):
+    # The socket stays in the isolated namespace even after the relay receives
+    # it. The host side never listens. Use kernel TCP flow control on both legs.
+    with sender, socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
+        # Bound each accepted stream before the handshake. Otherwise 32 idle
+        # readers can cause TCP autotuning to consume most of the service budget.
+        for option in (socket.SO_SNDBUF, socket.SO_RCVBUF):
+            server.setsockopt(socket.SOL_SOCKET, option, 128 * 1024)
+        server.setsockopt(socket.IPPROTO_TCP, socket.TCP_MAXSEG, 1220)
+        server.bind((str(address), 0))
+        server.listen(32)
+        port = server.getsockname()[1]
+        require(socket.send_fds(sender, [b'T'], [server.fileno()]) == 1, 'Cannot pass the private listener.')
+        return port
+
+
+def rules(local, endpoint=None, link=None, network=None, listener=None):
     """Replace only the disposable namespace tables. The policy starts closed."""
     table = ['*filter', ':INPUT DROP [0:0]', ':FORWARD DROP [0:0]', ':OUTPUT DROP [0:0]',
              '-A INPUT -i lo -j ACCEPT', '-A OUTPUT -o lo -j ACCEPT',
@@ -111,15 +151,21 @@ def rules(local, endpoint=None, link=None, network=None):
         if link:
             mac = peer_mac(network, link['peer'])
             target, port = link['target'], link['port']
-            for proto in ('tcp', 'udp'):
-                source = f'-i {dev} -o underlay -m mac --mac-source {mac} -s {addr.network}'
-                table.extend([
-                    f'-A FORWARD {source} -d {target} -p {proto} --dport {port} -j ACCEPT',
-                    f'-A FORWARD -i underlay -o {dev} -s {target} -d {addr.network} -p {proto}'
-                    f' --sport {port} -m conntrack --ctstate ESTABLISHED -j ACCEPT',
-                ])
-                nat.append(f'-A POSTROUTING -o underlay -s {addr.network} -d {target} -p {proto}'
-                           f' --dport {port} -j MASQUERADE')
+            require(type(listener) is int and 1024 <= listener <= 65535, 'No private listener.')
+            source = f'-i {dev} -m mac --mac-source {mac} -s {addr.network}'
+            table.extend([
+                f'-A INPUT {source} -d {addr.ip} -p tcp --dport {listener} -m conntrack'
+                f' --ctorigdst {target} --ctorigdstport {port} -j ACCEPT',
+                f'-A OUTPUT -o {dev} -s {addr.ip} -d {addr.network} -p tcp --sport {listener}'
+                ' -m conntrack --ctstate ESTABLISHED -j ACCEPT',
+                f'-A FORWARD {source} -o underlay -d {target} -p udp --dport {port} -j ACCEPT',
+                f'-A FORWARD -i underlay -o {dev} -s {target} -d {addr.network} -p udp'
+                f' --sport {port} -m conntrack --ctstate ESTABLISHED -j ACCEPT',
+            ])
+            nat.extend([
+                f'-A PREROUTING {source} -d {target} -p tcp --dport {port} -j REDIRECT --to-ports {listener}',
+                f'-A POSTROUTING -o underlay -s {addr.network} -d {target} -p udp --dport {port} -j MASQUERADE',
+            ])
     return '\n'.join([*table, 'COMMIT', *nat, 'COMMIT', ''])
 
 
@@ -238,11 +284,13 @@ def supervise():
     local = [str(ip.IPv4Address(v['local'])) for row in json.loads(run('ip', '-j', '-4', 'addr'))
              for v in row['addr_info'] if v['family'] == 'inet']
     blocked = [ip.IPv4Network(n) for n in nets]
+    relay, sender = tcp_relay(link) if link else (None, None)
     transport = isolate(uplink())
     apply_rules(rules(local))
     agent = start_agent(item, credentials)
     previous = None
     while agent.poll() is None and not os.waitpid(transport, os.WNOHANG)[0]:
+        require(not relay or not os.waitpid(relay, os.WNOHANG)[0], 'The private TCP relay stopped.')
         state, endpoint = inspect(network, blocked, link)
         if endpoint != previous:
             apply_rules(rules(local))
@@ -254,7 +302,8 @@ def supervise():
                 dev, addr = endpoint
                 run('ip', 'addr', 'add', str(addr), 'dev', dev)
                 run('ip', 'link', 'set', dev, 'up')
-                apply_rules(rules(local, endpoint, link, network))
+                port = tcp_listener(sender, addr.ip) if link else None
+                apply_rules(rules(local, endpoint, link, network, port))
             previous = endpoint
         write_status(item, state, str(endpoint[1].ip) if endpoint else '')
         # While awaiting approval the controller subnet is unknown. A new
