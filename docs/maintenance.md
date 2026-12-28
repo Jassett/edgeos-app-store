@@ -57,13 +57,16 @@ Keep a management device on the list. Reserve its IP and test from both allowed 
 
 ## Try a beta
 
-On a supported UCG Fiber, open `unifistore` and choose **Preferences → Beta releases → Enable**. Select **NetBird** in Apps to check GitHub for a compatible build. Review the version, then choose **Run beta** or **Cancel**. The store keeps checking only stable releases for automatic updates.
+On a UCG Fiber, open `unifistore` and choose **Preferences → Beta releases → Enable**. This opens a separate menu. Select a preview to check GitHub, then choose **Run beta** or **Cancel**. If no compatible release exists, nothing runs.
+
+- **Store and installer** runs a separate copy of the wizard for up to 15 minutes. It uses sample networks and has no network access. Even if you confirm installation, your gateway stays unchanged.
+- **NetBird** can connect to a real test network for up to 60 minutes. It does not replace an installed client.
 
 Use **Client only** first, with a one-off setup key for an isolated test group. If an existing NetBird client provides your access, leave it running and skip the test. The preview refuses to replace it. **Routing peer** can grant access through the gateway. [Read the test guide](https://github.com/jcastro/unifi-app-store/releases/tag/netbird-v0.1.0-beta.1) before trying it.
 
 Keep the terminal open. Choose **Stop and remove** and delete the test peer in NetBird. The temporary client expires after 60 minutes. A disconnected terminal may leave it running until then. To end the test early, run `systemctl stop uas-netbird-preview.service` in another administrator terminal.
 
-Choose **Preferences → Beta releases → Disable** to hide beta apps again. This preference does not stop a running session. Beta releases are off by default. They do not replace the store or appear in installed app profiles.
+Press **Esc** to return to the stable store. Choose **Preferences → Beta releases → Disable beta releases** to turn previews off. This preference does not stop a running session. Beta releases are off by default. They do not replace the store or appear in installed app profiles.
 
 ## Update the manager
 

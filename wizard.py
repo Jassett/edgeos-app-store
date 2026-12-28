@@ -2022,7 +2022,12 @@ def store_actions(facts,offline):
                             ('Uninstall…','removal','')])
     if (not facts.custom and not REGISTRY.local and facts.beta_releases is not None
             and beta_apps(facts.arch,facts.model)):
-        tools[':betas']=('Beta releases · '+('On' if facts.beta_releases else 'Off'),None)
+        # A separate menu keeps preview IDs out of the installation selector.
+        items=None
+        if facts.beta_releases:
+            items=[(app.name,'beta-'+key,key) for key,app in beta_apps(facts.arch,facts.model).items()]
+            items.append(('Disable beta releases','betas',''))
+        tools[':betas']=('Beta releases · '+('On' if items else 'Off'),items)
     tools[':status']=('Status and diagnostics',None)
     tools[':maintenance']=('Maintenance',maintenance)
     tools[':exit']=('Exit',None)
@@ -2037,9 +2042,7 @@ def maintenance_choice(facts,offline,can_activate):
     states={key:(present if key in installed else 'Available' if key in available else 'Unavailable')
             for key in REGISTRY.keys}
     tools=store_actions(facts,offline)
-    betas=beta_apps(facts.arch,facts.model) if ':betas' in tools and facts.beta_releases else {}
-    cards=REGISTRY.cards+tuple(betas.values())
-    states.update(dict.fromkeys(betas,'Beta'))
+    cards=REGISTRY.cards
     position=_position.get() or MenuPosition()
     focus,action=position.focus,position.action
     uninstall=position.uninstall_choice
@@ -2062,8 +2065,6 @@ def maintenance_choice(facts,offline,can_activate):
             if focus is None:return ('Exit','exit','')
         nested=False
         position.focus,position.action=focus,''
-        if focus in betas:
-            return (betas[focus].name,'beta',focus)
         if focus in available:
             return ('Install '+REGISTRY.labels[focus],'add',focus)
         if focus in tools:
@@ -2077,6 +2078,9 @@ def maintenance_choice(facts,offline,can_activate):
             heading('Saved data','SERVICES REMOVED')
             note('Restore or delete the entire saved installation. This affects all listed apps.',tone='gold')
             title=REGISTRY.label(facts.apps)
+        if focus==':betas':
+            title='Beta store'
+            note('Temporary sessions only. Your installed apps stay on stable releases.',tone='muted')
         if focus==':updates' and not REGISTRY.local:
             note('Update the store first to use one schedule for all apps.',tone='muted')
         if focus=='stopliga':
@@ -2161,11 +2165,13 @@ def beta_menu(ssh,facts,action,key):
     if action=='betas':
         enable=not facts.beta_releases
         heading('Beta releases','OFF' if enable else 'ON')
-        note('Show temporary test builds in Apps.' if enable else 'Hide temporary test builds from Apps.')
+        note('Open a separate store for installer and app previews.' if enable else 'Hide the beta store. Active sessions can finish.')
         note('Betas never run automatically. Stable updates are unchanged.',tone='muted')
         if actions('Enable' if enable else 'Disable',safe_default=True):
             print(ink('  Saving preference…','muted'),flush=True)
-            try:ucg.execute(ssh,'beta-on' if enable else 'beta-off')
+            try:
+                ucg.execute(ssh,'beta-on' if enable else 'beta-off')
+                if enable and _position.get():_position.get().action='beta-store'
             except sp.CalledProcessError as exc:
                 if exc.returncode==255:raise
                 note('Could not change beta releases. Check Preferences and try again.',tone='error')
@@ -2182,7 +2188,7 @@ def beta_menu(ssh,facts,action,key):
             note('No compatible beta is available right now.',tone='gold')
             return
         release,digest=info.split()
-        if not (re.fullmatch(re.escape(app.version)+r'\.[0-9]{1,4}-beta\.[1-9][0-9]{0,3}',release)
+        if not (re.fullmatch(re.escape(app.version)+r'\.(?:0|[1-9][0-9]{0,3})-beta\.[1-9][0-9]{0,3}',release)
                 and re.fullmatch('[a-f0-9]{64}',digest)):
             raise ValueError('Invalid beta details.')
     except (ValueError,OSError,sp.SubprocessError) as exc:
@@ -2215,7 +2221,7 @@ def maintenance(ssh,run,facts,host,offline=False,dns_setup=None):
     if act=='exit':return 'exit'
     if act=='add':return 'add:'+word
     next_page()
-    if act in ('betas','beta'):return beta_menu(ssh,facts,act,word)
+    if act=='betas' or act.startswith('beta-'):return beta_menu(ssh,facts,act,word)
     if act.startswith('stopliga-'):
         try:
             return stopliga_menu(act,ssh,facts,host)

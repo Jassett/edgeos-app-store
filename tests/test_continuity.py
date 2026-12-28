@@ -358,7 +358,7 @@ class ManagerUpdates(unittest.TestCase):
         with patch.object(up,'get',return_value=b'\n'+body+b'\r\n'), \
                 patch.object(up.json,'loads',side_effect=AssertionError('full history retained')):
             self.assertEqual(up.release_info()['tag_name'],'v1.4.15')
-            self.assertEqual(up.release_info(True)['tag_name'],'v1.4.19')
+            with self.assertRaises(ValueError):up.download_manager(self.rows[1],self.root)
         with patch.object(up,'get',return_value='[ \n ]'):
             self.assertIsNone(up.release_info())
 
@@ -369,10 +369,10 @@ class ManagerUpdates(unittest.TestCase):
             with self.subTest(sample=value[-15:]),patch.object(up,'get',return_value=value):
                 with self.assertRaises(ValueError):up.release_info()
 
-    def test_only_stable_unless_explicit(self):
+    def test_manager_only_accepts_stable(self):
         with patch.object(up,'get',self.fetch):
             self.assertEqual(up.release_info()['tag_name'],'v1.4.15')
-            self.assertEqual(up.release_info(True)['tag_name'],'v1.4.19')
+            with self.assertRaises(ValueError):up.download_manager(self.rows[1],self.root)
             self.rows=self.rows[1:3]
             self.assertIsNone(up.release_info())
             with patch.object(up.sp,'run') as deploy:

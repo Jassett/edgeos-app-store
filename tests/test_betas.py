@@ -21,9 +21,9 @@ BODY = b'temporary preview'
 PIN = hashlib.sha256(BODY).hexdigest()
 
 
-def release(number=NUMBER):
-    tag = 'netbird-v'+number
-    name = 'UniFi-NetBird-'+number+'.zip'
+def release(number=NUMBER,key='netbird',product='NetBird'):
+    tag = key+'-v'+number
+    name = 'UniFi-'+product+'-'+number+'.zip'
     check = f'{PIN}  {name}\n'.encode()
     assets = [dict(name=n, size=len(b), state='uploaded',
                    browser_download_url=f'https://github.com/{up.REPOSITORY}/releases/download/{tag}/{n}',
@@ -51,16 +51,28 @@ class Catalog(unittest.TestCase):
         with self.assertRaises(ValueError):compat.REGISTRY.members('netbird')
         self.assertNotIn('netbird',w.available_apps(facts))
 
-    def test_catalog_does_not_consult_github(self):
-        for flag,selection,action in [('0',':betas','betas'),('1','netbird','beta')]:
+    def test_two_catalogs_keep_stable_numbers_and_return_to_betas(self):
+        for flag,selection,action in [('0',0,'betas'),('1',1,'beta-store'),('1',2,'beta-netbird'),('1',3,'betas')]:
             facts = gateway(flag)
-            with self.subTest(flag=flag), patch.object(w.selector,'catalog',return_value=selection) as catalog, \
-                    patch.object(sp,'check_output') as remote:
+            with self.subTest(flag=flag,selection=selection), w.navigation(), \
+                    patch.object(w.selector,'catalog',return_value=':betas') as catalog, \
+                    patch.object(w,'choice',return_value=selection) as choose, \
+                    patch.object(sp,'check_output') as remote, redirect_stdout(io.StringIO()):
                 self.assertEqual(w.maintenance_choice(facts,True,False)[1],action)
                 remote.assert_not_called()
-                self.assertEqual(catalog.call_args.kwargs['states'].get('netbird'),'Beta' if flag=='1' else None)
+                self.assertEqual(catalog.call_args.args[1],compat.REGISTRY.cards)
+                self.assertEqual(set(catalog.call_args.kwargs['states']),set(compat.REGISTRY.keys))
                 self.assertTrue(facts.automatic)
                 self.assertEqual(catalog.call_args.kwargs['tools'][':automatic'],'Automatic updates · On')
+                if flag=='1':
+                    self.assertEqual(choose.call_args.args,('Beta store',
+                        ['Store and installer','NetBird','Disable beta releases','Back']))
+                    if selection<3:
+                        choose.return_value=4
+                        catalog.return_value=None
+                        self.assertEqual(w.maintenance_choice(facts,True,False)[1],'exit')
+                        self.assertEqual(choose.call_args.kwargs['default'],selection)
+                else:choose.assert_not_called()
 
     def test_switch_and_cancel_never_start_or_change_updates(self):
         for flag,commit in [('0',False),('0',True),('1',True)]:
@@ -150,7 +162,6 @@ class Releases(unittest.TestCase):
         with patch.object(up,'get',return_value=json.dumps(rows).encode()):
             self.assertEqual(up.beta_info(APP)[0],'0.1.0-beta.10')
             self.assertEqual(up.release_info(),stable)
-            self.assertIsNone(up.release_info(True))
         with patch.object(up,'get',return_value=json.dumps([release(),release()]).encode()):
             with self.assertRaises(ValueError):up.beta_info(APP)
 
@@ -204,3 +215,74 @@ class Releases(unittest.TestCase):
         for option in ('DynamicUser=yes','CapabilityBoundingSet=','MemoryMax=176M','RuntimeMaxSec=3600s',
                        'ProtectSystem=strict','NoNewPrivileges=yes','--collect','--pty','--wait'):
             self.assertIn(option,cmd)
+
+    def test_store_betas_are_independent_even_with_incorrect_release_flags(self):
+        stable=dict(tag_name='v1.7.10',prerelease=False,draft=False)
+        store=compat.BETA_APPS['store']
+        valid=release('1.7.11-beta.2','store','App-Store')
+        newer=release('1.7.11-beta.10','store','App-Store')
+        others=[release(),dict(newer,prerelease=False),dict(valid,draft=True),
+                dict(valid,tag_name='v1.7.11-beta.2'),dict(valid,tag_name='store-v1.7.11'),
+                dict(valid,tag_name='store-v1.7.12-beta.03'),dict(valid,tag_name='store-v2.0.0-beta.1')]
+        self.flag.touch()
+        with patch.object(up,'get',return_value=json.dumps(others)):
+            self.assertIsNone(up.beta_info(store))
+            self.assertIsNone(up.release_info())
+            self.assertEqual(up.beta_info(APP)[0],NUMBER)
+        with patch.object(up,'get',return_value=json.dumps([newer,valid,stable,release()])):
+            self.assertEqual(up.beta_info(store)[:3],('1.7.11-beta.10',PIN,'UniFi-App-Store-1.7.11-beta.10.zip'))
+            self.assertEqual(up.release_info(),stable)
+            self.assertEqual(up.beta_info(APP)[0],NUMBER)
+        with patch.object(up,'get') as fetch:
+            with self.assertRaises(ValueError):up.manager('manager-preview')
+            for invalid in [newer,dict(stable,prerelease=True),dict(stable,draft=True)]:
+                with self.assertRaises(ValueError):up.download_manager(invalid,self.root)
+            fetch.assert_not_called()
+        self.assertNotIn('manager-preview',(ROOT/'gateway/manage').read_text())
+
+    def test_store_preview_is_unprivileged_offline_and_cleans_up(self):
+        self.flag.touch()
+        row=release('1.7.11-beta.2','store','App-Store')
+        def check(cmd,check):
+            self.assertFalse(check)
+            for item in ['--unit=uas-store-preview','PrivateNetwork=yes','MemoryMax=64M',
+                         'RuntimeMaxSec=900s','SystemCallFilter=~@network-io','DynamicUser=yes',
+                         'NoNewPrivileges=yes','CapabilityBoundingSet=','ProtectSystem=strict']:
+                self.assertIn(item,cmd)
+            self.assertTrue(any(x.startswith('InaccessiblePaths=/data ') for x in cmd))
+            self.assertNotIn('--unit=uas-netbird-preview',cmd)
+            self.assertEqual(cmd[-4:],['/usr/bin/python3','-IBu','/tmp/uas-test.zip','--session'])
+            return sp.CompletedProcess(cmd,0)
+        def download(url,path=None,maximum=None):
+            if url==up.RELEASES:return json.dumps([row]).encode()
+            self.assertIn('/store-v1.7.11-beta.2/',url)
+            path.write_bytes(f'{PIN}  {path.stem}\n'.encode() if url.endswith('.sha256') else BODY)
+        original=tempfile.TemporaryDirectory
+        def scratch(*,prefix,dir):
+            self.assertEqual(dir,Path('/run'))
+            return original(prefix=prefix,dir=self.root)
+        with patch.object(up.tempfile,'TemporaryDirectory',side_effect=scratch), \
+                patch.object(up,'store_preview_ready'),patch.object(up,'get',side_effect=download), \
+                patch.object(up,'netbird_sandbox') as vpn,patch.object(sp,'run',side_effect=check) as launch, \
+                patch.object(up.sys,'stdin') as stdin,patch.object(up.sys,'stdout') as stdout:
+            stdin.isatty.return_value=stdout.isatty.return_value=True
+            up.beta('beta-run','arm64','UCGFIBER','store','1.7.11-beta.2',PIN)
+            launch.assert_called_once()
+            vpn.assert_not_called()
+        self.assertEqual(list(self.root.iterdir()),[self.store])
+
+    def test_beta_archive_has_its_own_wizard_and_no_stable_entry_point(self):
+        import zipfile
+        from tools import build_package as pack
+        package,checksum=pack.build_beta(ROOT,self.root,'2')
+        self.assertEqual(checksum.read_text().split(),[up.sha(package),package.name])
+        with zipfile.ZipFile(package) as bundle:
+            self.assertEqual(bundle.read('wizard.py'),(ROOT/'wizard.py').read_bytes())
+            self.assertIn('__main__.py',bundle.namelist())
+            self.assertTrue(all(k.endswith('.py') for k in bundle.namelist()))
+            self.assertNotIn('install.sh',bundle.namelist())
+        for n in ('','0','01','../bad','10000'):
+            with self.assertRaises(ValueError):pack.build_beta(ROOT,self.root,n)
+        result=sp.run([up.sys.executable,'-IB',str(package)],cwd=self.root,capture_output=True,timeout=10)
+        self.assertNotEqual(result.returncode,0)
+        self.assertIn(b'separate beta store',result.stderr)

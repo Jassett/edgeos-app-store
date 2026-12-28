@@ -20,3 +20,9 @@ On Linux use `sha256sum -c UniFi-App-Store-1.7.11.zip.sha256`. Compare the diges
 4. Check the publishing job and the [public download](https://github.com/jcastro/unifi-app-store/releases/latest). Rerunning the job verifies the existing release without replacing it.
 
 Keep temporary signed URLs from `command.py` or `Copy-Command.command` private.
+
+## Test a separate installer
+
+Run `python3 -IB tools/build_package.py --beta 1` for a standalone wizard and checksum in `dist-beta/`. The number identifies the iteration. The ZIP contains its own wizard, catalog and setup code. Test it in the restricted preview on a supported gateway. Only sample configuration runs in this session. Live services and migrations need separate validation.
+
+Reserve `store-vX.Y.Z-beta.N` for a GitHub pre-release with both assets. Keep `netbird-vX.Y.Z-beta.N` for the network client. Never retag either artifact as stable. The stable updater requires a numeric `vX.Y.Z` release with a stable ZIP and rejects drafts and pre-releases.

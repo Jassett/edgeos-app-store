@@ -2,9 +2,9 @@
 
 ## Unreleased
 
+- Added an optional **Beta store** on the UCG Fiber. Preview the installer offline with sample data or try NetBird in a temporary session. Both require confirmation.
+- Stable installs and updates exclude beta releases. Removed the legacy command that could replace the live manager with a pre-release.
 - Changing beta visibility waits briefly for scheduled recovery and cancels if the active installation changes.
-
-- Added an optional **Beta releases** preference for temporary NetBird tests on the UCG Fiber. It starts off. Selecting a beta checks GitHub and asks before running a restricted session. Automatic updates stay on stable releases.
 
 ## [1.7.11](https://github.com/jcastro/unifi-app-store/releases/tag/v1.7.11) · 2026-12-28
 

@@ -1964,7 +1964,7 @@ case "${1:-}" in
     remove-app) lock; remove_app "$2" "$3" ;;
     add) lock; add_application ;;
     install|update) lock; deploy "$1" "${2:-}" "${3:-}" "${4:-}" ;;
-    manager-check|manager-apply|manager-preview|manager-daily|updates-check|updates-apply|updates-daily)
+    manager-check|manager-apply|manager-daily|updates-check|updates-apply|updates-daily)
         platform
         marked && [[ -f $D/enabled && -f $C/updates.py ]] || die 'No compatible active installation'
         exec 8>/run/ucg-fiber.updates.lock

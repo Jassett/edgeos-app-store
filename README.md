@@ -59,7 +59,7 @@ unifistore
 If the shortcut is unavailable, run `/data/ucg-fiber/current/open`.
 
 - **Turn updates on or off** — Choose **Preferences → Automatic updates → Enable** or **Disable**. One switch covers the store and all installed apps.
-- **Try a beta** on a UCG Fiber. Enable **Preferences → Beta releases**, then choose **NetBird → Run beta**. [Temporary tests](docs/maintenance.md#try-a-beta) are off by default and never run automatically.
+- **Try a beta** on a UCG Fiber. Choose **Preferences → Beta releases → Enable**. The [beta store](docs/maintenance.md#try-a-beta) is separate. Automatic updates stay on stable releases.
 - **Update now** — Choose **Maintenance → Check for store updates → Update**. StopLiga and Movistar update with the store. To update AdGuard Home or Tailscale now, open the app and choose **Check for updates**.
 - **Coming from 1.7.7 or earlier with StopLiga or Movistar?** Run [Quick start](#quick-start) once and choose **Updates → Update and keep selected apps and data**. If the two old settings differed, enable automatic updates after upgrading.
 

@@ -44,6 +44,7 @@ BUILTINS = (
 # Temporary previews are never members of an installed profile. Only reviewed
 # app IDs can discover new builds in their supported release series.
 BETA_APPS = {
+    'store': App('store', 'Store and installer', 'Store', '1.7', 'Try a separate copy of the setup wizard with sample devices. No network or live settings.'),
     'netbird': App('netbird', 'NetBird', 'VPN', '0.1', 'Try a temporary VPN client or routing peer for up to 60 minutes.'),
 }
 

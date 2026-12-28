@@ -126,12 +126,46 @@ def save(paths, dest):
         print(existing)
 
 
+def build_beta(root, temp, iteration):
+    """Build a separate, unprivileged wizard. No stable installer or vendor executables."""
+    require(re.fullmatch(r'[1-9][0-9]{0,3}',iteration), 'Invalid beta iteration')
+    name,source=collect(root)
+    target=temp/(name+'-beta.'+iteration+'.zip')
+    names='wizard.py selector.py compat.py panel_access.py profile_import.py ucg.py router.py gateway/__init__.py gateway/lan.py gateway/ts_options.py gateway/movistar.py gateway/stopliga.py'.split()
+    files={key:source[key] for key in names}
+    files['__main__.py']=b"""import os, sys
+if sys.argv[1:]!=['--session'] or os.geteuid()==0:
+    sys.exit('Use the separate beta store on the gateway.')
+import wizard
+try:
+    with wizard.screen():
+        wizard.main(['--demo-wizard'])
+except (KeyboardInterrupt,EOFError):
+    print('Preview canceled.')
+"""
+    with zipfile.ZipFile(target,'x') as out:
+        for path,body in files.items():
+            entry=zipfile.ZipInfo(path,(2026,12,21,0,0,0))
+            entry.create_system=3
+            entry.external_attr=(stat.S_IFREG | 0o644)<<16
+            out.writestr(entry,body,compress_type=zipfile.ZIP_DEFLATED,compresslevel=8)
+    with zipfile.ZipFile(target) as check:
+        require(check.namelist()==list(files) and all(check.read(k)==v for k,v in files.items()),
+                'Beta archive verification failed')
+    require(target.stat().st_size<=2*1024**2,'Beta archive too large')
+    checksum=target.with_suffix('.zip.sha256')
+    checksum.write_text(digest(target.read_bytes())+'  '+target.name+'\n')
+    return target,checksum
+
+
 def main():
-    out=ROOT/'dist'
+    beta=len(sys.argv)==3 and sys.argv[1]=='--beta'
+    require(beta or len(sys.argv)==1,'Usage · build_package.py [--beta ITERATION]')
+    out=ROOT/('dist-beta' if beta else 'dist')
     require(not out.is_symlink(),'Output directory is a symlink')
     out.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out) as d:
-        paths=build(ROOT,Path(d))
+        paths=build_beta(ROOT,Path(d),sys.argv[2]) if beta else build(ROOT,Path(d))
         save(paths,out)
         print(paths[1].read_text().strip())
 

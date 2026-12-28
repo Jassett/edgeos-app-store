@@ -520,14 +520,14 @@ def release_rows(body):
     require(whitespace(body,pos+1).end()==len(body),error)
 
 
-def release_info(preview=False):
+def release_info():
     """Select published numeric tags. Never execute a branch or a URL from metadata."""
     best=None
     seen=set()
     count=0
     for count,row in enumerate(release_rows(get(RELEASES)),1):
         require(count<=100,'Unexpected GitHub release count')
-        if not isinstance(row,dict) or row.get('draft') is not False or row.get('prerelease') is not preview:
+        if not isinstance(row,dict) or row.get('draft') is not False or row.get('prerelease') is not False:
             continue
         tag=row.get('tag_name','')
         if not isinstance(tag,str) or not re.fullmatch('v'+VERSION,tag):continue
@@ -543,7 +543,8 @@ def release_info(preview=False):
 
 def download_manager(row,folder):
     tag=row['tag_name']
-    require(re.fullmatch('v'+VERSION,tag),'Unexpected GitHub tag')
+    require(row.get('prerelease') is False and row.get('draft') is False and
+            re.fullmatch('v'+VERSION,tag),'Expected a stable GitHub release')
     name='UniFi-App-Store-'+tag[1:]+'.zip'
     return download_release(row,folder,name)
 
@@ -592,7 +593,8 @@ def beta_info(app):
     if not best:return None
     row=best[1]
     number=row['tag_name'].removeprefix(app.key+'-v')
-    name='UniFi-'+app.name+'-'+number+'.zip'
+    product='App-Store' if app.key=='store' else app.name
+    name='UniFi-'+product+'-'+number+'.zip'
     assets=[a for a in row['assets'] if isinstance(a,dict) and a.get('name')==name]
     require(len(assets)==1 and assets[0].get('state')=='uploaded','Missing or duplicate beta package')
     digest=assets[0].get('digest')
@@ -620,17 +622,20 @@ def beta(action,arch,model,key,*expected):
     require(info and expected==info[:2],'Beta changed or withdrawn. Check again before running.')
     require(sys.stdin.isatty() and sys.stdout.isatty(),'A beta needs an interactive terminal')
     _,_,name,row=info
-    require(key=='netbird','No sandbox for this beta')
-    netbird_ready()
-    with tempfile.TemporaryDirectory(prefix='.uas-netbird.',dir=D.parent) as tmp:
-        bundle=download_release(row,Path(tmp),name,maximum=18000000)
+    require(key in ('store','netbird'),'No sandbox for this beta')
+    ready=store_preview_ready if key=='store' else netbird_ready
+    sandbox=store_sandbox if key=='store' else netbird_sandbox
+    ready()
+    scratch=Path('/run') if key=='store' else D.parent
+    with tempfile.TemporaryDirectory(prefix='.uas-'+key+'.',dir=scratch) as tmp:
+        bundle=download_release(row,Path(tmp),name,maximum=2*1024**2 if key=='store' else 18000000)
         # download_release checks the confirmed digest and the companion checksum.
         # Recheck the preference after any time spent downloading.
         require(beta_enabled(),'Beta releases were disabled during download')
         # Only the read-only mount can traverse the private parent directory.
         bundle.chmod(0o644)
-        netbird_ready()
-        netbird_sandbox(bundle)
+        ready()
+        sandbox(bundle)
 
 
 NETBIRD_UNIT='uas-netbird-preview'
@@ -687,14 +692,42 @@ def netbird_ready():
                 raise ValueError(f"Port {port} is busy. The existing listener was left alone.") from None
 
 
+STORE_UNIT='uas-store-preview'
+
+
+def store_preview_ready():
+    require(not os.path.lexists(Path('/run')/STORE_UNIT),'A store preview is already running.')
+    ram=next((int(s.split()[1]) for s in Path('/proc/meminfo').read_text().splitlines()
+              if s.startswith('MemAvailable:')),0)
+    require(ram>=160*1024 and shutil.disk_usage("/run").free>=8*1024**2,
+            'Allow 160 MiB of available memory and 8 MiB of free space in /run.')
+
+
+def store_sandbox(bundle):
+    # The full test wizard is delivered in one zipapp. Never import its
+    # modules here or give it the gateway's data, network or service bus.
+    preview_session(bundle,STORE_UNIT,[
+        'PrivateNetwork=yes','SystemCallFilter=~@network-io','SystemCallErrorNumber=EPERM','CPUQuota=50%',
+        'MemoryMax=64M','RuntimeMaxSec=900s','InaccessiblePaths=/data -/run/ucg-fiber -/run/ucgf-stopliga -/var/lib/netbird -/etc/netbird',
+    ])
+
+
 def netbird_sandbox(bundle):
-    # The store owns the sandbox. Never run downloaded preview code as root,
-    # even for preflight checks or removal.
+    preview_session(bundle,NETBIRD_UNIT,[
+        'RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK',
+        'MemoryMax=176M','RuntimeMaxSec=3600s',
+        'InaccessiblePaths=-/data/ucg-fiber -/run/ucg-fiber -/run/ucgf-stopliga -/var/lib/netbird -/etc/netbird',
+    ])
+
+
+def preview_session(bundle,unit,profile):
+    # A beta has no control over the command, permissions or time limit.
     restrictions = [
+        *profile,
         "DynamicUser=yes",
-        "RuntimeDirectory=" + NETBIRD_UNIT,
+        "RuntimeDirectory=" + unit,
         "RuntimeDirectoryMode=0700",
-        "WorkingDirectory=/run/" + NETBIRD_UNIT,
+        "WorkingDirectory=/run/" + unit,
         "UMask=0077",
         "PrivateTmp=yes",
         "PrivateDevices=yes",
@@ -705,20 +738,16 @@ def netbird_sandbox(bundle):
         "ProtectKernelModules=yes",
         "ProtectKernelTunables=yes",
         "ProtectControlGroups=yes",
-        "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK",
         "ProtectProc=invisible",
         "RestrictNamespaces=yes",
         "RestrictSUIDSGID=yes",
         "TasksMax=48",
-        "MemoryMax=176M",
-        "RuntimeMaxSec=3600s",
         "TimeoutStopSec=8s",
         "LimitCORE=0",
         "KillMode=control-group",
-        "InaccessiblePaths=-/data/ucg-fiber -/run/ucg-fiber -/run/ucgf-stopliga -/var/lib/netbird -/etc/netbird",
         "BindReadOnlyPaths=" + str(bundle) + ":/tmp/uas-test.zip",
     ]
-    args = ["systemd-run", "--unit=" + NETBIRD_UNIT, "--quiet", "--collect", "--wait", "--pty"]
+    args = ["systemd-run", "--unit=" + unit, "--quiet", "--collect", "--wait", "--pty"]
     for entry in restrictions:
         args += ["-p", entry]
     args += ["/usr/bin/python3", "-IBu", "/tmp/uas-test.zip", "--session"]
@@ -849,7 +878,7 @@ def stage_manager(current,archive,number,target):
 def manager(action,expected=None):
     daily=action=='manager-daily'
     if daily and (not automatic() or not due(time.time(),last(MANAGER_LOG))):return
-    require(action in ('manager-check','manager-apply','manager-preview','manager-daily'),'Unknown manager action')
+    require(action in ('manager-check','manager-apply','manager-daily'),'Unknown manager action')
     require((D/'enabled').is_file() and not (D/'pending').exists() and not (D/'site-dns').exists(),
             'Review the current installation before updating')
     old=os.readlink(C)
@@ -858,9 +887,8 @@ def manager(action,expected=None):
     inventory(here)
     current=(here/'versions').read_text().split(' · ')[0].removeprefix('UniFi Gateway ')
     version(current)
-    preview=action=='manager-preview'
-    channel='pre-release' if preview else 'stable version'
-    row=release_info(preview)
+    channel='stable version'
+    row=release_info()
     print('Installed manager · '+current,flush=True)
     if expected is not None:
         require(action=='manager-apply' and row is not None and row['tag_name']=='v'+expected,
