@@ -33,4 +33,4 @@ Build from a clean checkout with `python3 -IB tools/build_zerotier_beta.py`. The
 
 The store pins each reviewed archive in `gateway/updates.py`. Run `python3 -IB ci/zerotier_beta.py` to verify the version, inventory and digest. Keep existing pins for installed betas. Assign a new iteration to any changed archive.
 
-After the required private and physical checks, use a GitHub **pre-release** with the matching `zerotier-v0.1.0-beta.1` tag and both assets. Keep **Set as latest release** off. Never use a stable installer tag for the adapter. Verify the published files against the tested archive.
+After the required private and physical checks, use a GitHub **pre-release** with the matching `zerotier-v0.1.0-beta.2` tag and both assets. Keep **Set as latest release** off. Never use a stable installer tag for the adapter. Verify the published files against the tested archive.

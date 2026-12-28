@@ -624,7 +624,7 @@ def beta_enabled():
 # preview. Only this reviewed archive may run. A release tag alone never grants
 # access. Keep previous pins for offline removal when a new adapter is added.
 ZEROTIER_BETAS = {
-    '0.1.0-beta.1': 'f54f82eacee4fa28c31bf5cecbabd9530a3742a6b86fcb6fbf3f29d379772ea6',
+    '0.1.0-beta.2': '956454c6c418faaa35108646c8886124ce2c8ff1c86b9b0bb3d303f5a901cf5b',
 }
 
 

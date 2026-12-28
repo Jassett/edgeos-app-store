@@ -2,7 +2,7 @@
 import ipaddress as ip
 import re
 
-VERSION = '0.1.0-beta.1'
+VERSION = '0.1.0-beta.2'
 PRIVATE = tuple(map(ip.IPv4Network, ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')))
 TRANSIT = ip.IPv4Network('172.31.255.248/30')
 OPTIONS = dict(allowDNS=False, allowDefault=False, allowGlobal=False, allowManaged=False)
