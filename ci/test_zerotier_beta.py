@@ -188,6 +188,33 @@ class Policy(unittest.TestCase):
                     worker.isolate('wan')
                 fork.assert_not_called()
 
+    def test_only_dormant_kernel_tunnels_in_a_fresh_namespace(self):
+        lo = dict(ifname='lo', ifindex=1, flags=['LOOPBACK'], operstate='DOWN', addr_info=[])
+        tunnels = [dict(ifname=dev, flags=['NOARP'], operstate='DOWN', addr_info=[],
+                        linkinfo=dict(info_kind=kind)) for dev, kind in
+                   [('ip_vti0','vti'), ('ip6_vti0','vti6'), ('ip6tnl0','ip6tnl')]]
+        for count in range(4):
+            self.assertTrue(worker.empty_network([lo, *tunnels[:count]], []))
+        for device in [lo, *tunnels]:
+            for change in (dict(operstate='UP'), dict(flags=['UP']), dict(master='br0'),
+                           dict(addr_info=[dict(local='10.1.1.1')]), dict(ifname='br0')):
+                rows = [dict(row, **change) if row is device else row for row in [lo, *tunnels]]
+                self.assertFalse(worker.empty_network(rows, []))
+        self.assertFalse(worker.empty_network([lo, dict(tunnels[0],linkinfo={'info_kind':'veth'})], []))
+        self.assertFalse(worker.empty_network([lo,lo], []))
+        self.assertFalse(worker.empty_network(tunnels, []))
+        self.assertFalse(worker.empty_network([lo], [{'dst': 'default'}]))
+
+    def test_transport_waits_for_the_private_gateway_on_an_empty_kernel_table(self):
+        route=dict(dst='default', dev='underlay', gateway=str(policy.TRANSIT[1]))
+        for rows, expected in (([],False), ([dict(route,dev='other')],False),
+                               ([dict(route,gateway='192.0.2.1')],False),
+                               ([dict(route,table=100)],False), ([route],True),
+                               ([dict(route,table='main')],True)):
+            with patch.object(worker,'run',return_value=json.dumps(rows)) as run:
+                self.assertEqual(worker.transport_ready(), expected)
+                run.assert_called_once_with('ip','-j','-4','route','show','table','all')
+
     def test_route_notifications(self):
         def msg(kind, payload):
             return struct.pack('=IHHII',len(payload)+16,kind,0,0,0) + payload

@@ -44,6 +44,34 @@ def uplink():
     return name
 
 
+def empty_network(interfaces, routes):
+    """Some UniFi kernels create dormant tunnel devices in every new network."""
+    defaults = {'ip_vti0': 'vti', 'ip6_vti0': 'vti6', 'ip6tnl0': 'ip6tnl'}
+    names = set()
+    for row in interfaces:
+        name = row.get('ifname')
+        flags = row.get('flags', [])
+        if (name in names or row.get('operstate') != 'DOWN' or row.get('addr_info') != []
+                or 'UP' in flags or 'LOWER_UP' in flags or 'master' in row):
+            return False
+        if name == 'lo':
+            if row.get('ifindex') != 1 or 'LOOPBACK' not in flags:
+                return False
+        elif name not in defaults or row.get('linkinfo', {}).get('info_kind') != defaults[name]:
+            return False
+        names.add(name)
+    return 'lo' in names and routes == []
+
+
+def transport_ready():
+    # Older gateway kernels may not have a main table until pasta adds the
+    # first address. Dump all tables and wait for the expected private route.
+    routes = json.loads(run('ip', '-j', '-4', 'route', 'show', 'table', 'all'))
+    return any(r.get('dst') == 'default' and r.get('dev') == 'underlay'
+               and r.get('table', 'main') in ('main', 254)
+               and r.get('gateway') == str(TRANSIT[1]) for r in routes)
+
+
 def isolate(interface):
     # The service starts with DynamicUser and an empty host capability set.
     # Refuse to touch sysctls or filters outside a second, fresh network namespace.
@@ -75,7 +103,8 @@ def isolate(interface):
         # CLONE_NEWNET. os.unshare is not present on Python 3.9 through 3.11.
         require(ctypes.CDLL(None).unshare(0x40000000) == 0 and NS.stat().st_ino != original,
                 'Cannot isolate the network.')
-        require([i['ifname'] for i in json.loads(run('ip', '-j', 'link'))] == ['lo'],
+        require(empty_network(json.loads(run('ip', '-j', '-d', 'addr', 'show')),
+                              json.loads(run('ip', '-j', '-4', 'route', 'show', 'table', 'all'))),
                 'Expected an empty private network.')
         for part in ('default', 'all'):
             Path('/proc/sys/net/ipv6/conf', part, 'disable_ipv6').write_text('1')
@@ -86,7 +115,7 @@ def isolate(interface):
     finally:
         os.close(write)
     for _ in range(50):
-        if json.loads(run('ip', '-j', '-4', 'route', 'show', 'default')):
+        if transport_ready():
             return pid
         time.sleep(0.08)
     raise Refused('Private transport not available.')
