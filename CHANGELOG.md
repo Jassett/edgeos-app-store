@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.7.12](https://github.com/jcastro/unifi-app-store/releases/tag/v1.7.12) · 2026-12-28
+
+**Use your own Headscale server with Tailscale**
+
+- Choose **Control server → Headscale** during setup or in Tailscale account settings. The official service remains the default. Updating keeps the current account and routes.
+- Enter a trusted HTTPS address and sign in by private link or hidden pre-authentication key. The store does not save the key.
+- Switch servers from a local connection. The new profile starts with incoming access and sharing off. If sign-in fails, the store tries to restore the previous profile.
+- Check device and route approvals on the selected server. [Headscale setup and recovery](https://github.com/jcastro/unifi-app-store/blob/v1.7.12/docs/tailscale.md#use-your-own-headscale-server).
+- To update now, choose **Maintenance → Check for store updates → Update**.
+
 ## [1.7.11](https://github.com/jcastro/unifi-app-store/releases/tag/v1.7.11) · 2026-12-28
 
 **Dual-stack AdGuard DNS, separate previews and Tailscale ping**

@@ -5,7 +5,7 @@
 Check [compatibility](COMPATIBILITY.md), back up UniFi and keep local access to the gateway. Follow the [quick start](README.md#quick-start) for **one app**.
 
 - **AdGuard Home** — Type **a**, press **Enter** and choose **Test on this computer only**. Limit dashboard access to that device. Open the HTTPS dashboard and [run both DNS checks](https://github.com/jcastro/unifi-app-store/blob/main/docs/installation.md#check-dns-before-changing-dhcp) from that computer. Expect `0.0.0.0` for `dns-healthcheck.test` and a normal address for `example.org`. Leave DHCP unchanged.
-- **Tailscale** — Leave subnets and the exit node off. Sign in, choose **Check connection** and [check the device in Machines](https://github.com/jcastro/unifi-app-store/blob/main/docs/tailscale.md#check-approvals).
+- **Tailscale** — Leave subnets and the exit node off. Sign in and [verify the device on your control server](https://github.com/jcastro/unifi-app-store/blob/main/docs/tailscale.md#check-approvals).
 - **Movistar Triple VLAN** — On a spare line, verify the VLAN 6 port before choosing TV or phone. [Check real service and removal](docs/movistar.md).
 - **StopLiga** — Select one test device and an existing VPN. Use **Sync now** and compare the reported state with the UniFi policy table. With no active blocks, a new installation should have no route.
 
@@ -30,7 +30,13 @@ UniFi App Store 1.5.4 passed isolated trials on one ARM64 UX7 running UniFi OS 5
 
 Still untested on this model: persistent installation, LAN filtering, remote dashboard access, authenticated VPN traffic, reboot recovery and firmware upgrades.
 
-### UCG Fiber results
+### Headscale lab
+
+On isolated ARM64 Linux, two Tailscale 1.106.6 clients joined Headscale 0.29.9 using a private link and a one-time key. The tests covered IPv4 and IPv6 traffic, subnet approval, an exit node with simulated internet destinations, a server change and recovery after an interrupted sign-in. The same identity and routes survived a store update, rollback and guest reboot.
+
+For a first test, use a spare node and a local console. [Select Headscale](docs/tailscale.md#use-your-own-headscale-server), check the server address and verify the node in `headscale nodes list`. Test with a second authorized device before sharing any networks.
+
+## UCG Fiber results
 
 **UniFi OS upgrade from 6.0.19 to 6.1.12** · December 28, 2026. The UCG Fiber rebooted once. UniFi App Store 1.7.11 and Network 11.1.65 came back online automatically. No repair or reinstallation was needed.
 

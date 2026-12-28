@@ -454,6 +454,14 @@ ts_policy() {
     local -a prefs=(--accept-routes=false --netfilter-mode=off --ssh=false --auto-update=false)
     for _ in {1..15}; do
         backend=$(state || true)
+        if [[ -n $backend && $backend != NoState && -f $D/ts/pending-profile ]]; then
+            if ! python3 -IB "$C/ts_options.py" recover-profile; then
+                ts down || die 'Could not pause Tailscale after interrupted sign-in'
+                log 'Tailscale paused. Check profile recovery before resuming.'
+                return
+            fi
+            backend=$(state || true)
+        fi
         case "$backend" in
             ""|NoState) sleep 1; continue ;;
             NeedsLogin) prefs+=(--shields-up=true --hostname=ucg-fiber) ;;
@@ -2178,10 +2186,15 @@ case "${1:-}" in
         fi ;;
 esac
 case "${1:-}" in
-    login|routes|ts-options|ts-info|ts-check|ts-pause|ts-resume|ts-policy) has_ts || die 'Tailscale is not installed' ;;
+    login|ts-enroll|routes|ts-options|ts-info|ts-check|ts-pause|ts-resume|ts-policy) has_ts || die 'Tailscale is not installed' ;;
     dns-on|dns-off|lan-on|lan-preview|watch|clear|edit-dns|panel-set|ipv6-info|ipv6-test|ipv6-apply|check-lan)
         has_ag || die 'AdGuard is not installed'
         APPS=adguard; parse_apps ;;
+esac
+case "${1:-}" in
+    login|routes|ts-options|ts-resume)
+        [[ ! -e $D/ts/pending-profile && ! -L $D/ts/pending-profile ]] ||
+            die 'Interrupted Tailscale sign-in. Restart the Tailscale service to recover.' ;;
 esac
 case "${1:-}" in
     add|update|rollback|uninstall|purge|dns-on|dns-off|lan-on)
@@ -2376,16 +2389,17 @@ case "${1:-}" in
         lock; platform
         [[ $(state) == NeedsLogin ]] || die 'Node already linked or not ready. Check status.'
         [[ ${2:-ucg-fiber} =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] || die 'Invalid node name'
-        ts up --accept-routes=false --netfilter-mode=off --shields-up=true --ssh=false \
+        ts up --login-server=https://controlplane.tailscale.com \
+            --accept-routes=false --netfilter-mode=off --shields-up=true --ssh=false \
             --hostname="${2:-ucg-fiber}" --advertise-exit-node=false --advertise-routes= --timeout=15m
         ts set --auto-update=false ;;
     ts-info|ts-check)
         need python3
         python3 -IB "$C/ts_options.py" "$1" ;;
-    routes|ts-options|ts-pause|ts-resume)
+    ts-enroll|routes|ts-options|ts-pause|ts-resume)
         lock; platform
         need python3
-        python3 -IB "$C/ts_options.py" "$@" ;;
+        exec python3 -IB "$C/ts_options.py" "$@" ;;
     dns-on) lock; platform; lan_on "$2=$3" ;;
     dns-off)
         lock

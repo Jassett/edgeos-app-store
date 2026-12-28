@@ -855,6 +855,7 @@ def ts_summary(info, *, proposal=False):
            'NeedsMachineAuth':'awaiting approval','Starting':'connecting','NoState':'starting'}
     label='settings unconfirmed' if proposal else state.get(info['state'],'unknown')
     heading('Tailscale · '+label+' · '+(info['hostname'] or 'automatic name'))
+    show_control(info,signing=proposal and info['state']=='NeedsLogin')
     detail('Allow incoming connections',yes(info['incoming']))
     detail('Share local networks',', '.join(info['subnets']) or 'none')
     detail('Offer internet access',yes(info['exit_node']))
@@ -1090,6 +1091,53 @@ def wizard_status(ssh, *, preparing=False):
     ucg.execute(ssh,'status',status_view=render)
 
 
+MACHINES='https://login.tailscale.com/admin/machines'
+
+
+def headscale(info):
+    from gateway.ts_options import OFFICIAL
+    address=info.get('control_url',OFFICIAL)
+    return '' if address==OFFICIAL else address
+
+
+def show_control(info, *, signing=False):
+    server=headscale(info)
+    detail('Control server','Headscale · '+server if server else 'Tailscale')
+    if signing and server:
+        detail('Sign in','Pre-authentication key' if info.get('use_key') else 'Private link')
+
+
+def control_options(info, *, custom=False):
+    """Keep only the endpoint and method in the plan. Ask for the key at sign-in."""
+    from gateway.ts_options import OFFICIAL,control_server
+    server=headscale(info)
+    next_page()
+    if not custom:
+        choice_id=choice('Tailscale · Control server',['Tailscale · Official','Headscale · Self-hosted','Back'],
+                         default=2 if server else 1)
+        if choice_id==3:return None
+        if choice_id==1:return {}
+    next_page()
+    heading('Tailscale · Headscale')
+    note('Only connect to a server you trust. The gateway must trust its HTTPS certificate.')
+    note('Example · https://headscale.example.com',tone='muted')
+    while True:
+        raw=ask('Server URL',server)
+        if raw in ('','\x1b'):return None
+        try:
+            target=control_server(raw)
+            if target==OFFICIAL:raise ValueError('Choose Tailscale for the official service.')
+            break
+        except ValueError as exc:
+            note(str(exc),tone='gold')
+    if info['state']=='Running' and target==server:return None
+    note('If you choose a key, use a one-time key from that server. Enter it only when prompted.',tone='muted')
+    method=choice('Sign in with',['Private link','Pre-authentication key','Back'],
+                  default=2 if info.get('use_key') else 1)
+    if method==3:return None
+    return dict(control_url=target,use_key=method==2)
+
+
 def sharing_options(facts, info, *, installing=False):
     """Edit a proposal locally. No node or account changes before confirmation."""
     routes = set(info['subnets'])
@@ -1108,6 +1156,7 @@ def sharing_options(facts, info, *, installing=False):
     name = info['hostname'] or 'unifi-gateway'
     internet = info['exit_node']
     incoming = info['incoming'] and not (routes or internet)
+    control={k:info[k] for k in ('control_url','use_key') if k in info}
     link = True
     focus = 0
     warning = ''
@@ -1115,7 +1164,7 @@ def sharing_options(facts, info, *, installing=False):
         required = bool(routes or internet)
         rows = []
         if info['state']=='NeedsLogin' and installing:
-            rows.append(('link',link,'Link my account','Open a private link after installation. Turn off to sign in later.'))
+            rows.append(('link',link,'Link my account','Sign in after installation. Turn off to sign in later.'))
         if link:
             for net,label in nets.items():
                 rows.append((net,net in routes,'Share '+label,
@@ -1125,6 +1174,10 @@ def sharing_options(facts, info, *, installing=False):
                 ('incoming',required or incoming,'Incoming connections'+(' · required' if required else ''),
                  'Let authorized Tailscale devices reach this router. Sharing a LAN or exit node needs this.'),
                 ('name',None,'Device name · '+name,'Press Space to rename this router in Tailscale.')])
+            if info['state']=='NeedsLogin':
+                provider='Headscale' if headscale(control) else 'Tailscale'
+                rows.append(('server',None,'Control server · '+provider,
+                             headscale(control) or 'Keep Tailscale or select your own Headscale server.'))
         rows.append(('continue',None,'Continue','Review the selected options before applying changes.'))
         cols,height = selector.viewport()
         limit = selector.content_width(cols)
@@ -1169,6 +1222,9 @@ def sharing_options(facts, info, *, installing=False):
                 next_page()
                 heading('Tailscale · Device name')
                 name=node_name(name)
+            elif action=='server':
+                picked=control_options(dict(state=info['state'],**control))
+                if picked is not None:control=picked
             else:routes.symmetric_difference_update([action])
         elif key in ('q','quit','ESC'):
             if key=='ESC':resume_menu()
@@ -1183,12 +1239,17 @@ def sharing_options(facts, info, *, installing=False):
                 warning=str(exc)
                 continue
             next_page()
-            return dict(info,hostname=name,subnets=sorted(routes),exit_node=internet,incoming=required or incoming)
+            selected=dict(info,hostname=name,subnets=sorted(routes),exit_node=internet,incoming=required or incoming)
+            for key in ('control_url','use_key'):selected.pop(key,None)
+            return dict(selected,**control)
         else:
             warning='Select Continue with Enter to review your settings.'
 
 
-MACHINES='https://login.tailscale.com/admin/machines'
+def approval_help(info):
+    if headscale(info):
+        note('Ask your Headscale admin to check the node with headscale nodes list.',tone='accent')
+    else:note(MACHINES,tone='accent')
 
 
 def approval_check(run, wanted):
@@ -1200,15 +1261,19 @@ def approval_check(run, wanted):
             result=run('ts-check')
         except (ValueError,OSError,sp.SubprocessError):
             note('Could not verify the node. Open Status and diagnostics or update the manager.',tone='gold')
-            note(MACHINES)
+            approval_help(wanted)
             return
         actual=result['settings']
+        if headscale(actual)!=headscale(wanted):
+            note('The control server changed. Check the node before continuing.',tone='gold')
+            return
+        if headscale(actual):show_control(actual)
         online=actual['state']=='Running' and result['online']
         detail('Account', 'connected' if online else actual['state']+' · connection unconfirmed')
         detail('Device',actual['hostname'] or 'automatic')
         pending=not online
         if actual['state']=='NeedsMachineAuth':
-            note('Ask an administrator to approve this device in Machines.',tone='gold')
+            note('Ask an administrator to approve this device.',tone='gold')
         if not actual['protected']:
             note('External settings detected. Check DNS, routes and SSH before continuing.',tone='gold')
             pending=True
@@ -1231,13 +1296,18 @@ def approval_check(run, wanted):
                'advertised · approval unconfirmed' if exit_pending else 'available')
         if missing or exit_pending:
             pending=True
-            note('Machines → '+actual['hostname']+' → … → Edit route settings',tone='gold')
-            if missing:note('Enable the listed subnets. If already enabled, another router may be primary.')
-            if exit_pending:note('Enable “Use as exit node”.')
-            note('Save your changes. You may need a Tailscale administrator.')
-        if pending:note(MACHINES,tone='accent')
+            if headscale(actual):
+                note('Ask your Headscale admin to review and approve only the intended routes.',tone='gold')
+                detail('Review','headscale nodes list-routes')
+                detail('Approve','headscale nodes approve-routes')
+            else:
+                note('Machines → '+actual['hostname']+' → … → Edit route settings',tone='gold')
+                if missing:note('Enable the listed subnets. If already enabled, another router may be primary.')
+                if exit_pending:note('Enable “Use as exit node”.')
+                note('Save your changes. You may need a Tailscale administrator.')
+        if pending and not (headscale(actual) and (missing or exit_pending)):approval_help(actual)
         if not pending:note('Connected. The gateway reports the requested settings.',tone='green')
-        if actual['exit_node']:
+        if actual['exit_node'] and not exit_pending:
             note('On your phone or computer choose Exit Node → '+actual['hostname']+'.')
         if actual['subnets'] or actual['exit_node']:
             note('Test from another device off Wi-Fi. Access rules and internet connectivity are separate checks.',tone='muted')
@@ -1248,7 +1318,7 @@ def approval_check(run, wanted):
 def ts_proposal(facts,host,info,new):
     if selector.reserved_rows:
         wanted=sharing_options(facts,info)
-        if not wanted or wanted==info:return
+        if not wanted or (not new and wanted==info):return
         return confirm_sharing(wanted,info,new)
     name=node_name('unifi-gateway' if new else info['hostname'])
     note('Incoming connections let devices authorized by your Tailscale policy initiate connections.')
@@ -1272,7 +1342,7 @@ def ts_proposal(facts,host,info,new):
 def confirm_sharing(wanted,info,new):
     selected,exit_node=wanted['subnets'],wanted['exit_node']
     heading('Proposed settings')
-    if new:print('The node will connect once you approve the Tailscale link.')
+    if new and not headscale(wanted):print('The node will connect once you approve the Tailscale link.')
     ts_summary(wanted,proposal=True)
     if not new and wanted==info:
         print('These settings already match.')
@@ -1296,30 +1366,42 @@ def apply_ts_proposal(run,facts,wanted,new):
     selected=wanted['subnets']
     if new:
         try:
-            ts_login(run,name)
+            if headscale(wanted):
+                if not ts_login(run,name,wanted):return
+            else:ts_login(run,name)
         except sp.CalledProcessError:
             if not selector.reserved_rows:raise
             note('Sign-in did not finish. The app is installed. Retry in Tailscale → Configure account, subnets and exit node.',tone='gold')
             return
-        if selector.reserved_rows:
+        if selector.reserved_rows and not headscale(wanted):
             note('Approve the link before checking the connection.')
             if not actions('Check connection','Finish'):return
-            while run('ts-info')['state']!='Running':
+            while True:
+                status=run('ts-info')
+                if headscale(status):
+                    note('Control server changed. No sharing options applied.',tone='gold')
+                    return
+                if status['state']=='Running':
+                    if status.get('control_url'):wanted=dict(wanted,control_url=status['control_url'])
+                    break
                 next_page()
-                note('Connection pending. Check device approval for '+name+' in Machines.',tone='gold')
-                note(MACHINES)
+                note('Connection pending. Check device approval for '+name+'.',tone='gold')
+                approval_help(wanted)
                 note('Sharing options have not been applied.')
                 if not actions('Check again','Finish'):return
     options=['--hostname',name]
+    if wanted.get('control_url'):options.extend(['--expect-server',wanted['control_url']])
     if incoming:options.append('--allow-incoming')
     if exit_node:options.append('--exit-node')
     for subnet in selected:options+=['--subnet',subnet]
-    run('ts-options',*options)
+    if not (new and headscale(wanted) and not (incoming or selected or exit_node)):
+        run('ts-options',*options)
     if selector.reserved_rows:
         approval_check(run,wanted)
         return
     if selected or exit_node:
-        print('Check approvals at https://login.tailscale.com/admin/machines and test from outside your LAN.')
+        if headscale(wanted):approval_help(wanted)
+        else:print('Check approvals at https://login.tailscale.com/admin/machines and test from outside your LAN.')
 
 
 def ts_advanced(run,facts,host,info,new):
@@ -1328,13 +1410,55 @@ def ts_advanced(run,facts,host,info,new):
         apply_ts_proposal(run,facts,wanted,new)
 
 
-def ts_login(run,name):
+def ts_login(run,name,wanted=None, *, previous=None):
     next_page()
     heading('Tailscale · Sign in')
-    note('Open the private link below and sign in. This screen waits for Tailscale.')
-    note('If your account requires device approval, ask an admin to approve '+name+' in Machines.')
-    note(MACHINES,tone='accent')
-    run('login','--hostname',name)
+    target=headscale(wanted or {})
+    options=['--hostname',name]
+    if target:
+        detail('Headscale',target)
+        options.extend(['--login-server',target])
+        if wanted.get('use_key'):
+            note('Paste a one-time pre-authentication key issued by this Headscale server.')
+            options.append('--preauth-key')
+        else:
+            note('Open the private link below. Follow your Headscale server’s instructions to register this device.')
+    else:
+        if previous:options.extend(['--login-server','tailscale'])
+        note('Open the private link below and sign in. This screen waits for Tailscale.')
+        note('If your account requires device approval, ask an admin to approve '+name+' in Machines.')
+        note(MACHINES,tone='accent')
+    if previous:options.extend(['--switch-from',previous])
+    try:
+        run('login',*options)
+    except ValueError as exc:
+        if not (target or previous):raise
+        note(str(exc),tone='gold')
+        return False
+    except sp.CalledProcessError as exc:
+        if not previous or exc.returncode==255:raise
+        note('Server change not confirmed. Check the message above and the active profile.',tone='gold')
+        return False
+    return True
+
+
+def change_control(run,info):
+    if not info['protected']:
+        raise ValueError('Check external Tailscale settings before switching servers.')
+    choice=control_options(info)
+    if choice is None or headscale(info)==headscale(choice):
+        note('Control server unchanged.')
+        return
+    before=info['control_url']
+    wanted=dict(initial_node(),hostname=info['hostname'] or 'unifi-gateway',**choice)
+    next_page()
+    heading('Tailscale · Change control server')
+    detail('Current',headscale(info) or 'Tailscale')
+    show_control(wanted,signing=True)
+    note('Use a local connection. This disconnects the current profile during sign-in.',tone='gold')
+    note('The new profile starts with incoming connections, subnet sharing and exit node off.')
+    if not actions('Switch server',safe_default=True):return
+    if ts_login(run,wanted['hostname'],wanted,previous=before):approval_check(run,wanted)
 
 def initial_node():
     return dict(state='NeedsLogin',hostname='unifi-gateway',incoming=False,subnets=[],exit_node=False,protected=True)
@@ -1390,10 +1514,15 @@ class TailscaleStep:
             return cls(proposal['hostname'],proposal)
         note('Press Enter and approve the link for '+initial['hostname']+' when setup finishes.',tone='muted')
         labels=['Leave unlinked','Link after setup · no shared networks']
-        if facts.gateway_python:labels.append('Advanced options · name, networks and exit node')
+        if facts.gateway_python:
+            labels.extend(['Advanced options · name, networks and exit node','Headscale · Self-hosted control server'])
         mode=choice('Connect your account?',labels,default=2)
         if mode==1:return cls()
         if mode==2:return cls(initial['hostname'])
+        if mode==4:
+            custom=control_options(initial,custom=True)
+            if not custom:return None
+            initial.update(custom)
         app_heading(apps,'tailscale',advanced=True,registry=registry)
         proposal=ts_proposal(facts,host,initial,True)
         if proposal is not None:return cls(proposal['hostname'],proposal)
@@ -1404,6 +1533,7 @@ class TailscaleStep:
             return
         detail('Link after setup',self.link_name)
         if self.advanced:
+            show_control(self.advanced,signing=True)
             detail('Incoming connections','yes' if self.advanced['incoming'] else 'no')
             detail('Networks',', '.join(self.advanced['subnets']) or 'none')
             detail('Exit node' if selector.reserved_rows else 'Internet access','yes' if self.advanced['exit_node'] else 'no')
@@ -1800,7 +1930,8 @@ class Setup:
         note('WAN, gateway DNS and DHCP stay unchanged.')
         if 'tailscale' in self.steps and not preview:
             note('Install downloads, verifies and installs Tailscale.'+
-                 (' Then open the private sign-in link.' if self.link_name else ''))
+                 (' Then enter your Headscale key.' if self.advanced and self.advanced.get('use_key') else
+                  ' Then open the private sign-in link.' if self.link_name else ''))
         if 'movistar' in self.steps:
             note('Install applies the selected VLANs, routes and firewall rules, including after a reboot.',tone='gold')
         if 'stopliga' in self.steps:
@@ -1858,7 +1989,8 @@ def preview_setup(three=False):
     plan=configure(apps,demo,'10.73.0.1',registry=registry,sample=sample)
     if plan and plan.summary(preview=True):
         note('The gateway would apply these settings now.' if apps in NETWORK_APPS else 'On the gateway, downloads and checks would start now.')
-        if plan.link_name:note('Tailscale would ask you to approve a private link.')
+        if plan.link_name:note('You would enter your Headscale key.' if plan.advanced and plan.advanced.get('use_key')
+                               else 'Tailscale would ask you to approve a private link.')
     note('Preview complete. No changes were made.')
 
 
@@ -1871,13 +2003,17 @@ def tailscale(run,facts,host,existing=False):
     if existing and (not selector.reserved_rows or info['state']=='Stopped'):ts_summary(info)
     if info['state']=='NeedsLogin':
         if selector.reserved_rows and facts.gateway_python:
+            if headscale(info):initial['control_url']=headscale(info)
             return ts_advanced(run,facts,host,initial,True)
         choices=['Leave unlinked','Link now without advertising routes or allowing incoming connections']
-        if facts.gateway_python:choices.append('Link and choose advanced options')
+        if facts.gateway_python:choices.extend(['Link and choose advanced options','Headscale · Self-hosted control server'])
         else:print('Advanced options require Python 3.9 or later on the gateway.')
         mode=choice('Tailscale',choices)
         if mode==2:ts_login(run,node_name('unifi-gateway'))
         elif mode==3:ts_advanced(run,facts,host,initial,True)
+        elif mode==4:
+            custom=control_options(info,custom=True)
+            if custom:ts_advanced(run,facts,host,dict(initial,**custom),True)
         return
     if info['state']=='Stopped':
         if info['protected'] and yn('Resume Tailscale with these settings?'):
@@ -1887,14 +2023,18 @@ def tailscale(run,facts,host,existing=False):
         return
     if info['state']!='Running':
         if selector.reserved_rows:return approval_check(run,info)
-        print('Wait for the node to connect and check https://login.tailscale.com/admin/machines.')
+        approval_help(info)
         return
     if selector.reserved_rows:
         next_page()
         heading('Tailscale · '+info['hostname'])
-    mode=choice('Node settings',['Keep current settings','Change name, incoming connections, subnets or exit node',
-                                'Withdraw all routes and block incoming connections','Pause without unlinking this node',
-                                'Check account and route approvals'],destructive=(3,))
+    options=['Keep current settings','Change name, incoming connections, subnets or exit node',
+             'Withdraw all routes and block incoming connections','Pause without unlinking this node',
+             'Check account and route approvals']
+    if 'control_url' in info:
+        options.append('Control server · '+('Headscale' if headscale(info) else 'Tailscale'))
+    mode=choice('Node settings',options,destructive=(3,))
+    if mode==6:return change_control(run,info)
     if mode==5:return approval_check(run,info)
     if mode==4:
         if actions('Pause',safe_default=True):run('ts-pause')
@@ -2496,8 +2636,9 @@ def maintenance(ssh,run,facts,host,offline=False,dns_setup=None):
         note('Sign in with your saved credentials.')
         return
     if act=='ts-info':
-        ts_summary(run('ts-info'))
-        note(MACHINES,tone='accent')
+        settings=run('ts-info')
+        ts_summary(settings)
+        approval_help(settings)
         return
     if act=='local-info':
         service=REGISTRY.local[word]

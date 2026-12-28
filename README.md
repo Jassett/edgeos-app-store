@@ -2,7 +2,7 @@
 
 Install **one app at a time** on your UniFi gateway. Already installed? [Update from the menu](#update-unifi-app-store).
 
-[1.7.11 · Stable](https://github.com/jcastro/unifi-app-store/releases/tag/v1.7.11)  [![Installer checks](https://github.com/jcastro/unifi-app-store/actions/workflows/checks.yml/badge.svg?branch=main&event=push)](https://github.com/jcastro/unifi-app-store/actions/workflows/checks.yml)
+[1.7.12 · Stable](https://github.com/jcastro/unifi-app-store/releases/tag/v1.7.12)  [![Installer checks](https://github.com/jcastro/unifi-app-store/actions/workflows/checks.yml/badge.svg?branch=main&event=push)](https://github.com/jcastro/unifi-app-store/actions/workflows/checks.yml)
 
 ![UniFi App Store terminal tour showing the four apps, DNS network selection, Tailscale sharing and automatic updates](https://raw.githubusercontent.com/jcastro/unifi-app-store/main/docs/screenshots/menu-tour.gif)
 
@@ -15,7 +15,7 @@ Back up UniFi and [check compatibility](COMPATIBILITY.md) first. UniFi Network m
 **2.** Paste this command and press **Enter**.
 
 ```sh
-( installer=$(curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 https://raw.githubusercontent.com/jcastro/unifi-app-store/v1.7.11/install.sh) && bash -c "$installer" )
+( installer=$(curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 https://raw.githubusercontent.com/jcastro/unifi-app-store/v1.7.12/install.sh) && bash -c "$installer" )
 ```
 
 **3.** Choose an app, review its options and select **Continue → Install**.
@@ -46,7 +46,7 @@ Both updates kept the store and app settings. [Test results and downtime](TESTIN
 | App | Type | Getting started |
 | --- | --- | --- |
 | 🛡️ [AdGuard Home](https://github.com/jcastro/unifi-app-store/blob/main/docs/installation.md#adguard-home) | DNS | Block ads on one device. Type **a**, press **Enter** and choose **Test on this computer only**. |
-| 🔗 [Tailscale](https://github.com/jcastro/unifi-app-store/blob/main/docs/tailscale.md) | VPN | Sign in for remote access. Leave network sharing and the exit node off. |
+| 🔗 [Tailscale](https://github.com/jcastro/unifi-app-store/blob/main/docs/tailscale.md) | VPN | Use Tailscale or your own Headscale server. Subnets and exit node are optional. |
 | 📺 [Movistar Triple VLAN](docs/movistar.md) | ISP | **Experimental · Spain.** Requires Movistar Internet on VLAN 6. Choose TV, phone or both. |
 | 🔀 [StopLiga](docs/stopliga.md) | VPN | Send affected IPs through an existing UniFi VPN. Requires a local UniFi API key. |
 

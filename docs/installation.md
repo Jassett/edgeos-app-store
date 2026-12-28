@@ -9,7 +9,7 @@ Back up UniFi first. On your local network, open **UniFi Network → Devices →
 Paste the [installer](../install.sh) command on the **gateway** and press **Enter**.
 
 ```sh
-( installer=$(curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 https://raw.githubusercontent.com/jcastro/unifi-app-store/v1.7.11/install.sh) && bash -c "$installer" )
+( installer=$(curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 https://raw.githubusercontent.com/jcastro/unifi-app-store/v1.7.12/install.sh) && bash -c "$installer" )
 ```
 
 If the line ends before `"$installer" )`, press **Ctrl+C** and paste it again.
@@ -31,7 +31,7 @@ Use **↑ ↓** and **Enter**. Choose **Available** to install or **Installed** 
 
 ### Tailscale
 
-Choose **Leave unlinked** or **Link after setup**. Leave network sharing and the exit node off for a first test. [See the options](tailscale.md).
+Keep **Control server → Tailscale** or [select Headscale](tailscale.md#use-your-own-headscale-server) for a self-hosted network. Leave sharing off for a first test. To sign in later, uncheck **Link my account**.
 
 ### Movistar Triple VLAN
 
@@ -51,7 +51,7 @@ The store and all installed apps update automatically every 24 hours. [One switc
 
 ![Review before installing](screenshots/review.png)
 
-**Tailscale** — Open the private link, sign in and choose **Check connection**. [Check approvals](tailscale.md#check-approvals).
+**Tailscale** — Follow the sign-in link and choose **Check connection** when prompted. If you selected a Headscale key, paste it at the hidden prompt. [Check approvals](tailscale.md#check-approvals).
 
 Run `unifistore` on the gateway to [reopen the menu](maintenance.md) later.
 

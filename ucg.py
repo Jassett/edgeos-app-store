@@ -28,7 +28,7 @@ from profile_import import load_profile, merge, enabled_ids
 ROOT = Path(__file__).resolve().parent
 CACHE = ROOT / ".cache"
 GATEWAY = ROOT / "gateway"
-VERSION = "1.7.11"
+VERSION = "1.7.12"
 generated_password = None
 HELPER_SHA = PLATFORMS["arm64"].helper_digest
 FILTERS = [
@@ -532,7 +532,7 @@ def transport(ssh,cmd):
 
 def ts_info(output):
     obj=json.loads(output)
-    if (not isinstance(obj,dict) or set(obj)!={'state','hostname','incoming','exit_node','subnets','protected'}
+    if (not isinstance(obj,dict) or set(obj)-{'control_url'}!={'state','hostname','incoming','exit_node','subnets','protected'}
         or not isinstance(obj['hostname'],str) or not re.fullmatch('[a-z0-9-]{0,63}',obj['hostname'])
         or not isinstance(obj['state'],str)
         or obj['state'] not in ('Stopped','Starting','Running','NeedsMachineAuth','NeedsLogin','NoState')
@@ -540,11 +540,46 @@ def ts_info(output):
         or not all(type(obj[k]) is bool for k in ('incoming','exit_node','protected'))):
         raise ValueError('Unrecognized node response')
     advertised(obj['subnets'])
+    if 'control_url' in obj:
+        from gateway.ts_options import control_server
+        obj['control_url']=control_server(obj['control_url'])
     return obj
+
+
+def read_headscale_key():
+    import warnings
+    from gateway.ts_options import headscale_key
+    with warnings.catch_warnings():
+        warnings.simplefilter('error',getpass.GetPassWarning)
+        try:
+            raw=getpass.getpass('  Headscale pre-authentication key (hidden) > ')
+        except getpass.GetPassWarning:
+            raise ValueError('Use a private terminal with hidden input for the key.') from None
+    if raw in ('','\x1b'):raise ValueError('Sign-in canceled. No settings changed.')
+    return headscale_key(raw.encode())
+
+
+def run_enrollment(ssh,cmd,key):
+    """Close the pipe on cancellation so the gateway can restore its active profile."""
+    command=transport(ssh,[*cmd,'session'])
+    with sp.Popen(command,stdin=sp.PIPE,start_new_session=ssh==[]) as process:
+        try:
+            if key:
+                process.stdin.write(key+b'\n')
+                process.stdin.flush()
+            status=process.wait(timeout=1000)
+        except (KeyboardInterrupt,sp.TimeoutExpired):
+            process.stdin.close()
+            try:process.wait(timeout=55)
+            except sp.TimeoutExpired:process.terminate()
+            raise
+        if status:raise sp.CalledProcessError(status,command)
 
 
 def execute(ssh, action, args=(), data=None, *, status_view=None, capture_errors=False):
     cmd = ["bash", "-s", "--", "doctor", *args] if action == "doctor" else [REMOTE, action, *args]
+    if action=='ts-enroll':
+        return run_enrollment(ssh,cmd,data)
     if action=='updates-check' and args:
         output=sp.check_output(transport(ssh,cmd),text=True,timeout=140)
         version=r'v?[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}'
@@ -716,6 +751,9 @@ def main(argv=None, connection=None):
         inst.add_argument("--web-port", type=port, help="internal HTTP port (automatic from 13000)")
     login = actions.add_parser("login", help="link this Tailscale node without advertising routes")
     login.add_argument("--hostname", default="ucg-fiber", help="Tailscale device name")
+    login.add_argument('--login-server',help='Headscale HTTPS address or tailscale for the official server')
+    login.add_argument('--preauth-key',action='store_true',help='prompt privately for a Headscale pre-authentication key')
+    login.add_argument('--switch-from',help='switch a linked node from this HTTPS address or tailscale')
     bench = actions.add_parser("exercise", help="temporary installation and load test with four local lists")
     bench.add_argument("--lists", type=Path, required=True, help="directory with 1.txt, 24.txt, 5.txt and 33.txt")
     bench.add_argument("--lan", type=lan, required=True)
@@ -738,6 +776,7 @@ def main(argv=None, connection=None):
     ts_opts.add_argument('--subnet',action='append',default=[])
     ts_opts.add_argument('--exit-node',action='store_true')
     ts_opts.add_argument('--allow-incoming',action='store_true')
+    ts_opts.add_argument('--expect-server',help='only apply settings on this control server')
     actions.add_parser("purge", help="also delete data and keys").add_argument("--confirm", required=True, choices=["DELETE"])
     opts = p.parse_args(argv)
     action = opts.action
@@ -902,6 +941,17 @@ def main(argv=None, connection=None):
         if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", opts.hostname):
             raise ValueError("Invalid Tailscale name. Use lowercase letters, digits or hyphens")
         args = [opts.hostname]
+        if opts.login_server is not None or opts.preauth_key or opts.switch_from is not None:
+            from gateway.ts_options import OFFICIAL,control_server
+            def address(value):
+                return OFFICIAL if value=='tailscale' else control_server(value)
+            server=address(opts.login_server)
+            previous='new' if opts.switch_from is None else address(opts.switch_from)
+            if previous==server:raise ValueError('This control server is already selected.')
+            if opts.preauth_key and server==OFFICIAL:
+                raise ValueError('Choose a Headscale server to use a pre-authentication key.')
+            data=read_headscale_key() if opts.preauth_key else None
+            return execute(ssh,'ts-enroll',[opts.hostname,server,'key' if data else 'link',previous],data=data)
     if action == "dns-on":
         args = [str(opts.lan), source(opts.client, opts.lan)]
     if action in ('lan-on','lan-preview'):
@@ -927,6 +977,9 @@ def main(argv=None, connection=None):
             if opts.hostname and not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", opts.hostname):
                 raise ValueError("Invalid Tailscale name")
             args.extend([str(opts.allow_incoming).lower(),opts.hostname])
+            if opts.expect_server is not None:
+                from gateway.ts_options import control_server
+                args.append(control_server(opts.expect_server))
     result=execute(ssh, action, args)
     if action in ('ts-info','ts-check') and connection is None:
         print(json.dumps(result,ensure_ascii=False))

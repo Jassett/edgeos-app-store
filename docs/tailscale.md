@@ -10,9 +10,24 @@
 
 To sign in later, uncheck **Link my account**. Reopen [the menu](maintenance.md) and choose **Tailscale → Configure account, subnets and exit node**.
 
+## Use your own Headscale server
+
+Leave **Control server** on **Tailscale** for the official service. To join an existing [Headscale](https://headscale.net/stable/usage/getting-started/) network, choose **Control server → Headscale** during setup. The same choice is available under **Tailscale → Configure account, subnets and exit node** after installation.
+
+Enter an HTTPS address such as `https://headscale.example.com` or `https://headscale.example.com:8443`. The gateway must trust the certificate. Use a server you trust and can reach without your current VPN.
+
+- **Private link** — Open the link and follow the registration instructions from your server.
+- **Pre-authentication key** — Create a one-time registration key in Headscale. Paste it at the hidden prompt after confirmation. The store does not save it.
+
+Use a local connection to **Switch server**. The current profile disconnects during sign-in. A new profile starts with incoming connections and sharing off. Select any networks again and have your administrator [approve the routes](https://headscale.net/stable/ref/routes/). The server and device identity stay in Tailscale’s own state across restarts and store updates.
+
+If a switch fails, check **View status and advertised routes**. The store tries to restore the previous profile. It does not remove devices from the old server or install a Headscale server on the gateway.
+
 ## Check approvals
 
-Open [Machines](https://login.tailscale.com/admin/machines) and find the gateway. Ask an administrator for device approval if needed.
+For Headscale, ask the server administrator to check `headscale nodes list` and `headscale nodes list-routes`.
+
+For the official service, open [Machines](https://login.tailscale.com/admin/machines) and find the gateway. Ask an administrator for device approval if needed.
 
 If you enabled sharing, open **… → Edit route settings**, approve only the intended subnets or **Use as exit node**, then save. Choose **Check again** in the terminal.
 
@@ -43,6 +58,6 @@ This requires systemd socket activation, `ping` and `socat`. If unavailable, rou
 
 ## DNS
 
-Manage DNS in the [Tailscale admin console](https://login.tailscale.com/admin/dns). Local AdGuard selections apply only to local traffic. The installer leaves Tailscale DNS unchanged. Tailscale SSH and importing routes stay off.
+Manage DNS in the [Tailscale admin console](https://login.tailscale.com/admin/dns) or on your Headscale server. Local AdGuard selections apply only to local traffic. The installer leaves Tailscale DNS unchanged. Tailscale SSH and importing routes stay off.
 
 [Upgrading an older DNS redirect](maintenance.md#upgrading-an-older-dns-redirect) · [Recovery](recovery.md)

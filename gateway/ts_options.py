@@ -16,9 +16,41 @@ PROTECTED = ('--accept-routes=false', '--netfilter-mode=off', '--ssh=false')
 PRIVATE = tuple(map(ip.ip_network, ('10.0.0.0/8','172.16.0.0/12','192.168.0.0/16')))
 DEFAULTS = {'0.0.0.0/0','::/0'}
 HOST = r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
+OFFICIAL = 'https://controlplane.tailscale.com'
+SWITCH = Path('/data/ucg-fiber/ts/pending-profile')
+PROFILE_ID = r'[a-f0-9]{4,16}'
 
 def require(yes, reason):
     if not yes: raise ValueError(reason)
+
+def control_server(value):
+    """Only an HTTPS origin. Never echo a pasted token or an invalid URL."""
+    error='Use an HTTPS server address with an optional port, without credentials or a path.'
+    require(isinstance(value,str) and len(value)<=275 and value.isascii(),error)
+    m=re.fullmatch(r'https://(\[[0-9a-fA-F:.]+\]|[a-zA-Z0-9.-]+)(?::([1-9][0-9]{0,4}))?/?',value)
+    require(m and int(m[2] or 443)<=65535,error)
+    host=m[1].lower()
+    if host.startswith('[') or re.fullmatch(r'[0-9.]+',host):
+        try:address=ip.ip_address(host.strip('[]'))
+        except ValueError:raise ValueError(error) from None
+        require((address.version==6)==host.startswith('[') and not address.is_unspecified
+                and not address.is_multicast and not address.is_link_local
+                and not getattr(address,'ipv4_mapped',None),error)
+        host=f'[{address}]' if address.version==6 else str(address)
+    else:
+        require(len(host)<=253 and all(re.fullmatch(HOST,part) for part in host.split('.')),error)
+    origin='https://'+host+(':'+m[2] if m[2] and m[2]!='443' else '')
+    if origin=='https://login.tailscale.com':return OFFICIAL
+    require(origin==OFFICIAL or not (host=='tailscale.com' or host.endswith('.tailscale.com')),
+            'Choose Tailscale for the official service.')
+    return origin
+
+def headscale_key(data):
+    # Headscale's current one-time keys and legacy hex keys. No file paths,
+    # Tailscale OAuth secrets, API keys or extra lines.
+    require(isinstance(data,bytes) and re.fullmatch(rb'(?:hskey-auth-[a-zA-Z0-9_-]{20,240}|[a-f0-9]{48})',data),
+            'Enter a Headscale pre-authentication key.')
+    return data
 
 def run(*args, timeout=12):
     result=sp.run(args, text=True, capture_output=True, timeout=timeout)
@@ -78,8 +110,12 @@ def public(state,prefs):
                not prefs.get('ExitNodeID') and not prefs.get('ExitNodeIP') and
                not prefs.get('AdvertiseConnector') and isinstance(connector,dict) and
                connector.get('Advertise',False) is False)
-    return dict(state=state, hostname=name, incoming=not prefs['ShieldsUp'],
+    out=dict(state=state, hostname=name, incoming=not prefs['ShieldsUp'],
                 subnets=[str(n) for n in routes], exit_node=bool(exit_routes), protected=protected)
+    if 'ControlURL' in prefs:
+        raw=prefs['ControlURL']
+        out['control_url']=control_server(OFFICIAL if raw=='' else raw)
+    return out
 
 def local_status():
     # Only BackendState and Self are consumed. Older clients may lack the flag.
@@ -137,7 +173,7 @@ def report():
         except (OSError,ValueError,sp.SubprocessError):
             print('IPv6 exit traffic unverified.')
     if node.get('KeyExpiry'):
-        print('The node key expires. Check it in Tailscale.')
+        print('The node key expires. Check it on your control server.')
     if (prefs.get('AutoUpdate') or {}).get('Apply') is True:
         print('Another Tailscale updater is active. Check the node preferences.')
     if not cur['protected']:print('Check externally managed settings before making changes.')
@@ -151,7 +187,7 @@ def args_for(name, nets, exit_node, incoming):
 
 def matches(actual,expected):
     """Subnet order is not a preference. Preserve multiplicity and every other field."""
-    return all((actual[k]==v if k!='subnets' else sorted(actual[k])==sorted(v))
+    return all((actual.get(k)==v if k!='subnets' else sorted(actual[k])==sorted(v))
                for k,v in expected.items())
 
 def wait(expected):
@@ -162,7 +198,147 @@ def wait(expected):
         time.sleep(1)
     raise ValueError('The node did not confirm the changes. Check its status before continuing.')
 
+def check_tls(server):
+    """Check reachability and trust before touching a working profile."""
+    import http.client
+    import ssl
+    client=http.client.HTTPSConnection(server[8:],timeout=8,context=ssl.create_default_context())
+    try:
+        client.connect()
+    except (OSError,http.client.HTTPException):
+        raise ValueError('Cannot reach a trusted HTTPS server. Check its address and certificate.') from None
+    finally:
+        client.close()
+
+def selected_profile():
+    rows=json.loads(ts('switch','--list','--json'))
+    require(isinstance(rows,list) and all(isinstance(row,dict) for row in rows),
+            'Cannot read the active Tailscale profile.')
+    ids=[row.get('id') for row in rows if row.get('selected') is True]
+    require(len(ids)==1 and isinstance(ids[0],str) and re.fullmatch(PROFILE_ID,ids[0]),
+            'Cannot identify the active Tailscale profile. No changes made.')
+    return ids[0]
+
+def sign_in_link(line,server):
+    # Never relay arbitrary CLI output, terminal escapes or cross-origin links.
+    address=line.strip(b' \t\r\n')
+    if not address.startswith(b'https://'):return
+    parts=re.fullmatch(rb'(https://[a-zA-Z0-9.:\[\]-]{1,267})/[A-Za-z0-9/_~.%-]{1,2048}',address)
+    require(parts and control_server(parts[1].decode('ascii'))==server,
+            'The sign-in link has an unexpected address. Check the control server.')
+    return address.decode('ascii')
+
+def sign_in(name,server,key,monitor=False):
+    import os
+    import select
+    # login creates a separate native profile. Never use logout or reauthenticate
+    # the current profile in place. In particular, never carry its routes across.
+    timeout=45 if key else 900
+    cmd=[str(C/'tailscale'),'--socket='+SOCK,'login','--login-server='+server,
+         *args_for(name,[],False,False),'--timeout='+str(timeout)+'s']
+    if key:cmd.append('--auth-key=file:/proc/self/fd/0')
+    error=('Headscale did not accept the sign-in. Check the server and use a fresh key.'
+           if key else 'Sign-in did not finish. Check the control server and device approval.')
+    with sp.Popen(cmd,stdin=sp.PIPE,stdout=sp.PIPE,stderr=sp.STDOUT,start_new_session=True) as proc:
+        try:
+            if key:proc.stdin.write(key)
+            proc.stdin.close()
+            deadline=time.monotonic()+timeout+10
+            readers=[proc.stdout,sys.stdin] if monitor else [proc.stdout]
+            pending=b''
+            while True:
+                delay=deadline-time.monotonic()
+                ready=select.select(readers,[],[],max(delay,0))[0]
+                if sys.stdin in ready:raise KeyboardInterrupt
+                require(ready and delay>0,error)
+                chunk=os.read(proc.stdout.fileno(),4096)
+                if not chunk:break
+                *lines,pending=(pending+chunk).split(b'\n')
+                require(len(pending)<=4096,error)
+                for line in lines:
+                    link=sign_in_link(line,server)
+                    if link:
+                        require(not key,error)
+                        print(link,flush=True)
+            require(proc.wait(timeout=5)==0,error)
+        finally:
+            if proc.poll() is None:proc.kill()
+
+def begin_switch(profile):
+    """Keep only the previous native profile ID across an interrupted switch."""
+    import os
+    import tempfile
+    with tempfile.NamedTemporaryFile(dir=SWITCH.parent) as marker:
+        marker.write(profile.encode('ascii'))
+        marker.flush()
+        os.fsync(marker.fileno())
+        os.link(marker.name,SWITCH)
+
+def restore_profile(profile,previous=None):
+    require(re.fullmatch(PROFILE_ID,profile),'Invalid recovery profile.')
+    ts('switch',profile,timeout=30)
+    if previous is not None:wait(previous)
+    require(selected_profile()==profile,'Profile could not be verified.')
+    SWITCH.unlink(missing_ok=True)
+
+def recover_profile():
+    require(not SWITCH.is_symlink() and SWITCH.is_file() and SWITCH.stat().st_size<=16,
+            'Check the Tailscale recovery marker.')
+    restore_profile(SWITCH.read_text(encoding='ascii'))
+
+def enroll(name,server,method,previous,monitor=False):
+    """Run under the manager lock. The key travels only through anonymous pipes."""
+    import signal
+    server=control_server(server)
+    require(re.fullmatch(HOST,name) and (method=='link' or (method=='key' and server!=OFFICIAL)),
+            'Invalid Tailscale sign-in options.')
+    key=None
+    if method=='key':
+        data=sys.stdin.buffer.readline(256) if monitor else sys.stdin.buffer.read(256)
+        key=headscale_key(data.removesuffix(b'\n') if monitor else data)
+    require(not SWITCH.exists() and not SWITCH.is_symlink(),
+            'A previous switch was interrupted. Restart the Tailscale service to recover.')
+    before=info()
+    require(before['protected'],'Check external Tailscale settings before signing in.')
+    profile=None
+    if previous=='new':
+        require(before['state']=='NeedsLogin','Node already linked or not ready. Check status.')
+    else:
+        require(before['state']=='Running' and control_server(previous)==before.get('control_url')
+                and before['control_url']!=server,'Control server changed or unavailable. Check status first.')
+        profile=selected_profile()
+    check_tls(server)
+    def cancel(*_):
+        raise KeyboardInterrupt
+    if profile:
+        try:begin_switch(profile)
+        except OSError:raise ValueError('Could not save the recovery profile. No changes made.') from None
+    handlers={sig:signal.signal(sig,cancel) for sig in (signal.SIGHUP,signal.SIGTERM)}
+    try:
+        sign_in(name,server,key,monitor)
+        ts('set','--auto-update=false')
+        wait(dict(state='Running',hostname=name,protected=True,incoming=False,
+                  exit_node=False,subnets=[],control_url=server))
+        if profile:SWITCH.unlink()
+    except (KeyboardInterrupt,ValueError,OSError,sp.SubprocessError) as exc:
+        message=(str(exc) if isinstance(exc,ValueError) and not isinstance(exc,json.JSONDecodeError)
+                 else 'Sign-in interrupted.')
+        try:
+            if profile:
+                restore_profile(profile,before)
+            else:
+                ts('down')
+        except (ValueError,OSError,sp.SubprocessError):
+            raise ValueError('Could not confirm recovery. Check Tailscale from the local network.') from None
+        raise ValueError(message+(' Previous profile restored.' if profile else ' No networks shared.')) from None
+    finally:
+        for sig,handler in handlers.items():signal.signal(sig,handler)
+    print('Control server verified. Sharing is off.')
+
 def change(action,*args):
+    if action=='ts-enroll':
+        require(len(args)==4 or (len(args)==5 and args[4]=='session'),'Missing Tailscale sign-in options.')
+        return enroll(*args[:4],monitor=len(args)==5)
     if action=='ts-check':
         print(json.dumps(check()))
         return
@@ -203,8 +379,10 @@ def change(action,*args):
         inbound_flag=str(bool(routes) or exit_flag=='true').lower()
         name=old['hostname']
     else:
-        require(len(args)==4,'Missing node settings.')
-        routes,exit_flag,inbound_flag,name=args
+        require(len(args) in (4,5),'Missing node settings.')
+        if len(args)==5:
+            require(control_server(args[4])==old.get('control_url'),'Control server changed. Check the node before sharing.')
+        routes,exit_flag,inbound_flag,name=args[:4]
         name=name or old['hostname']
     require(exit_flag in ('true','false') and inbound_flag in ('true','false'),'Invalid Tailscale option.')
     nets=checked_networks(routes.split(',') if routes else [])
@@ -380,6 +558,7 @@ if __name__=='__main__':
             connected(checked_networks(current['subnets']))
             print('Tailscale · '+current['state'])
         elif sys.argv[1:]==['report']:report()
+        elif sys.argv[1:]==['recover-profile']:recover_profile()
         else:change(*sys.argv[1:])
     except (ValueError,OSError,sp.SubprocessError,KeyError,TypeError,AttributeError) as exc:
         sys.exit('Tailscale · '+(str(exc) if isinstance(exc,ValueError) and not isinstance(exc,json.JSONDecodeError)
