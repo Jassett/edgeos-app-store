@@ -236,14 +236,14 @@ class CatalogIsolation(unittest.TestCase):
                     if count>1:self.assertEqual(actions[-1][2],key)
                     self.assertEqual(actions[:-1],controls.setdefault(key,actions[:-1]))
                     self.assertEqual([x[2] for x in actions if x[1]=='app-update'],
-                                     [key] if key in ('adguard','tailscale') else [])
+                                     [key] if key in ('adguard','tailscale','netbird') else [])
                 for key in set(keys)-set(subset):
                     with self.assertRaises(ValueError):w.app_actions(key,data,False)
 
     def test_vendor_choice_targets_one_installed_app(self):
         data=facts()
-        data.apps='adguard+movistar+tailscale'
-        for key in ('adguard','tailscale'):
+        data.apps='adguard+movistar+netbird+tailscale'
+        for key in ('adguard','tailscale','netbird'):
             for available,accept in ((False,False),(True,False),(True,True)):
                 run=Mock(return_value=data)
                 with self.subTest(key=key,available=available,accept=accept), \

@@ -20,7 +20,7 @@ import subprocess as sp
 import sys
 import tarfile
 import tempfile
-from compat import (AGH, TS, APP_TEMPLATES, NETWORK_APPS, REGISTRY, PRIVATE, PLATFORMS, Facts, advertised, artifacts, check_binary,
+from compat import (AGH, TS, NB, NB_SHA256, netbird_asset, APP_TEMPLATES, NETWORK_APPS, REGISTRY, PRIVATE, PLATFORMS, Facts, advertised, artifacts, check_binary,
                     choose_ports, lan, port, sha256_file, source, validate_lans)
 import panel_access
 from profile_import import load_profile, merge, enabled_ids
@@ -28,7 +28,7 @@ from profile_import import load_profile, merge, enabled_ids
 ROOT = Path(__file__).resolve().parent
 CACHE = ROOT / ".cache"
 GATEWAY = ROOT / "gateway"
-VERSION = "1.7.12"
+VERSION = "1.8.0"
 generated_password = None
 HELPER_SHA = PLATFORMS["arm64"].helper_digest
 FILTERS = [
@@ -86,6 +86,9 @@ def selected_sources(arch, apps):
             raise ValueError('Unidentified app package')
         if app.pop() in selected_apps:
             selected[key] = artifact
+    if 'netbird' in selected_apps:
+        name, url = netbird_asset(arch, NB)
+        selected[name] = (url, NB_SHA256, {'netbird':'netbird'})
     return selected
 
 
@@ -342,8 +345,8 @@ def local_payload(apps, answers, *, update=False):
         if key not in checked and not update:
             raise ValueError(f'Use the {card.name} wizard to choose services and networks')
         module, unit = ((ROOT/'gateway'/name).read_bytes() for name in APP_TEMPLATES[key])
-        # StopLiga only receives the key and final selection on stdin after installation.
-        initial = {'active': checked[key]} if not update and key != 'stopliga' else None
+        # Credentials never enter the package or the app selection record.
+        initial = {'active': checked[key]} if not update and key not in ('stopliga','netbird') else None
         config = json.dumps(initial, sort_keys=True).encode()+b'\n'
         yield key, card.version, module, unit, config
     for key, values in checked.items():
@@ -441,7 +444,8 @@ def package(destination, initial=None, address=None, panel=None, lists=None, *,
             if not 52 <= size <= 128 << 20:
                 raise ValueError(f"Unrecognized contents · {name}")
             info = tarfile.TarInfo(name)
-            info.size, info.mode = size, 0o700
+            # NetBird runs as an unprivileged user in a private bind mount.
+            info.size, info.mode = size, 0o755 if name == 'netbird' else 0o700
             binary = CheckedBinary(stream, arch, name)
             out.addfile(info, binary)
             if binary.seen != size:
@@ -479,7 +483,7 @@ def package(destination, initial=None, address=None, panel=None, lists=None, *,
             files.extend(APP_TEMPLATES['tailscale'])
             versions.append(f"Tailscale {TS}")
         for key, version, body, unit, config_json in payload:
-            versions.append(f"Local {key} {version}")
+            versions.append(f"NetBird {version}" if key=='netbird' else f"Local {key} {version}")
             add(f"local/{key}.py", body)
             add(f"local/{key}.service", unit)
             if not update:
@@ -490,7 +494,15 @@ def package(destination, initial=None, address=None, panel=None, lists=None, *,
         # Keep the original offline entry point for existing shortcuts.
         for entry in ('open', 'abrir'):
             add(entry,(GATEWAY/'open').read_bytes(),0o700)
+        # A 1.7 updater cannot stage a future app's passive templates.
+        # Keep unrelated additions usable offline until the first NetBird install.
+        omit=set()
+        if existing and 'netbird' not in selected and ROOT.name=='ui':
+            pair={'gateway/'+n for n in APP_TEMPLATES['netbird']}
+            if all(not os.path.lexists(ROOT/n) for n in pair):
+                omit=pair
         for file in menu_files():
+            if file in omit:continue
             body = (REGISTRY.local[Path(file).stem].source(ROOT) if file.startswith('apps/')
                     else (ROOT/file).read_bytes())
             add('ui/'+file,body)
@@ -869,7 +881,8 @@ def main(argv=None, connection=None):
             raise ValueError("Local services require Python 3.9 or later")
         if action == "plan":
             for key, version, *_ in local_payload(apps,settings):
-                scope = {'movistar': 'applies selected TV and phone networks until cleared or removed',
+                scope = {'netbird': 'private userspace client, local DNS and routes unchanged',
+                         'movistar': 'applies selected TV and phone networks until cleared or removed',
                          'stopliga': 'syncs affected IPs to a visible UniFi VPN policy'}.get(key, 'no network access')
                 report(("service",key),f"{REGISTRY.labels[key]} · {version} · {scope}")
         if not REGISTRY.has(apps, "adguard"):

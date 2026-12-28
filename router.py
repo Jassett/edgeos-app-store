@@ -262,10 +262,22 @@ def wizard(installed=False,add=False,new=None,*,restart_files=None):
             apps=w.addition_key('add:'+add,facts)
         # Older updaters only staged templates known to the previous catalog.
         # A first addition from the matching release fills in any missing ones.
+        required=set(w.BUNDLED_VERSIONS)
+        if apps=='netbird':required.add(apps)
         if installed and not all((ucg.ROOT/'gateway'/name).is_file()
-                                 for key in w.NETWORK_APPS for name in ucg.APP_TEMPLATES[key]):
+                                 for key in required for name in ucg.APP_TEMPLATES[key]):
+            if apps=='netbird':
+                w.heading('NetBird','SETUP')
+                w.note('This gateway needs the NetBird setup files from the matching store release.')
+                if not w.actions('Load setup'):
+                    w.resume_menu()
+                    return 'again'
             w.note('Downloading the matching setup files for this gateway upgrade.')
-            return sp.run(['bash',str(ucg.ROOT/'install.sh'),'--add',apps],check=True)
+            try:
+                return sp.run(['bash',str(ucg.ROOT/'install.sh'),'--add',apps],check=True)
+            except sp.CalledProcessError:
+                w.note('Setup stopped. Check internet access and the app status before retrying.',tone='gold')
+                return 'again'
         w.note('Existing apps keep their settings and update schedule.')
     if w.REGISTRY.has(apps,'adguard'):
         host=select_admin(facts)
@@ -278,10 +290,10 @@ def wizard(installed=False,add=False,new=None,*,restart_files=None):
     if not plan.summary(updates=not adding,ssh=[]):
         print('Canceled before installation.')
         return 'again'
-    w.stage(1,'Check '+w.REGISTRY.labels[apps]+' compatibility' if apps in w.NETWORK_APPS else 'Download, verify and test in isolation')
+    w.stage(1,'Check '+w.REGISTRY.labels[apps]+' compatibility' if apps in w.BUNDLED_VERSIONS else 'Download, verify and test in isolation')
     if w.REGISTRY.has(apps,'tailscale'):
         print('The netfilter=off message is expected. UniFi manages the firewall.',flush=True)
-    if apps not in w.NETWORK_APPS:
+    if apps not in w.BUNDLED_VERSIONS:
         run('trial',*plan.local_options,*(['--repeat'] if adding else []))
     password=secrets.token_urlsafe(21) if w.REGISTRY.has(apps,'adguard') else None
     installed_here=False
@@ -317,6 +329,8 @@ def wizard(installed=False,add=False,new=None,*,restart_files=None):
                 if after.ipv6_dns:w.ipv6_summary([])
             else:
                 w.note('Local DNS only. Client DNS is unchanged.',tone='muted')
+        elif 'netbird' in plan.steps:
+            plan.steps['netbird'].finish([])
         elif 'stopliga' in plan.steps:
             plan.steps['stopliga'].finish([])
         elif 'movistar' in plan.steps:
@@ -346,7 +360,7 @@ def verified_menu_files():
     if not manifest.is_file() or manifest.is_symlink():
         raise ValueError('Missing menu checksums. Reopen the installer.')
     pins={name:digest for digest,name in (line.split('  ',1) for line in manifest.read_text().splitlines())}
-    if 'ui/gateway/tailscale.service' in pins:
+    if 'ui/gateway/tailscale.service' in pins and 'ui/gateway/netbird.service' in pins:
         sources={name:'ui/'+name for name in ucg.menu_files()}
         for name in (*ucg.CORE_FILES,'open'):
             sources['gateway/'+name]=name

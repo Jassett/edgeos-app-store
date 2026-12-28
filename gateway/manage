@@ -34,7 +34,7 @@ lock() {
     # Never queue a deployment, network change or app operation.
     local options=(-n)
     case "${1:-}" in
-        stopliga-info|stopliga-status|movistar-info|ipv6-info|beta-on|beta-off) options=(-w 8) ;;
+        netbird-info|stopliga-info|stopliga-status|movistar-info|ipv6-info|beta-on|beta-off) options=(-w 8) ;;
     esac
     exec 9>/run/ucg-fiber.lock
     flock "${options[@]}" 9 || die 'Another operation is in progress'
@@ -49,6 +49,7 @@ EXTRAS=()
 EXTRA_UNITS=()
 has_ag() { [[ $APPS == both || "+$APPS+" == *+adguard+* ]]; }
 has_ts() { [[ $APPS == both || "+$APPS+" == *+tailscale+* ]]; }
+has_nb() { [[ "+$APPS+" == *+netbird+* ]]; }
 parse_apps() {
     local LC_ALL=C key previous='' ids
     EXTRAS=()
@@ -61,7 +62,7 @@ parse_apps() {
         previous=$key
         case "$key" in
             adguard|tailscale) ;;
-            movistar|stopliga)
+            movistar|stopliga|netbird)
                 EXTRAS+=("$key")
                 EXTRA_UNITS+=("ucgf-app-$key.service") ;;
             *)
@@ -347,6 +348,18 @@ doctor() {
     SSH_CONNECTION=${SSH_CONNECTION:-}
     if [[ $exists == 1 ]]; then preflight installed; else preflight; fi
     printf 'UCG_APPS=%s\n' "$APPS"
+    if [[ $exists == 1 ]] && has_nb; then
+        local nb=invalid
+        if [[ -f $D/apps/netbird.json && ! -L $D/apps/netbird.json ]]; then
+            case "$(<"$D/apps/netbird.json")" in
+                null) nb=unlinked ;;
+                *'"state": "ready"'*) nb=ready ;;
+                *'"state": "paused"'*) nb=paused ;;
+                *'"state": "linking"'*) nb=linking ;;
+            esac
+        fi
+        printf 'UCG_NETBIRD=%s\n' "$nb"
+    fi
     if [[ $exists == 1 && "+$APPS+" == *+stopliga+* ]]; then
         if [[ -f $D/apps/stopliga.json && ! -L $D/apps/stopliga.json && $(<"$D/apps/stopliga.json") == null ]]; then
             echo UCG_STOPLIGA=empty
@@ -510,6 +523,7 @@ check() {
             fi
             if has_ag; then log "AdGuard Home · DNS blocking verified over UDP and TCP · private dashboard HTTP 401"; fi
             if has_ts; then log "Tailscale · $backend"; fi
+            if has_nb && [[ $C == "$D/current" ]]; then python3 -IB "$C/local/netbird.py" health || return 1; fi
             if has_ag && [[ $C == "$D/current" && ( -f $D/scope || -f $D/lan.json ) ]]; then wait_rules || return 1; fi
             return 0
         fi
@@ -578,8 +592,12 @@ show() {
     if updates_needed; then
         log "Updates every 24 hours · $(systemctl is-active "$UPD" || true)"
         python3 -IB "$C/updates.py" manager-status || true
-        if has_ag || has_ts; then python3 -IB "$C/updates.py" status || true; fi
+        if has_ag || has_ts || has_nb; then python3 -IB "$C/updates.py" status || true; fi
     else log 'Automatic updates off · store and all apps'; fi
+    if has_nb; then
+        verify_files local/netbird.py netbird
+        python3 -IB "$C/local/netbird.py" status || log 'Check NetBird settings'
+    fi
     if [[ "+$APPS+" == *+movistar+* ]]; then
         log "Movistar · $(python3 -IB "$C/local/movistar.py" mode)"
         python3 -IB "$C/local/movistar.py" check || log 'Check Movistar settings and network status.'
@@ -966,6 +984,10 @@ trial() {
     [[ $(ip -o link show up | awk -F': ' '{print $2}') == lo ]] || die 'Only the loopback interface should be up'
     [[ -z $(ip -o addr show scope global) && -z $(ip -4 route) && -z $(ip -6 route show default) ]] || die 'Missing network isolation'
     log 'Temporary network verified · loopback only, no external routes'
+    if has_nb; then
+        python3 -IB "$C/local/netbird.py" trial
+        log 'NetBird · Fresh unlinked client verified'
+    fi
     apid='' tpid=''
     trap 'if [[ -n $apid ]]; then kill "$apid" 2>/dev/null || true; fi; if [[ -n $tpid ]]; then kill "$tpid" 2>/dev/null || true; fi; wait || true' EXIT
     if has_ag; then
@@ -1209,6 +1231,7 @@ startup_check() {
         local)
             [[ " ${EXTRAS[*]} " == *" $2 "* ]] || die 'Local app is not selected'
             verify_files "local/$2.py" "local/$2.service"
+            if [[ $2 == netbird ]]; then verify_files netbird; fi
             ;;
         *) die 'Unknown startup target' ;;
     esac
@@ -1409,6 +1432,10 @@ update_scope() {
         adguard) has_ag || die 'Missing AdGuard service' ;;
         tailscale) has_ts || die 'Missing Tailscale service' ;;
         both) has_ag && has_ts || die 'Missing vendor services' ;;
+        netbird|adguard+netbird|netbird+tailscale|adguard+netbird+tailscale)
+            has_nb || die 'Missing NetBird service'
+            if [[ "+$scope+" == *+adguard+* ]]; then has_ag || die 'Missing AdGuard service'; fi
+            if [[ "+$scope+" == *+tailscale+* ]]; then has_ts || die 'Missing Tailscale service'; fi ;;
         *) die 'Invalid update record' ;;
     esac
     APPS=$scope
@@ -1481,6 +1508,10 @@ restore_previous() {
     fi
     restart=$(rollback_restarts "$backup" "$prev" "$failed")
     full_selection=$APPS
+    if has_nb; then
+        python3 -IB "$D/$prev/local/netbird.py" --check "$D/apps/netbird.json" >/dev/null 2>&1 ||
+            die 'The previous manager does not support these NetBird settings. Current version kept.'
+    fi
     if [[ "+$APPS+" == *+movistar+* ]]; then
         # Older releases only understand their saved plan. Reject incompatible
         # settings before stopping any service or changing the update schedule.
@@ -1605,6 +1636,13 @@ check_local() {
         settings=$PWD/init-$key.json
         if [[ $1 == update ]]; then settings=$D/apps/$key.json; fi
         [[ -s $settings && -f $settings && ! -L $settings && -f local/$key.py && -f local/$key.service ]] || die 'Missing local component'
+        if [[ $key == netbird ]]; then
+            [[ $ARCH == arm64 && -x netbird && ! -L netbird ]] || die 'NetBird requires an ARM64 gateway and a verified client.'
+            if [[ $1 == update || $1 == trial ]]; then python3 -IB local/netbird.py --check "$settings"
+            else python3 -IB local/netbird.py install "$settings"; fi
+            log 'NetBird settings checked. No DNS or route changes.'
+            continue
+        fi
         if [[ $key == stopliga ]]; then
             python3 -IB local/stopliga.py --check "$settings"
             log 'StopLiga settings checked. No policy changes.'
@@ -1636,6 +1674,9 @@ addition_paths() {
         adguard)
             NEW_FILES=(agh ports.conf extra-lans allowed-dns lan-paused.json lan6.json ipv6-changed ipv6-deferred address panel.conf tls adguard.service adguard-memory.sha256 filter-recovery)
             NEW_UNITS=("$WEB.socket" "$WEB.service" "$LAN" "$AG") ;;
+        netbird)
+            NEW_FILES=(apps/netbird.json nb)
+            NEW_UNITS=(ucgf-app-netbird.service) ;;
         stopliga)
             NEW_FILES=(apps/stopliga.json stopliga)
             NEW_UNITS=(ucgf-app-stopliga.service) ;;
@@ -1733,6 +1774,10 @@ add_application() {
         mkdir -p "$D/apps"
         mv "init-$app.json" "$D/apps/$app.json"
         if [[ $app == stopliga ]]; then mkdir -m 700 "$D/stopliga"; fi
+        if [[ $app == netbird ]]; then
+            install -d -m 700 -o 65534 -g 65534 "$D/nb"
+            chmod 755 "$rel/netbird"
+        fi
     fi
     link_release "${rel##*/}"
     if has_ag; then "$C/AdGuardHome" --check-config -c "$D/agh/AdGuardHome.yaml" -w "$D/agh"; fi
@@ -1833,7 +1878,7 @@ deploy() {
     local key mode=$1 rel old='' seed snapshot baseline='' ts_before='' updated restart=@all
     local vendor=${4:-} full_selection=$APPS save_ag=no prior6=''
     if [[ -n $vendor ]]; then
-        [[ $mode == update && ( $vendor == adguard || $vendor == tailscale || $vendor == both ) && -n ${2:-} && -z ${3:-} ]] && marked ||
+        [[ $mode == update && ( $vendor =~ ^(adguard|tailscale|both|netbird|adguard\+netbird|netbird\+tailscale|adguard\+netbird\+tailscale)$ ) && -n ${2:-} && -z ${3:-} ]] && marked ||
             die 'Invalid app update request'
         # Determine scope from the verified differences, never from a caller's app ID.
         APPS=$(python3 -IB ./updates.py vendor-scope)
@@ -1865,6 +1910,7 @@ deploy() {
             for key in "${EXTRAS[@]}"; do
                 mv "init-$key.json" "$D/apps/$key.json"
                 if [[ $key == stopliga ]]; then mkdir -m 700 "$D/stopliga"; fi
+                if [[ $key == netbird ]]; then install -d -m 700 -o 65534 -g 65534 "$D/nb"; fi
             done
         fi
         if has_ts; then mkdir "$D/ts"; fi
@@ -1942,6 +1988,10 @@ deploy() {
             else
                 stage_binary ucg-helper no "$rel"
             fi
+        fi
+        if has_nb; then
+            stage_binary netbird no "$rel"
+            chmod 755 "$rel/netbird"
         fi
         if has_ts; then
             stage_binary tailscale "$preserve_ts" "$rel"
@@ -2212,6 +2262,12 @@ case "${1:-}" in
         fi ;;
 esac
 case "${1:-}" in
+    netbird-info|netbird-link|netbird-pause|netbird-resume|netbird-role|netbird-clear)
+        lock "$1"
+        startup_check local netbird >/dev/null
+        check_unit_files ucgf-app-netbird.service
+        cmp -s "$UNITS/ucgf-app-netbird.service" "$C/local/netbird.service" || die 'Repair NetBird first'
+        /usr/bin/python3 -IB "$C/local/netbird.py" "${1#netbird-}" ;;
     stopliga-info|stopliga-edit|stopliga-sync|stopliga-clear|stopliga-options|stopliga-status)
         lock "$1"
         startup_check local stopliga >/dev/null

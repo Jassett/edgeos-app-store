@@ -25,7 +25,7 @@ class AdditionMenu(unittest.TestCase):
     def test_only_missing_apps_are_offered(self):
         for old,new in [('adguard','tailscale'),('tailscale','adguard')]:
             data=site(old)
-            self.assertEqual(wizard.available_apps(data),[new,'movistar','stopliga'])
+            self.assertEqual(wizard.available_apps(data),[new,'movistar','stopliga','netbird'])
             with patch('builtins.input',return_value='1'),contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(wizard.choose_addition(data),new)
             data.can_add=False
@@ -36,11 +36,11 @@ class AdditionMenu(unittest.TestCase):
             data.custom=False
             data.gateway_python=False
             self.assertFalse(wizard.available_apps(data))
-        for index,app in enumerate(('movistar','stopliga'),1):
+        for index,app in enumerate(('movistar','stopliga','netbird'),1):
             with patch('builtins.input',return_value=str(index)),contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(wizard.choose_addition(site('both')),app)
-        self.assertEqual(wizard.available_apps(site('adguard+movistar+tailscale')),['stopliga'])
-        self.assertFalse(wizard.available_apps(site('adguard+movistar+stopliga+tailscale')))
+        self.assertEqual(wizard.available_apps(site('adguard+movistar+tailscale')),['stopliga','netbird'])
+        self.assertFalse(wizard.available_apps(site('adguard+movistar+netbird+stopliga+tailscale')))
         for profile in ('adguard','tailscale'):
             with patch('builtins.input',return_value='2' if profile=='adguard' else '1'),contextlib.redirect_stdout(io.StringIO()) as view:
                 wizard.main(['--demo-menu',profile])

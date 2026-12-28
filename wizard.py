@@ -25,7 +25,7 @@ import textwrap
 import ucg
 from gateway.lan import dhcp_records, probe, validate as validate_dns
 
-from compat import OS_VERSION, NETWORK_VERSION, NETWORK_APPS, REGISTRY, Registry, LocalService, SAMPLE_SERVICE, BUILTINS, beta_apps
+from compat import OS_VERSION, NETWORK_VERSION, NETWORK_APPS, BUNDLED_VERSIONS, VENDORS, REGISTRY, Registry, LocalService, SAMPLE_SERVICE, BUILTINS, beta_apps
 import selector
 
 # Dark and light 256-colour palettes, then the terminal's own basic colours.
@@ -974,6 +974,12 @@ def status_summary(output, *, failed=False):
         elif active:add('StopLiga','VPN · '+active[1],'green')
         elif policy in ('Not configured','Waiting for first check'):add('StopLiga',policy,'muted')
         else:add('StopLiga','Check VPN policy','gold')
+    nb=after('NetBird · ')
+    if nb or 'NetBird ' in versions or 'app-netbird' in services:
+        if services.get('app-netbird',('active',))[0]!='active':add('NetBird','Check service','error')
+        elif nb in ('Paused','Not linked'):add('NetBird',nb,'muted')
+        elif nb=='Connected':add('NetBird',nb,'green')
+        else:add('NetBird',nb or 'Check connection','gold')
     mode=after('· Movistar · ')
     if mode or 'Local movistar ' in versions:
         if '· Check Movistar settings and network status.' in report:mode=''
@@ -1465,7 +1471,7 @@ def initial_node():
 
 
 def vendor_updates(apps,registry=None):
-    return bool({'adguard','tailscale'}.intersection((registry or REGISTRY).members(apps)))
+    return bool(VENDORS.intersection((registry or REGISTRY).members(apps)))
 
 
 @dataclass
@@ -1888,7 +1894,148 @@ def stopliga_menu(act,ssh,facts,host):
 
 
 
-STEPS={'adguard':AdGuardStep,'tailscale':TailscaleStep,'movistar':MovistarStep,'stopliga':StopLigaStep}
+def netbird_call(ssh, action, request=None):
+    """Use stdin for the setup key, including when managing a gateway over SSH."""
+    result=sp.run(ucg.transport(ssh,[ucg.REMOTE,'netbird-'+action]),
+                  input=json.dumps(request or {}).encode(),capture_output=True,timeout=130)
+    if result.returncode:
+        reason=result.stderr.decode(errors='replace').strip()
+        if reason.startswith('NetBird · ') and reason.isprintable() and len(reason)<200:
+            raise AppMenuError(reason)
+        raise app_command_error(result.stderr,'Check NetBird in Status and diagnostics before retrying.')
+    try:
+        data=json.loads(result.stdout)
+        if isinstance(data,dict) and {'status','state','routing','revision','server'}<=data.keys():
+            return data
+    except ValueError:
+        pass
+    raise AppMenuError('Could not read the NetBird response. Check its status.')
+
+
+def netbird_key():
+    import getpass
+    import warnings
+    from gateway.netbird import setup_key
+    note('Create a one-off setup key in your NetBird dashboard → Setup Keys.')
+    note('Press Enter without a key to link later.',tone='muted')
+    with warnings.catch_warnings():
+        warnings.simplefilter('error',getpass.GetPassWarning)
+        try:
+            raw=getpass.getpass('  NetBird setup key (hidden) > ').strip()
+        except getpass.GetPassWarning:
+            raise AppMenuError('Use a private terminal with hidden input for the setup key.') from None
+    return None if raw in ('','\x1b') else setup_key(raw)
+
+
+def netbird_details(data):
+    from gateway.netbird import CLOUD
+    status=data['status']
+    detail('Connection',status,'green' if status=='Connected' else 'title')
+    if not data['server']:return
+    detail('Server','NetBird Cloud' if data['server']==CLOUD else data['server'])
+    detail('Role','Routing peer' if data['routing'] else 'Client only')
+    if data['state']=='linking':
+        note('Clear the interrupted setup before linking again.',tone='gold')
+        return
+    if status=='Connected':
+        detail('Connected peers',str(data['peers']))
+        detail('Local SOCKS5','127.0.0.1:11080 · TCP')
+    if data['routing']:
+        note('In your dashboard, assign resources or an exit node and review access policies.')
+    if data['server']==CLOUD:note('https://app.netbird.io/',tone='accent')
+
+
+@dataclass
+class NetBirdStep:
+    server: str = ''
+    routing: bool = False
+    answers: dict = field(default_factory=dict,init=False)
+
+    @classmethod
+    def collect(cls,apps,facts,host,registry,*,ssh=None,sample=None,installed=False):
+        from gateway.netbird import CLOUD, management_url
+        if facts.arch!='arm64':
+            raise SetupBlocked('NetBird requires an ARM64 gateway.')
+        note('UniFi keeps its DNS, routes and firewall. No access to gateway services.')
+        labels=['NetBird Cloud','Self-hosted server']
+        if not installed:labels.append('Link later')
+        selected=choice('Connect to',labels+['Back'])
+        if selected not in (1,2):return cls() if selected==3 and not installed else None
+        server=CLOUD
+        if selected==2:
+            note('Use the management server address with a trusted certificate.')
+            server=ask_valid('HTTPS URL','',management_url)
+        next_page()
+        heading('NetBird','ROLE')
+        note('Client only gives local software a TCP proxy on 127.0.0.1:11080.')
+        note('A routing peer can share networks or Internet access under your dashboard policies.',tone='gold')
+        role=choice('Use this gateway as',['Client only','Routing peer','Back'])
+        return cls(server,role==2) if role in (1,2) else None
+
+    def show(self):
+        from gateway.netbird import CLOUD
+        if not self.server:
+            detail('Connection','Link later · no running client')
+            return
+        detail('Server','NetBird Cloud' if self.server==CLOUD else self.server)
+        detail('Role','Routing peer' if self.routing else 'Client only')
+        if self.routing:note('Existing group policies may allow access immediately.',tone='gold')
+        note('You will need a one-off setup key.',tone='muted')
+
+    def finish(self,ssh):
+        next_page()
+        heading('NetBird','CONNECTION')
+        if self.server:
+            try:
+                key=netbird_key()
+                if key:
+                    note('Connecting to NetBird…')
+                    result=netbird_call(ssh,'link',dict(revision='',server=self.server,routing=self.routing,key=key))
+                    netbird_details(result)
+                    return
+            except (ValueError,sp.TimeoutExpired,EOFError) as exc:
+                note(str(exc) if isinstance(exc,ValueError) else 'Link not confirmed.',tone='gold')
+                note('Open NetBird to check the connection or try again.')
+                return
+        note('NetBird installed. Choose Link in its menu when ready.')
+
+
+def netbird_menu(act,ssh,facts,host):
+    heading('NetBird','CONNECTION')
+    saved=netbird_call(ssh,'info')
+    if act=='netbird-info':
+        return netbird_details(saved)
+    if act=='netbird-link':
+        if saved['state']!='unlinked':raise AppMenuError('NetBird has changed. Check its connection.')
+        step=NetBirdStep.collect('netbird',facts,host,REGISTRY,installed=True)
+        if step:
+            next_page()
+            heading('NetBird','REVIEW')
+            step.show()
+            if actions('Connect',safe_default=step.routing):return step.finish(ssh)
+        return resume_menu()
+    action=act.removeprefix('netbird-')
+    labels={'pause':'Pause','resume':'Resume','role':'Switch role','clear':'Clear local peer'}
+    if action not in labels:raise AppMenuError('Open NetBird again.')
+    netbird_details(saved)
+    if action=='role':
+        if saved['routing']:
+            note('Switch to Client only. Devices using this gateway may lose access.',tone='gold')
+        else:
+            note('Switch to Routing peer. Dashboard policies may immediately allow access to local networks or the Internet.',tone='gold')
+    elif action=='clear':
+        note('This deletes the local identity. Remove the old peer in your dashboard too.',tone='gold')
+    elif action=='pause':
+        note('Devices using this peer may lose access.',tone='gold')
+    if not actions(labels[action],safe_default=action!='resume',danger=action=='clear'):
+        return resume_menu()
+    current=netbird_call(ssh,action,{'revision':saved['revision']})
+    next_page()
+    heading('NetBird','CONNECTION')
+    netbird_details(current)
+
+
+STEPS={'adguard':AdGuardStep,'tailscale':TailscaleStep,'movistar':MovistarStep,'stopliga':StopLigaStep,'netbird':NetBirdStep}
 
 
 @dataclass
@@ -1988,7 +2135,7 @@ def preview_setup(three=False):
         'devices':{'02:00:00:00:00:01':'Laptop','02:00:00:00:00:02':'TV'}}
     plan=configure(apps,demo,'10.73.0.1',registry=registry,sample=sample)
     if plan and plan.summary(preview=True):
-        note('The gateway would apply these settings now.' if apps in NETWORK_APPS else 'On the gateway, downloads and checks would start now.')
+        note('The gateway would apply these settings now.' if apps in BUNDLED_VERSIONS else 'On the gateway, downloads and checks would start now.')
         if plan.link_name:note('You would enter your Headscale key.' if plan.advanced and plan.advanced.get('use_key')
                                else 'Tailscale would ask you to approve a private link.')
     note('Preview complete. No changes were made.')
@@ -2310,8 +2457,20 @@ def stopliga_actions(facts,can_activate):
             ('Remove configuration','stopliga-clear','')]
 
 
+def netbird_actions(facts,can_activate):
+    mode=facts.netbird_mode
+    if mode=='unlinked':return [('Link NetBird','netbird-link','')]
+    result=[('View connection','netbird-info','')]
+    if mode=='ready':
+        result.extend([('Pause NetBird','netbird-pause',''),('Change role','netbird-role','')])
+    elif mode=='paused':
+        result.append(('Resume NetBird','netbird-resume',''))
+    if mode in ('ready','paused','linking'):result.append(('Clear local peer','netbird-clear',''))
+    return result
+
+
 APP_ACTIONS={'adguard':adguard_actions,'tailscale':tailscale_actions,'movistar':movistar_actions,
-             'stopliga':stopliga_actions}
+             'stopliga':stopliga_actions,'netbird':netbird_actions}
 
 
 def app_actions(key,facts,can_activate):
@@ -2329,7 +2488,7 @@ def app_actions(key,facts,can_activate):
     if not items:
         items.append(('Status and diagnostics','status',''))
     if not facts.custom:
-        if facts.app_update and key in ('adguard','tailscale') and not facts.legacy_filter:
+        if facts.app_update and key in VENDORS and not facts.legacy_filter:
             items.append(('Check for updates','app-update',key))
         if len(installed)==1:
             items.append(('Delete '+REGISTRY.labels[key]+' and the manager','purge','DELETE'))
@@ -2427,6 +2586,10 @@ def maintenance_choice(facts,offline,can_activate):
             note('Temporary sessions only. Your installed apps stay on stable releases.',tone='muted')
         if focus==':updates' and not REGISTRY.local:
             note('Update the store first to use one schedule for all apps.',tone='muted')
+        if focus=='netbird':
+            note({'ready':'Linked','paused':'Paused','unlinked':'Not linked',
+                  'linking':'Interrupted setup · clear the local peer to retry'}.get(
+                      facts.netbird_mode,'Check the saved profile in Status and diagnostics.'))
         if focus=='stopliga':
             detail('Original project','Jonatan Castro (@jcastro)')
             note('Not configured' if facts.stopliga_mode=='empty' else 'UniFi policy · Checked every 5 minutes')
@@ -2437,7 +2600,7 @@ def maintenance_choice(facts,offline,can_activate):
                   'legacy':'The previous manager must be updated before applying settings.'}.get(
                       facts.movistar_mode,'Configured · starts automatically after a reboot.'))
         sections={}
-        groups={'stopliga-clear':'Removal','movistar-clear':'Removal','dashboard':'Dashboard','panel-access':'Dashboard','edit-dns':'DNS filtering',
+        groups={'netbird-clear':'Removal','netbird-info':'Connection','netbird-link':'Connection','stopliga-clear':'Removal','movistar-clear':'Removal','dashboard':'Dashboard','panel-access':'Dashboard','edit-dns':'DNS filtering',
                 'ipv6':'DNS filtering','activate':'DNS filtering','dns-off':'DNS filtering','ts-info':'Connection',
                 'ts':'Connection','app-update':'Updates','remove-app':'Removal',
                 'purge':'Removal','uninstall':'Removal'}
@@ -2448,7 +2611,7 @@ def maintenance_choice(facts,offline,can_activate):
         if sections:sections[len(labels)]=''
         default=next((i for i,item in enumerate(items,1) if item[1]==action),len(labels) if action else 1)
         destructive={i for i,(_,code,_) in enumerate(items,1)
-                     if code in ('purge','uninstall','removal','remove-app','dns-off','movistar-clear','stopliga-clear')}
+                     if code in ('purge','uninstall','removal','remove-app','dns-off','movistar-clear','stopliga-clear','netbird-clear')}
         if uninstall and action=='removal' and default<=len(items):
             # Canceling a confirmation returns to the list of removal options.
             index=default
@@ -2542,9 +2705,6 @@ def beta_menu(ssh,facts,action,key):
     detail('Version',release)
     note(app.description)
     note('Keep this terminal open. Test builds may be unstable.',tone='gold')
-    if key=='netbird':
-        note('Use a one-off setup key for an isolated group. Start with Client only.')
-        note('Leave your existing client running if you rely on it for access.',tone='muted')
     if not actions('Run beta',safe_default=True):
         resume_menu()
         return
@@ -2566,6 +2726,11 @@ def maintenance(ssh,run,facts,host,offline=False,dns_setup=None):
     if act=='add':return 'add:'+word
     next_page()
     if act=='betas' or act.startswith('beta-'):return beta_menu(ssh,facts,act,word)
+    if act.startswith('netbird-'):
+        try:
+            return netbird_menu(act,ssh,facts,host)
+        except (ValueError,sp.TimeoutExpired) as exc:
+            return note(str(exc) if isinstance(exc,ValueError) else 'Check NetBird before trying again.',tone='gold')
     if act.startswith('stopliga-'):
         try:
             return stopliga_menu(act,ssh,facts,host)
@@ -2671,7 +2836,7 @@ def maintenance(ssh,run,facts,host,offline=False,dns_setup=None):
         return
     if act in ('manager','app-update'):
         store=act=='manager'
-        if not store and (word not in ('adguard','tailscale') or word not in REGISTRY.members(facts.apps)):
+        if not store and (word not in VENDORS or word not in REGISTRY.members(facts.apps)):
             raise ValueError('Reopen the catalog and select an installed app.')
         name='UniFi App Store' if store else REGISTRY.labels[word]
         heading(name,'UPDATES')
@@ -2732,6 +2897,8 @@ def maintenance(ssh,run,facts,host,offline=False,dns_setup=None):
         if key not in REGISTRY.members(facts.apps) or len(REGISTRY.members(facts.apps))<2:
             raise ValueError('App selection changed. Open the catalog again.')
         note('Deletes its active data and disables rollback. Separate backups are kept.',tone='gold')
+        if key=='netbird':
+            note('Delete the corresponding peer in your NetBird dashboard after removal.')
         if key=='stopliga':
             note('The store will restore an imported policy or delete its own StopLiga policy.')
         if key in ('adguard','tailscale') and facts.legacy_filter:
@@ -2744,6 +2911,8 @@ def maintenance(ssh,run,facts,host,offline=False,dns_setup=None):
         return
     if act=='purge':
         note('This permanently deletes the manager, all listed apps, settings and local keys.',tone='gold')
+        if REGISTRY.has(facts.apps,'netbird'):
+            note('Delete the corresponding peer in your NetBird dashboard after removal.')
         if REGISTRY.has(facts.apps,'stopliga'):
             note('The store will restore an imported policy or delete its own StopLiga policy.',tone='gold')
         else:
@@ -2812,8 +2981,8 @@ def wizard(host,port,apps,ssh):
     if not plan.summary(updates=facts.gateway_python and not adding,ssh=ssh):
         print('Canceled before installation.')
         return 'again'
-    stage(1,'Check '+REGISTRY.labels[apps]+' compatibility' if apps in NETWORK_APPS else 'Download, verify and test in isolation')
-    if apps not in NETWORK_APPS:
+    stage(1,'Check '+REGISTRY.labels[apps]+' compatibility' if apps in BUNDLED_VERSIONS else 'Download, verify and test in isolation')
+    if apps not in BUNDLED_VERSIONS:
         run('trial',*plan.local_options,*(['--repeat'] if adding else []))
     stage(2,'Install and verify services')
     password=secrets.token_urlsafe(21) if REGISTRY.has(apps,'adguard') else None
@@ -2837,6 +3006,7 @@ def wizard(host,port,apps,ssh):
         plan.link(run,facts)
         ensure_link(facts,run('doctor'))
     if 'movistar' in plan.steps:plan.steps['movistar'].show()
+    if 'netbird' in plan.steps:plan.steps['netbird'].finish(ssh)
     if 'stopliga' in plan.steps:plan.steps['stopliga'].finish(ssh)
     note('Installation verified.',tone='green')
     return 'again'
@@ -2847,7 +3017,7 @@ def main(argv=None):
     if args:
         if args in (['--demo-wizard'],['--demo-wizard','3']):
             return menu_step(preview_setup,len(args)>1)
-        if args in (['--demo-menu'],['--demo-menu','adguard'],['--demo-menu','tailscale'],['--demo-menu','movistar'],['--demo-menu','stopliga']):
+        if args in (['--demo-menu'],['--demo-menu','adguard'],['--demo-menu','tailscale'],['--demo-menu','movistar'],['--demo-menu','stopliga'],['--demo-menu','netbird']):
             brand('PREVIEW',preview=True)
             profile=args[1] if len(args)>1 else 'both'
             demo=ucg.Facts('arm64',{},set(),True,apps=profile,updates=True,ts_options=True,panel_access=True,can_add=True)
@@ -2871,7 +3041,7 @@ def main(argv=None):
         if args in (['--demo'],['--demo','20']):
             return preview_catalog(len(args)>1)
         if args in (['--help'],['-h']):
-            print('Usage · setup.sh [--demo [20] | --demo-wizard [3] | --demo-panel | --demo-menu [adguard|tailscale|movistar|stopliga]]')
+            print('Usage · setup.sh [--demo [20] | --demo-wizard [3] | --demo-panel | --demo-menu [adguard|tailscale|movistar|stopliga|netbird]]')
             print('Use --demo-wizard to try the full setup without installing anything.')
             print('Use --demo-menu to choose a maintenance action without running it.')
             print('Use --demo-panel to try dashboard access settings with sample devices and networks.')

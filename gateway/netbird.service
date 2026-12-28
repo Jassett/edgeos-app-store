@@ -1,0 +1,53 @@
+# ucg-fiber-tools v1
+[Unit]
+Description=UniFi App Store - NetBird userspace client
+RequiresMountsFor=/data/ucg-fiber
+After=network.target ubnt-dpkg-restore.service
+StartLimitIntervalSec=120
+StartLimitBurst=12
+
+[Service]
+Type=exec
+# A paused or unpaired installation is active with no daemon or listeners.
+RemainAfterExit=yes
+User=65534
+Group=65534
+UMask=0077
+ExecCondition=+/data/ucg-fiber/current/manage startup local netbird
+ExecStartPre=+/usr/bin/python3 -IB /data/ucg-fiber/current/local/netbird.py startup
+LoadCredential=app.py:/data/ucg-fiber/current/local/netbird.py
+LoadCredential=settings.json:/data/ucg-fiber/apps/netbird.json
+# Only this namespace can traverse the peer state or the verified executable.
+BindReadOnlyPaths=/data/ucg-fiber/current/netbird:/run/ucgf-netbird-client
+BindPaths=/data/ucg-fiber/nb:/run/ucgf-netbird
+WorkingDirectory=/run/ucgf-netbird
+Environment=HOME=/run/ucgf-netbird NB_STATE_DIR=/run/ucgf-netbird NB_RUNTIME_DIR=/run/ucgf-netbird
+Environment=NB_USE_NETSTACK_MODE=true NB_ENABLE_LOCAL_FORWARDING=false NB_LAZY_CONN=off
+Environment=NB_SOCKS5_LISTENER_ADDRESS=127.0.0.1 NB_SOCKS5_LISTENER_PORT=11080
+Environment=NB_DISABLE_NAT_MAPPER=true NB_DISABLE_EBPF_WG_PROXY=true NB_DISABLE_SSH_CONFIG=true NB_DISABLE_SLEEP_DETECTOR=true
+Environment=GOMAXPROCS=2 GOMEMLIMIT=72MiB
+ExecStart=/usr/bin/python3 -IB %d/app.py run %d/settings.json
+Restart=on-failure
+RestartSec=10s
+TimeoutStopSec=12s
+KillMode=control-group
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+InaccessiblePaths=-/run/ucg-fiber -/run/ucgf-stopliga -/var/lib/netbird -/etc/netbird
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+MemoryMax=160M
+TasksMax=48
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

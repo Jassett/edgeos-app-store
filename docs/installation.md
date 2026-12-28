@@ -9,7 +9,7 @@ Back up UniFi first. On your local network, open **UniFi Network → Devices →
 Paste the [installer](../install.sh) command on the **gateway** and press **Enter**.
 
 ```sh
-( installer=$(curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 https://raw.githubusercontent.com/jcastro/unifi-app-store/v1.7.12/install.sh) && bash -c "$installer" )
+( installer=$(curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 https://raw.githubusercontent.com/jcastro/unifi-app-store/v1.8.0/install.sh) && bash -c "$installer" )
 ```
 
 If the line ends before `"$installer" )`, press **Ctrl+C** and paste it again.
@@ -42,6 +42,10 @@ Keep **Control server → Tailscale** or [select Headscale](tailscale.md#use-you
 ### StopLiga
 
 Connect a VPN client in UniFi, create a dedicated local API key and stop any previous StopLiga synchronizer. Choose **StopLiga**, enter the key at the hidden prompt and select your VPN. Start with one device under **Choose devices or ISP**. [Setup and migration](stopliga.md).
+
+### NetBird
+
+Choose **NetBird Cloud** or an HTTPS management server, then **Client only** or **Routing peer**. After installation, enter a one-off setup key. You can also choose **Link later**. [Connection and access policies](netbird.md).
 
 ## 3. Check and confirm
 

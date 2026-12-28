@@ -64,7 +64,7 @@ class StoreUpdates(unittest.TestCase):
                  'ui/compat.py':'old'}
         parts = ['UniFi Gateway 1.7.9','arm64']
         for key in keys:
-            if key in NETWORK:
+            if key in compat.BUNDLED_VERSIONS:
                 parts.append('Local '+key+' 0.1.0')
             else:
                 parts.append(up.KEYS[key]+'1.0.0')
@@ -103,11 +103,13 @@ class StoreUpdates(unittest.TestCase):
                 self.assertFalse(any(x.startswith(('init','apps/')) for x in files))
                 versions = up.versions((target/'versions').read_text())
                 for key in keys:
-                    if key in NETWORK:
+                    if key in compat.BUNDLED_VERSIONS:
                         self.assertEqual(versions['local:'+key],compat.BUNDLED_VERSIONS[key])
+                    if key in NETWORK:
                         for file in compat.APP_TEMPLATES[key]:
                             self.assertEqual((target/'local'/file).read_bytes(),(target/'ui/gateway'/file).read_bytes())
-                    else:
+                    if key in up.NAMES:
+                        self.assertEqual(versions[key],'1.0.0')
                         for file in up.NAMES[key]:
                             self.assertEqual((target/file).read_text(),'original binary')
                 up.inventory(installed)

@@ -15,13 +15,13 @@ from gateway import updates as up
 import wizard as w
 
 ROOT = Path(__file__).resolve().parents[1]
-APP = compat.BETA_APPS['netbird']
-NUMBER = '0.1.0-beta.1'
+APP = compat.BETA_APPS['store']
+NUMBER = '1.8.0-beta.1'
 BODY = b'temporary preview'
 PIN = hashlib.sha256(BODY).hexdigest()
 
 
-def release(number=NUMBER,key='netbird',product='NetBird'):
+def release(number=NUMBER,key='store',product='App-Store'):
     tag = key+'-v'+number
     name = 'UniFi-'+product+'-'+number+'.zip'
     check = f'{PIN}  {name}\n'.encode()
@@ -47,12 +47,12 @@ class Catalog(unittest.TestCase):
                       replace(facts,arch='arm'),replace(facts,model='UX7'),
                       replace(facts,custom=True),replace(facts,saved_only=True)):
             self.assertNotIn(':betas',w.store_actions(other,True))
-        self.assertNotIn('netbird',compat.REGISTRY.keys)
-        with self.assertRaises(ValueError):compat.REGISTRY.members('netbird')
-        self.assertNotIn('netbird',w.available_apps(facts))
+        self.assertIn('netbird',compat.REGISTRY.keys)
+        self.assertNotIn('netbird',compat.BETA_APPS)
+        self.assertIn('netbird',w.available_apps(facts))
 
     def test_two_catalogs_keep_stable_numbers_and_return_to_betas(self):
-        for flag,selection,action in [('0',0,'betas'),('1',1,'beta-store'),('1',2,'beta-netbird'),('1',3,'betas')]:
+        for flag,selection,action in [('0',0,'betas'),('1',1,'beta-store'),('1',2,'betas')]:
             facts = gateway(flag)
             with self.subTest(flag=flag,selection=selection), w.navigation(), \
                     patch.object(w.selector,'catalog',return_value=':betas') as catalog, \
@@ -66,9 +66,9 @@ class Catalog(unittest.TestCase):
                 self.assertEqual(catalog.call_args.kwargs['tools'][':automatic'],'Automatic updates · On')
                 if flag=='1':
                     self.assertEqual(choose.call_args.args,('Beta store',
-                        ['Store and installer','NetBird','Disable beta releases','Back']))
-                    if selection<3:
-                        choose.return_value=4
+                        ['Store and installer','Disable beta releases','Back']))
+                    if selection<2:
+                        choose.return_value=3
                         catalog.return_value=None
                         self.assertEqual(w.maintenance_choice(facts,True,False)[1],'exit')
                         self.assertEqual(choose.call_args.kwargs['default'],selection)
@@ -88,13 +88,13 @@ class Catalog(unittest.TestCase):
                 with self.subTest(details=details,ok=ok),redirect_stdout(io.StringIO()), \
                         patch.object(sp,'check_output',return_value=details), \
                         patch.object(w,'actions',return_value=ok) as confirm,patch.object(w.ucg,'execute') as run:
-                    w.beta_menu(ssh,gateway('1'),'beta','netbird')
+                    w.beta_menu(ssh,gateway('1'),'beta','store')
                     if details.endswith(PIN):
                         confirm.assert_called_once_with('Run beta',safe_default=True)
                     else:confirm.assert_not_called()
                     if ok and details.endswith(PIN):
                         tty=['ssh','-t',*ssh[1:]] if ssh else []
-                        run.assert_called_once_with(tty,'beta-run',('netbird',NUMBER,PIN))
+                        run.assert_called_once_with(tty,'beta-run',('store',NUMBER,PIN))
                     else:run.assert_not_called()
 
 
@@ -153,38 +153,42 @@ class Releases(unittest.TestCase):
     def test_newest_matching_beta_only_and_stable_channel_unchanged(self):
         stable=dict(tag_name='v1.7.10',prerelease=False,draft=False)
         excluded=[stable,dict(release(),draft=True),dict(release(),prerelease=False),
-                  dict(release(),tag_name='other-v0.1.0-beta.1'),release('0.2.0-beta.2'),
-                  release('0.1.0-beta.01'),release('0.1.0-beta.1/download'),release('0.1.9-rc.3')]
+                  dict(release(),tag_name='other-v1.8.0-beta.1'),release('1.9.0-beta.2'),
+                  release('1.8.0-beta.01'),release('1.8.0-beta.1/download'),release('1.8.9-rc.3')]
         self.flag.touch()
         with patch.object(up,'get',return_value=json.dumps(excluded).encode()):
             self.assertIsNone(up.beta_info(APP))
-        rows=excluded+[release('0.1.0-beta.2'),release('0.1.0-beta.10'),release()]
+        rows=excluded+[release('1.8.0-beta.2'),release('1.8.0-beta.10'),release()]
         with patch.object(up,'get',return_value=json.dumps(rows).encode()):
-            self.assertEqual(up.beta_info(APP)[0],'0.1.0-beta.10')
+            self.assertEqual(up.beta_info(APP)[0],'1.8.0-beta.10')
             self.assertEqual(up.release_info(),stable)
         with patch.object(up,'get',return_value=json.dumps([release(),release()]).encode()):
             with self.assertRaises(ValueError):up.beta_info(APP)
 
     def test_disabled_unknown_and_stale(self):
         with patch.object(up,'get') as fetch:
-            with self.assertRaises(ValueError):up.beta('beta-check','arm64','UCGFIBER','netbird')
+            with self.assertRaises(ValueError):up.beta('beta-check','arm64','UCGFIBER','store')
             self.flag.touch()
-            for model,key in [('UX7','netbird'),('UCGFIBER','other')]:
+            for model,key in [('UX7','store'),('UCGFIBER','netbird'),('UCGFIBER','other')]:
                 with self.assertRaises(ValueError):up.beta('beta-check','arm64',model,key)
             fetch.assert_not_called()
-        for rows in ([],[release('0.1.0-beta.2')],[release()]):
+        for rows in ([],[release('1.8.0-beta.2')],[release()]):
             with patch.object(up,'get',return_value=json.dumps(rows).encode()) as fetch, self.assertRaises(ValueError):
-                up.beta('beta-run','arm64','UCGFIBER','netbird',NUMBER,'a'*64)
+                up.beta('beta-run','arm64','UCGFIBER','store',NUMBER,'a'*64)
             fetch.assert_called_once_with(up.RELEASES)
 
     def test_verify_files_and_cleanup_before_and_after_sandbox(self):
         self.flag.touch()
+        original=tempfile.TemporaryDirectory
+        def scratch(*,prefix,dir):
+            self.assertEqual(dir,'/run')
+            return original(prefix=prefix,dir=self.root)
         for case in ('valid','bad-check','bad-zip','wrong-url','disabled','stopped'):
             row=release()
             if case=='wrong-url':row['assets'][0]['browser_download_url']='https://example.org/beta'
             def download(url,path=None,maximum=None):
                 if url==up.RELEASES:return json.dumps([row]).encode()
-                self.assertTrue(url.startswith('https://github.com/jcastro/unifi-app-store/releases/download/netbird-v'))
+                self.assertTrue(url.startswith('https://github.com/jcastro/unifi-app-store/releases/download/store-v'))
                 if url.endswith('.sha256'):
                     path.write_bytes(b'bad' if case=='bad-check' else f'{PIN}  {path.stem}\n'.encode())
                 else:
@@ -196,10 +200,11 @@ class Releases(unittest.TestCase):
                 if case=='stopped':raise ValueError('Stopped')
             self.flag.touch()
             with self.subTest(case=case),patch.object(up,'get',side_effect=download), \
-                    patch.object(up,'netbird_sandbox',side_effect=run) as sandbox,patch.object(up,'netbird_ready'), \
+                    patch.object(up,'store_sandbox',side_effect=run) as sandbox,patch.object(up,'store_preview_ready'), \
+                    patch.object(up.tempfile,'TemporaryDirectory',side_effect=scratch), \
                     patch.object(up.sys,'stdin',new=io.StringIO()) as stdin,patch.object(up.sys,'stdout',new=io.StringIO()) as stdout:
                 stdin.isatty=stdout.isatty=lambda:True
-                args=('beta-run','arm64','UCGFIBER','netbird',NUMBER,PIN)
+                args=('beta-run','arm64','UCGFIBER','store',NUMBER,PIN)
                 if case=='valid':up.beta(*args)
                 else:
                     with self.assertRaises(ValueError):up.beta(*args)
@@ -208,31 +213,30 @@ class Releases(unittest.TestCase):
 
     def test_only_the_sandbox_runs_the_preview(self):
         with patch.object(sp,'run',return_value=sp.CompletedProcess([],0)) as run:
-            up.netbird_sandbox(Path('/data/example/preview.zip'))
+            up.store_sandbox(Path('/data/example/preview.zip'))
         cmd=run.call_args.args[0]
         self.assertEqual(cmd[0],'systemd-run')
         self.assertEqual(cmd[-4:],['/usr/bin/python3','-IBu','/tmp/uas-test.zip','--session'])
-        for option in ('DynamicUser=yes','CapabilityBoundingSet=','MemoryMax=176M','RuntimeMaxSec=3600s',
+        for option in ('DynamicUser=yes','CapabilityBoundingSet=','MemoryMax=64M','RuntimeMaxSec=900s','PrivateNetwork=yes',
                        'ProtectSystem=strict','NoNewPrivileges=yes','--collect','--pty','--wait'):
             self.assertIn(option,cmd)
 
     def test_store_betas_are_independent_even_with_incorrect_release_flags(self):
         stable=dict(tag_name='v1.7.10',prerelease=False,draft=False)
         store=compat.BETA_APPS['store']
-        valid=release('1.7.11-beta.2','store','App-Store')
-        newer=release('1.7.11-beta.10','store','App-Store')
-        others=[release(),dict(newer,prerelease=False),dict(valid,draft=True),
-                dict(valid,tag_name='v1.7.11-beta.2'),dict(valid,tag_name='store-v1.7.11'),
-                dict(valid,tag_name='store-v1.7.12-beta.03'),dict(valid,tag_name='store-v2.0.0-beta.1')]
+        valid=release('1.8.3-beta.2','store','App-Store')
+        newer=release('1.8.3-beta.10','store','App-Store')
+        old=release('0.1.0-beta.1','netbird','NetBird')
+        others=[old,dict(newer,prerelease=False),dict(valid,draft=True),
+                dict(valid,tag_name='v1.8.3-beta.2'),dict(valid,tag_name='store-v1.8.3'),
+                dict(valid,tag_name='store-v1.8.4-beta.03'),dict(valid,tag_name='store-v2.0.0-beta.1')]
         self.flag.touch()
         with patch.object(up,'get',return_value=json.dumps(others)):
             self.assertIsNone(up.beta_info(store))
             self.assertIsNone(up.release_info())
-            self.assertEqual(up.beta_info(APP)[0],NUMBER)
-        with patch.object(up,'get',return_value=json.dumps([newer,valid,stable,release()])):
-            self.assertEqual(up.beta_info(store)[:3],('1.7.11-beta.10',PIN,'UniFi-App-Store-1.7.11-beta.10.zip'))
+        with patch.object(up,'get',return_value=json.dumps([newer,valid,stable,old])):
+            self.assertEqual(up.beta_info(store)[:3],('1.8.3-beta.10',PIN,'UniFi-App-Store-1.8.3-beta.10.zip'))
             self.assertEqual(up.release_info(),stable)
-            self.assertEqual(up.beta_info(APP)[0],NUMBER)
         with patch.object(up,'get') as fetch:
             with self.assertRaises(ValueError):up.manager('manager-preview')
             for invalid in [newer,dict(stable,prerelease=True),dict(stable,draft=True)]:
@@ -242,7 +246,7 @@ class Releases(unittest.TestCase):
 
     def test_store_preview_is_unprivileged_offline_and_cleans_up(self):
         self.flag.touch()
-        row=release('1.7.11-beta.2','store','App-Store')
+        row=release('1.8.3-beta.2','store','App-Store')
         def check(cmd,check):
             self.assertFalse(check)
             for item in ['--unit=uas-store-preview','PrivateNetwork=yes','MemoryMax=64M',
@@ -255,20 +259,19 @@ class Releases(unittest.TestCase):
             return sp.CompletedProcess(cmd,0)
         def download(url,path=None,maximum=None):
             if url==up.RELEASES:return json.dumps([row]).encode()
-            self.assertIn('/store-v1.7.11-beta.2/',url)
+            self.assertIn('/store-v1.8.3-beta.2/',url)
             path.write_bytes(f'{PIN}  {path.stem}\n'.encode() if url.endswith('.sha256') else BODY)
         original=tempfile.TemporaryDirectory
         def scratch(*,prefix,dir):
-            self.assertEqual(dir,Path('/run'))
+            self.assertEqual(dir,'/run')
             return original(prefix=prefix,dir=self.root)
         with patch.object(up.tempfile,'TemporaryDirectory',side_effect=scratch), \
                 patch.object(up,'store_preview_ready'),patch.object(up,'get',side_effect=download), \
-                patch.object(up,'netbird_sandbox') as vpn,patch.object(sp,'run',side_effect=check) as launch, \
+                patch.object(sp,'run',side_effect=check) as launch, \
                 patch.object(up.sys,'stdin') as stdin,patch.object(up.sys,'stdout') as stdout:
             stdin.isatty.return_value=stdout.isatty.return_value=True
-            up.beta('beta-run','arm64','UCGFIBER','store','1.7.11-beta.2',PIN)
+            up.beta('beta-run','arm64','UCGFIBER','store','1.8.3-beta.2',PIN)
             launch.assert_called_once()
-            vpn.assert_not_called()
         self.assertEqual(list(self.root.iterdir()),[self.store])
 
     def test_beta_archive_has_its_own_wizard_and_no_stable_entry_point(self):

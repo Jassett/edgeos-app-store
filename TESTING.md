@@ -8,6 +8,7 @@ Check [compatibility](COMPATIBILITY.md), back up UniFi and keep local access to 
 - **Tailscale** — Leave subnets and the exit node off. Sign in and [verify the device on your control server](https://github.com/jcastro/unifi-app-store/blob/main/docs/tailscale.md#check-approvals).
 - **Movistar Triple VLAN** — On a spare line, verify the VLAN 6 port before choosing TV or phone. [Check real service and removal](docs/movistar.md).
 - **StopLiga** — Select one test device and an existing VPN. Use **Sync now** and compare the reported state with the UniFi policy table. With no active blocks, a new installation should have no route.
+- **NetBird** — Use [Client only](docs/netbird.md) with a restricted group. Verify a permitted destination through the local proxy, pause, then resume and check the same peer reconnects. Test routing with a second peer on an isolated network.
 
 Confirm that [Site Manager](https://unifi.ui.com/) shows the gateway online. If you already have a restart planned, repeat the checks afterward. See [Recovery](https://github.com/jcastro/unifi-app-store/blob/main/docs/recovery.md#restore-an-installation) if an app stays offline.
 
@@ -16,6 +17,10 @@ Confirm that [Site Manager](https://unifi.ui.com/) shows the gateway online. If 
 ## Checking an upgrade
 
 Compare the same settings, routes and selected networks before and after the upgrade. Check DNS over UDP and TCP from a client throughout the change. Verify that StopLiga still uses the selected VPN. When measuring resource use, compare equal time windows under similar traffic and record filter refreshes separately.
+
+## NetBird lab
+
+On isolated Linux ARM64, two clients used a real self-hosted controller. Checks covered the local TCP proxy, IPv4 and IPv6 routing and exit access, denied destinations, policy removal, loss of the controller, restart, upgrade and removal. The lab used a private test group. NetBird Cloud account approval and existing customer policies need separate verification.
 
 ## Gateway results
 
@@ -105,10 +110,10 @@ The build also runs the test suite from the extracted ZIP. An existing ZIP for t
 | AdGuard memory | Different RAM sizes, enabled and disabled lists, cache changes, low memory, interrupted writes and recovery. Disposable Linux runners check actual cgroup limits and process continuity using a temporary isolated service. |
 | Boot recovery | Simulated firmware and storage changes, real systemd service loss and re-creation on disposable Linux runners, isolated DNS fallback, offline starts and uninstall. These checks do not replace a real firmware upgrade. |
 | Wizard | One app per run, default and advanced choices, multi-input rejection, cancellation, terminal sizes and interrupted input. |
-| Install another app | All six installation orders in the ARM64 lab, saved data, update preferences, duplicate choices, conflicting files and recovery after a failed switch or interrupted installation. Filesystem tests simulate systemd and gateway connectivity. |
+| Install another app | Selected installation orders in the ARM64 lab, saved data, update preferences, duplicate choices, conflicting files and recovery after a failed switch or interrupted installation. Filesystem tests simulate systemd and gateway connectivity. |
 | DHCP DNS check | Read-only access, tagged IPv4 pools, manual and mixed DNS, missing or external DHCP, non-default gateway IPs, single-device mode, SSH and repeat checks. |
 | Independent apps | Per-app menus and service files, DNS preferences on startup, route changes, resume and rollback, plus cancellation and upgrade checks for legacy redirects. |
-| Linux ARM64 | Verified app binaries on loopback in disposable network and process namespaces, both separately and together. DNS blocking, a positive UDP/TCP response and an unauthenticated Tailscale node. |
+| Linux ARM64 | Verified app binaries on loopback in disposable network and process namespaces, both separately and together. DNS blocking, a positive UDP/TCP response and unlinked Tailscale and NetBird clients. |
 | Dashboard | Real HTTPS helper with authorized and excluded clients on three isolated networks. Tests cover reordered sockets, missing listeners, permission failures and a launcher that exits early. |
 | Extensibility | Sample service, stable app numbers, isolated settings and removal, restricted permissions, saved configuration, restart and invalid data. |
 | Distribution | Quick start commands, incomplete downloads, links, screenshots, release metadata, ZIP contents, permissions, checksum and published assets. |

@@ -41,7 +41,7 @@ def schedule():
     components=D/'current/components'
     if components.is_file() and not components.is_symlink():
         ids=components.read_text().strip().split('+')
-        if {'adguard','tailscale','both'}.intersection(ids):
+        if {'adguard','tailscale','netbird','both'}.intersection(ids):
             jobs['apps']='last-update.json'
     now=time.time()
     delays={job:remaining(now,last(name)) for job,name in jobs.items()}
@@ -79,13 +79,13 @@ from dataclasses import dataclass
 C=D/'current'
 RETIRED_FILES={'tsdns.py','tsdns.service'}
 sys.path.insert(0,str(Path(__file__).resolve().parent/'ui'))
-from compat import PLATFORMS,check_binary,REGISTRY,APP_TEMPLATES,NETWORK_APPS,sha256_file as sha
+from compat import PLATFORMS,check_binary,REGISTRY,APP_TEMPLATES,NETWORK_APPS,netbird_asset,sha256_file as sha
 AGH_API='https://api.github.com/repos/AdguardTeam/AdGuardHome/releases/latest'
 TS_BASE='https://pkgs.tailscale.com/stable/'
 VERSION=r'(?:0|[1-9]\d{0,3})\.(?:0|[1-9]\d{0,3})\.(?:0|[1-9]\d{0,3})'
-NAMES={'adguard':('AdGuardHome',),'tailscale':('tailscale','tailscaled')}
+NAMES={'netbird':('netbird',),'adguard':('AdGuardHome',),'tailscale':('tailscale','tailscaled')}
 VENDOR_FILES=frozenset(name for binaries in NAMES.values() for name in binaries)
-KEYS={'adguard':'AdGuard Home v','tailscale':'Tailscale '}
+KEYS={'netbird':'NetBird ','adguard':'AdGuard Home v','tailscale':'Tailscale '}
 MANIFEST_LIMIT=256*1024
 
 def require(ok,why):
@@ -141,21 +141,28 @@ class Artifact:
     members:dict
 
 def metadata(app,arch):
-    if app=='adguard':
-        info=json.loads(get(AGH_API))
+    if app in ('adguard','netbird'):
+        nb = app == 'netbird'
+        endpoint = 'https://api.github.com/repos/netbirdio/netbird/releases/latest' if nb else AGH_API
+        info=json.loads(get(endpoint))
         tag=info['tag_name']
         require(tag.startswith('v') and info.get('prerelease') is False and info.get('draft') is False,
-                'No stable AdGuard Home release available')
+                'No stable '+REGISTRY.labels[app]+' release available')
         ver=tag[1:]
         version(ver)
-        filename=f'AdGuardHome_linux_{PLATFORMS[arch].agh_arch}.tar.gz'
+        if nb:
+            filename,url=netbird_asset(arch,ver)
+            members={'netbird':'netbird'}
+        else:
+            filename=f'AdGuardHome_linux_{PLATFORMS[arch].agh_arch}.tar.gz'
+            url=f'https://github.com/AdguardTeam/AdGuardHome/releases/download/{tag}/{filename}'
+            members={'AdGuardHome':'AdGuardHome/AdGuardHome'}
         asset,=[x for x in info['assets'] if x['name']==filename]
-        url=f'https://github.com/AdguardTeam/AdGuardHome/releases/download/{tag}/{filename}'
         require(asset.get('browser_download_url')==url and asset.get('state')=='uploaded',
-                'File differs from the official AdGuard Home release')
+                'File differs from the official '+REGISTRY.labels[app]+' release')
         digest=asset.get('digest') or ''
         require(digest.startswith('sha256:'),'Missing checksum published by GitHub')
-        return Artifact(app,ver,url,validate_pin(digest[7:]),{'AdGuardHome':'AdGuardHome/AdGuardHome'})
+        return Artifact(app,ver,url,validate_pin(digest[7:]),members)
     require(app=='tailscale','Unknown app')
     info=json.loads(get(TS_BASE+'?mode=json'))
     ver=info['TarballsVersion']
@@ -192,7 +199,7 @@ def unpack(artifact,arch,archive,out):
                         shutil.copyfileobj(member,f,128*1024)
                 require(dest.stat().st_size==entry.size,'Incomplete executable')
         require(len(created)==len(wanted),'Missing executable in the official package')
-        for path in created:path.chmod(0o700)
+        for path in created:path.chmod(0o755 if path.name=='netbird' else 0o700)
     except BaseException:
         for path in created:path.unlink(missing_ok=True)
         raise
@@ -262,6 +269,7 @@ def without_app(installed, app, target):
     omitted={'adguard':{'AdGuardHome','ucg-helper','adguard.service','dns.service','panel.service','panel.socket','lan.py'},
              'tailscale':{'tailscale','tailscaled','tailscale.service','ts_options.py'}}.get(
                  app,{f'local/{app}.py',f'local/{app}.service'})
+    if app=='netbird':omitted.add('netbird')
     require(omitted.issubset(files),'Incomplete app installation')
     omitted.update(RETIRED_FILES)
     retained=[name for name in files if name not in omitted]
@@ -298,7 +306,10 @@ def extend(installed, incoming, target):
         keys = set(versions(read(base,'versions')))
         require(keys == {k if k in NAMES else 'local:'+k for k in members}, 'App versions do not match selection')
         for k in members:
-            require(set(NAMES.get(k,(f'local/{k}.py',f'local/{k}.service'))).issubset(names),
+            required=set(NAMES.get(k,()))
+            if k in NETWORK_APPS or k not in NAMES:
+                required.update((f'local/{k}.py',f'local/{k}.service'))
+            require(required.issubset(names),
                     'Missing app files')
         require({'components','open','ui/install.sh','updates.py'}.issubset(names),'Update the manager before adding an app.')
     check_parts(installed,old,before)
@@ -359,9 +370,9 @@ def restart_scope(installed, target, *, separate_dns=False):
     if not a or not b:
         return '@all'
     previous, candidate = version(a[1]), version(b[1])
-    if candidate < previous or previous[:2] not in ((1,4),(1,5),(1,6),(1,7)):
+    if candidate < previous or previous[:2] not in ((1,4),(1,5),(1,6),(1,7),(1,8)):
         return '@all'
-    if previous[:2] != candidate[:2] and (previous[:2],candidate[:2]) != ((1,6),(1,7)):
+    if previous[:2] != candidate[:2] and (previous[:2],candidate[:2]) not in (((1,6),(1,7)),((1,7),(1,8))):
         return '@all'
 
     management = {'open','abrir','manage','updates.py','ts_options.py','versions','ui/gateway/manage',
@@ -386,7 +397,8 @@ def restart_scope(installed, target, *, separate_dns=False):
     restart = []
     for app in apps:
         if app in NAMES:
-            runtime = set(NAMES[app]) | set(APP_TEMPLATES[app])
+            prefix = 'local/' if app in NETWORK_APPS else ''
+            runtime = set(NAMES[app]) | {prefix + name for name in APP_TEMPLATES[app]}
             if app == 'adguard':
                 runtime.add('ucg-helper')
                 if panel in old:
@@ -475,7 +487,7 @@ def stage(current,changes,arch,target):
         unpack(artifact,arch,path,target)
         path.unlink()
         body=body.replace(key+old[artifact.app],key+artifact.release)
-        binary='AdGuardHome' if artifact.app=='adguard' else 'tailscale'
+        binary=NAMES[artifact.app][0]
         out=sp.check_output([str(target/binary),'--version' if binary=='AdGuardHome' else 'version'],
                             stderr=sp.STDOUT,timeout=12,text=True)
         require(re.search(r'(?<![0-9.])'+re.escape(artifact.release)+r'(?![0-9.-])',out),
@@ -622,74 +634,17 @@ def beta(action,arch,model,key,*expected):
     require(info and expected==info[:2],'Beta changed or withdrawn. Check again before running.')
     require(sys.stdin.isatty() and sys.stdout.isatty(),'A beta needs an interactive terminal')
     _,_,name,row=info
-    require(key in ('store','netbird'),'No sandbox for this beta')
-    ready=store_preview_ready if key=='store' else netbird_ready
-    sandbox=store_sandbox if key=='store' else netbird_sandbox
-    ready()
-    scratch=Path('/run') if key=='store' else D.parent
-    with tempfile.TemporaryDirectory(prefix='.uas-'+key+'.',dir=scratch) as tmp:
-        bundle=download_release(row,Path(tmp),name,maximum=2*1024**2 if key=='store' else 18000000)
+    require(key=='store','No sandbox for this beta')
+    store_preview_ready()
+    with tempfile.TemporaryDirectory(prefix='.uas-store.',dir='/run') as tmp:
+        bundle=download_release(row,Path(tmp),name,maximum=2*1024**2)
         # download_release checks the confirmed digest and the companion checksum.
         # Recheck the preference after any time spent downloading.
         require(beta_enabled(),'Beta releases were disabled during download')
         # Only the read-only mount can traverse the private parent directory.
         bundle.chmod(0o644)
-        ready()
-        sandbox(bundle)
-
-
-NETBIRD_UNIT='uas-netbird-preview'
-
-
-def netbird_ready():
-    """Never start a competing client in the gateway network namespace."""
-    import socket
-    require(not os.path.lexists(Path("/run")/NETBIRD_UNIT), "A preview may still be running. Do not start a second one.")
-    for comm in Path("/proc").glob("[0-9]*/comm"):
-        try:
-            live = comm.read_bytes().strip()
-        except (FileNotFoundError, ProcessLookupError, PermissionError):
-            continue
-        if live == b"netbird":
-            try:
-                local = (comm.parent / "ns/net").samefile("/proc/self/ns/net")
-            except (FileNotFoundError, ProcessLookupError):
-                continue
-            require(not local, "A NetBird client is already running. No change was made.")
-    for unit in ("netbird", NETBIRD_UNIT):
-        state = sp.run(["systemctl", "is-active", unit], capture_output=True, timeout=4, text=True)
-        require(
-            state.stdout.strip() in ("inactive", "unknown", "failed"),
-            "An existing NetBird service may be active.",
-        )
-    ram = next(
-        (
-            int(s.split()[1])
-            for s in Path("/proc/meminfo").read_text().splitlines()
-            if s.startswith("MemAvailable:")
-        ),
-        0,
-    )
-    require(
-        ram >= 280 * 1024 and shutil.disk_usage("/run").free >= 96 * 1024**2,
-        "Allow 280 MiB of available memory and 96 MiB of free space in /run.",
-    )
-    ports=(
-        ("127.0.0.1", 11080, socket.SOCK_STREAM),
-        ("0.0.0.0", 51831, socket.SOCK_DGRAM),
-        ("127.0.0.1", 15053, socket.SOCK_DGRAM),
-        ("127.0.0.1", 15053, socket.SOCK_STREAM),
-    )
-    for ip, port, kind in ports:
-        with socket.socket(socket.AF_INET, kind) as probe:
-            try:
-                if kind == socket.SOCK_STREAM:
-                    probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-                probe.bind((ip, port))
-                if kind == socket.SOCK_STREAM:
-                    probe.listen(1)
-            except OSError:
-                raise ValueError(f"Port {port} is busy. The existing listener was left alone.") from None
+        store_preview_ready()
+        store_sandbox(bundle)
 
 
 STORE_UNIT='uas-store-preview'
@@ -709,14 +664,6 @@ def store_sandbox(bundle):
     preview_session(bundle,STORE_UNIT,[
         'PrivateNetwork=yes','SystemCallFilter=~@network-io','SystemCallErrorNumber=EPERM','CPUQuota=50%',
         'MemoryMax=64M','RuntimeMaxSec=900s','InaccessiblePaths=/data -/run/ucg-fiber -/run/ucgf-stopliga -/var/lib/netbird -/etc/netbird',
-    ])
-
-
-def netbird_sandbox(bundle):
-    preview_session(bundle,NETBIRD_UNIT,[
-        'RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK',
-        'MemoryMax=176M','RuntimeMaxSec=3600s',
-        'InaccessiblePaths=-/data/ucg-fiber -/run/ucg-fiber -/run/ucgf-stopliga -/var/lib/netbird -/etc/netbird',
     ])
 
 
@@ -799,7 +746,8 @@ def stage_manager(current,archive,number,target):
     require(arch in PLATFORMS,'Unknown gateway architecture')
     apps=REGISTRY.members((current/'components').read_text().strip())
     before=(current/'versions').read_text().strip().split(' · ')
-    bundled=set(apps) & NETWORK_APPS
+    local=set(apps) & NETWORK_APPS
+    bundled=local - NAMES.keys()
     vendors=set(apps) & NAMES.keys()
     expected=vendors | {'local:'+key for key in bundled}
     installed=versions(' · '.join(before))
@@ -807,7 +755,7 @@ def stage_manager(current,archive,number,target):
             'Use a reviewed installer for custom apps')
     require(installed.keys()==expected and len(before)==len(apps)+2 and before[1]==arch,
             'App versions do not match selection')
-    local_files={'local/'+name:'gateway/'+name for key in bundled for name in APP_TEMPLATES[key]}
+    local_files={'local/'+name:'gateway/'+name for key in local for name in APP_TEMPLATES[key]}
     require(local_files.keys()=={p for p in files if p.startswith('local/')},
             'Bundled app files do not match selection')
     require(not any(target.iterdir()),'Manager staging directory is not empty')

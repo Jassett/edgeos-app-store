@@ -336,7 +336,11 @@ mkdir units ui
 ARCH=arm64
 echo arm64 > architecture
 touch on-boot versions manage SHA256SUMS updates.py updates.service open abrir
-touch tailscale tailscaled tailscale.service ts_options.py
+touch tailscale tailscaled tailscale.service ts_options.py netbird
+install(){
+    if [[ $* == "-d -m 700 -o 65534 -g 65534 $D/nb" ]]; then mkdir -m 700 "$D/nb"
+    else command install "$@"; fi
+}
 touch adguard.service dns.service panel.service panel.socket lan.py ucg-helper
 printf '#!/bin/sh\nexit 0\n' > AdGuardHome
 chmod +x AdGuardHome
@@ -385,7 +389,7 @@ else
 fi
 '''
         import itertools
-        for app in (ucg.REGISTRY.encode(keys) for n in range(1,5)
+        for app in (ucg.REGISTRY.encode(keys) for n in range(1,len(ucg.REGISTRY.keys)+1)
                     for keys in itertools.combinations(ucg.REGISTRY.keys,n)):
             with self.subTest(app=app):
                 self.check_script('APPS='+app+'; FAIL=no\n'+script)

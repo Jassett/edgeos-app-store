@@ -2,6 +2,7 @@
 from pathlib import Path
 import os
 import platform
+import shutil
 import subprocess as sp
 import sys
 import tarfile
@@ -22,8 +23,9 @@ def trial(profile, arch, directory, *, existing=None):
     ucg.package(archive, first, arch=arch, apps=profile, existing=existing)
     with tarfile.open(archive) as bundle:
         bundle.extractall(base, filter='data')
+    archive.unlink()
     sp.run(['sha256sum', '-c', '--quiet', 'SHA256SUMS'], cwd=base, check=True)
-    for name, owner in (('AdGuardHome', 'adguard'), ('tailscaled', 'tailscale'), ('tailscale', 'tailscale')):
+    for name, owner in (('AdGuardHome', 'adguard'), ('tailscaled', 'tailscale'), ('tailscale', 'tailscale'), ('netbird', 'netbird')):
         if (base / name).is_file() != (owner in selected):
             raise RuntimeError(f'{profile} · incorrect selection of {name}')
     # Only the namespace setup needs privileges. Drop them before starting any binary.
@@ -33,7 +35,7 @@ def trial(profile, arch, directory, *, existing=None):
         original = directory / existing
         if updates.extend(original,base,target) != 'both':
             raise RuntimeError('Expected both applications after addition')
-        for app in updates.NAMES:
+        for app in ucg.REGISTRY.members('both'):
             source = original if app == existing else base
             for name in updates.NAMES[app]:
                 if updates.sha(source/name) != updates.sha(target/name):
@@ -41,6 +43,7 @@ def trial(profile, arch, directory, *, existing=None):
         # Run the merged release with an isolated, deterministic test config.
         (target/'init.yaml').write_bytes(ucg.config(ucg.credentials(True),trial=True))
         updates.inventory(target)
+        shutil.rmtree(base)
         base=target
         selected=ucg.REGISTRY.members('both')
     # Killing its PID 1 also disposes of a leftover child on timeout.
@@ -88,11 +91,15 @@ def trial(profile, arch, directory, *, existing=None):
     expected = ['loopback only', 'Test complete without registration or LAN rules']
     if 'adguard' in selected:
         expected += ['DNS blocking verified over UDP and TCP', 'HTTP 401', 'Local DNS response 192.0.2.123 verified']
+    if 'netbird' in selected:
+        expected.append('NetBird · Fresh unlinked client verified')
     if 'tailscale' in selected:
         expected.append('Tailscale · NeedsLogin')
     for line in expected:
         if line not in run.stdout:
             raise RuntimeError(f'{profile} · missing check for {line}')
+    if existing or profile not in ('adguard','tailscale'):
+        shutil.rmtree(base)
 
 
 if __name__ == '__main__':
@@ -101,7 +108,10 @@ if __name__ == '__main__':
     arch = {'x86_64': 'amd64', 'aarch64': 'arm64'}[platform.machine()]
     with tempfile.TemporaryDirectory(prefix='uas-', dir='/tmp') as tmp:
         ucg.CACHE = Path(tmp) / 'cache'
-        for profile in ('adguard', 'tailscale', 'both'):
+        profiles = ['adguard', 'tailscale', 'both']
+        if arch == 'arm64':
+            profiles.extend(['netbird', 'adguard+netbird+tailscale'])
+        for profile in profiles:
             print(f'::group::{profile} · {arch}', flush=True)
             try:
                 trial(profile, arch, Path(tmp))

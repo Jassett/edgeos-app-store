@@ -5,6 +5,7 @@
 | Install my first app | [Open Debug and run the installer](installation.md) |
 | Block ads | [Set up AdGuard Home](installation.md#adguard-home) · [Test DNS](installation.md#check-dns-before-changing-dhcp) |
 | Connect remotely | [Set up Tailscale or Headscale](tailscale.md) |
+| Connect to NetBird | [Choose a server and role](netbird.md) |
 | Set up Movistar TV or phone | [Configure or remove Triple VLAN](movistar.md) · Experimental |
 | Route affected IPs through my VPN | [Set up StopLiga](stopliga.md) |
 | Manage apps | [Add or remove apps](maintenance.md) · [Update](maintenance.md#update-the-manager) · [Restrict dashboard access](maintenance.md#change-dashboard-access) |
@@ -14,13 +15,13 @@
 
 ## Try it without a gateway
 
-Extract the [release ZIP](https://github.com/jcastro/unifi-app-store/releases/tag/v1.7.12). In that folder, run this with Python 3.9 or later installed.
+Extract the [release ZIP](https://github.com/jcastro/unifi-app-store/releases/tag/v1.8.0). In that folder, run this with Python 3.9 or later installed.
 
 ```sh
 sh setup.sh --demo-wizard
 ```
 
-Choose **1** for AdGuard Home, **2** for Tailscale, **3** for Movistar Triple VLAN or **4** for StopLiga. The preview uses sample data and stops before installation.
+Choose **1** for AdGuard Home, **2** for Tailscale, **3** for Movistar Triple VLAN, **4** for StopLiga or **5** for NetBird. The preview uses sample data and stops before installation.
 
 <details>
 <summary>More previews</summary>

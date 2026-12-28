@@ -20,6 +20,7 @@ FILES = """
 Install.command Copy-Command.command command.py install.sh setup.sh wizard.py selector.py install-gateway.sh router.py gateway/open gateway/updates.py gateway/updates.service UCG-Fiber.command compat.py ucg.py profile_import.py panel_access.py
 gateway/movistar.py gateway/movistar.service docs/movistar.md tests/test_movistar.py
 gateway/stopliga.py gateway/stopliga.service docs/stopliga.md tests/test_stopliga.py
+gateway/netbird.py gateway/netbird.service docs/netbird.md tests/test_netbird.py
 gateway/local.service examples/summary.py gateway/__init__.py gateway/manage gateway/adguard.service gateway/dns.service gateway/tailscale.service gateway/panel.service gateway/panel.socket gateway/on-boot gateway/exercise gateway/lan.py gateway/ts_options.py
 helper/main.go helper/LICENSE-Go helper/ucg-amd64 helper/ucg-arm helper/ucg-arm64
 tools/build_package.py
@@ -132,7 +133,7 @@ def build_beta(root, temp, iteration):
     require(re.fullmatch(r'[1-9][0-9]{0,3}',iteration), 'Invalid beta iteration')
     name,source=collect(root)
     target=temp/(name+'-beta.'+iteration+'.zip')
-    names='wizard.py selector.py compat.py panel_access.py profile_import.py ucg.py router.py gateway/__init__.py gateway/lan.py gateway/ts_options.py gateway/movistar.py gateway/stopliga.py'.split()
+    names='wizard.py selector.py compat.py panel_access.py profile_import.py ucg.py router.py gateway/__init__.py gateway/lan.py gateway/ts_options.py gateway/movistar.py gateway/stopliga.py gateway/netbird.py'.split()
     files={key:source[key] for key in names}
     files['__main__.py']=b"""import os, sys
 if sys.argv[1:]!=['--session'] or os.geteuid()==0:

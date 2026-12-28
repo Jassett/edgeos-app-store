@@ -10,7 +10,7 @@ If the name is taken, the gateway is read-only or you have an older version, run
 
 ## Add another app
 
-Choose an **Available** app, review its settings and select **Install**. The local menu sets up one app at a time. Existing apps keep running. AdGuard Home and Tailscale downloads need internet access.
+Choose an **Available** app, review its settings and select **Install**. The local menu sets up one app at a time. Existing apps keep running. AdGuard Home, Tailscale and NetBird downloads need internet access.
 
 ![Add an app](screenshots/add.png)
 
@@ -34,7 +34,7 @@ On UniFi Debug consoles that report no size, the menu measures the screen when i
 | Check routes | [Tailscale](screenshots/tailscale-menu.png) → **View status and advertised routes** |
 | Check TV and phone setup | [Movistar Triple VLAN](movistar.md) → **Check network setup** |
 | Check the VPN policy | [StopLiga](stopliga.md) → **View policy and status** or **Sync now** |
-| Update one app | **AdGuard Home** or **Tailscale** → **Check for updates** → **Update** |
+| Update one app | **AdGuard Home**, **Tailscale** or **NetBird** → **Check for updates** → **Update** |
 | Switch daily software updates on or off | **Preferences → Automatic updates → Enable** or **Disable** |
 
 The UniFi cloud checks test connectivity. Confirm the site in [Site Manager](https://unifi.ui.com/).
@@ -60,11 +60,8 @@ Keep a management device on the list. Reserve its IP and test from both allowed 
 On a UCG Fiber, open `unifistore` and choose **Preferences → Beta releases → Enable**. This opens a separate menu. Select a preview to check GitHub, then choose **Run beta** or **Cancel**. If no compatible release exists, nothing runs.
 
 - **Store and installer** runs a separate copy of the wizard for up to 15 minutes. It uses sample networks and has no network access. Even if you confirm installation, your gateway stays unchanged.
-- **NetBird** can connect to a real test network for up to 60 minutes. It does not replace an installed client.
 
-Use **Client only** first, with a one-off setup key for an isolated test group. If an existing NetBird client provides your access, leave it running and skip the test. The preview refuses to replace it. **Routing peer** can grant access through the gateway. [Read the test guide](https://github.com/jcastro/unifi-app-store/releases/tag/netbird-v0.1.0-beta.1) before trying it.
-
-Keep the terminal open. Choose **Stop and remove** and delete the test peer in NetBird. The temporary client expires after 60 minutes. A disconnected terminal may leave it running until then. To end the test early, run `systemctl stop uas-netbird-preview.service` in another administrator terminal.
+[NetBird](netbird.md) is in the regular catalog. End any old test session before installing it.
 
 Press **Esc** to return to the stable store. Choose **Preferences → Beta releases → Disable beta releases** to turn previews off. This preference does not stop a running session. Beta releases are off by default. They do not replace the store or appear in installed app profiles.
 
@@ -72,10 +69,10 @@ Press **Esc** to return to the stable store. Choose **Preferences → Beta relea
 
 Open `unifistore` and choose **Preferences → Automatic updates**. Select **Enable** or **Disable**. The menu refreshes and shows the saved setting for the store and all installed apps.
 
-- **On** (default for new installations) checks for and installs verified stable releases every 24 hours. StopLiga and Movistar ship with the store. AdGuard Home and Tailscale come from their vendors. Major version changes require review.
+- **On** (default for new installations) checks for and installs verified stable releases every 24 hours. StopLiga and Movistar ship with the store. AdGuard Home, Tailscale and NetBird come from their vendors. Major version changes require review.
 - **Off** keeps manual updates available. DNS filtering, AdGuard list refreshes, StopLiga policy checks and offline recovery keep working.
 - **Upgrading from 1.7.7 or earlier** with StopLiga or Movistar requires one run of [Quick start](../README.md#quick-start) and **Updates → Update and keep selected apps and data**. If the old settings differed, automatic updates start off. Choose **Enable** to opt in. Adding an app or running Repair keeps the current setting.
-- **Manual update** — Choose **Maintenance → Check for store updates → Update**. For AdGuard Home or Tailscale, choose the app and select **Check for updates**.
+- **Manual update** — Choose **Maintenance → Check for store updates → Update**. For AdGuard Home, Tailscale or NetBird, choose the app and select **Check for updates**.
 
 The installer verifies the package before stopping services. Changes to the menu alone keep apps running. An app restart may briefly interrupt service. UniFi can answer DNS queries without filtering while AdGuard restarts. Check DNS, the dashboard, Tailscale and Site Manager afterward.
 

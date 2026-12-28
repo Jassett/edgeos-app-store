@@ -2,9 +2,9 @@
 
 Install **one app at a time** on your UniFi gateway. Already installed? [Update from the menu](#update-unifi-app-store).
 
-[1.7.12 · Stable](https://github.com/jcastro/unifi-app-store/releases/tag/v1.7.12)  [![Installer checks](https://github.com/jcastro/unifi-app-store/actions/workflows/checks.yml/badge.svg?branch=main&event=push)](https://github.com/jcastro/unifi-app-store/actions/workflows/checks.yml)
+[1.8.0 · Stable](https://github.com/jcastro/unifi-app-store/releases/tag/v1.8.0)  [![Installer checks](https://github.com/jcastro/unifi-app-store/actions/workflows/checks.yml/badge.svg?branch=main&event=push)](https://github.com/jcastro/unifi-app-store/actions/workflows/checks.yml)
 
-![UniFi App Store terminal tour showing the four apps, DNS network selection, Tailscale sharing and automatic updates](https://raw.githubusercontent.com/jcastro/unifi-app-store/main/docs/screenshots/menu-tour.gif)
+![UniFi App Store terminal tour showing the catalog, DNS network selection, Tailscale sharing and automatic updates](https://raw.githubusercontent.com/jcastro/unifi-app-store/main/docs/screenshots/menu-tour.gif)
 
 ## Quick start
 
@@ -15,7 +15,7 @@ Back up UniFi and [check compatibility](COMPATIBILITY.md) first. UniFi Network m
 **2.** Paste this command and press **Enter**.
 
 ```sh
-( installer=$(curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 https://raw.githubusercontent.com/jcastro/unifi-app-store/v1.7.12/install.sh) && bash -c "$installer" )
+( installer=$(curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 https://raw.githubusercontent.com/jcastro/unifi-app-store/v1.8.0/install.sh) && bash -c "$installer" )
 ```
 
 **3.** Choose an app, review its options and select **Continue → Install**.
@@ -41,7 +41,7 @@ The Express 7 passed isolated tests only.
 
 Both updates kept the store and app settings. [Test results and downtime](TESTING.md#ucg-fiber-results) · [Recovery guide](docs/recovery.md#after-a-restart-or-firmware-upgrade)
 
-## Catalog · 4 apps available
+## Catalog · 5 apps available
 
 | App | Type | Getting started |
 | --- | --- | --- |
@@ -49,6 +49,7 @@ Both updates kept the store and app settings. [Test results and downtime](TESTIN
 | 🔗 [Tailscale](https://github.com/jcastro/unifi-app-store/blob/main/docs/tailscale.md) | VPN | Use Tailscale or your own Headscale server. Subnets and exit node are optional. |
 | 📺 [Movistar Triple VLAN](docs/movistar.md) | ISP | **Experimental · Spain.** Requires Movistar Internet on VLAN 6. Choose TV, phone or both. |
 | 🔀 [StopLiga](docs/stopliga.md) | VPN | Send affected IPs through an existing UniFi VPN. Requires a local UniFi API key. |
+| 🌐 [NetBird](docs/netbird.md) | VPN | Choose NetBird Cloud or your own server. Start with **Client only** or share resources as a routing peer. |
 
 Select an installed app to manage its settings or remove it.
 
@@ -70,7 +71,7 @@ If the shortcut is unavailable, run `/data/ucg-fiber/current/open`.
 
 - **Turn updates on or off** — Choose **Preferences → Automatic updates → Enable** or **Disable**. One switch covers the store and all installed apps.
 - **Try a beta** on a UCG Fiber. Choose **Preferences → Beta releases → Enable**. The [beta store](docs/maintenance.md#try-a-beta) is separate. Automatic updates stay on stable releases.
-- **Update now** — Choose **Maintenance → Check for store updates → Update**. StopLiga and Movistar update with the store. To update AdGuard Home or Tailscale now, open the app and choose **Check for updates**.
+- **Update now** — Choose **Maintenance → Check for store updates → Update**. StopLiga and Movistar update with the store. To update AdGuard Home, Tailscale or NetBird now, open the app and choose **Check for updates**.
 - **Coming from 1.7.7 or earlier with StopLiga or Movistar?** Run [Quick start](#quick-start) once and choose **Updates → Update and keep selected apps and data**. If the two old settings differed, enable automatic updates after upgrading.
 
 Your apps and settings stay in place. Services may restart briefly. [See the update menu](https://github.com/jcastro/unifi-app-store/blob/main/docs/maintenance.md#update-the-manager).

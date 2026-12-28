@@ -7,6 +7,9 @@ import ipaddress
 import re
 
 TS = "1.106.6"
+NB = "0.86.1"
+NB_SHA256 = "7715a3e396af81231412bfe63dbbd5ce6d1121532b8a56d0302f8a811da5b065"
+VENDORS = frozenset(('adguard', 'tailscale', 'netbird'))
 AGH = "v1.0.3"
 # The updater reads this JSON line without importing downloaded code.
 BUNDLED_VERSIONS = {"movistar": "0.2.5", "stopliga": "0.1.6"}
@@ -16,6 +19,7 @@ APP_TEMPLATES = {
     'tailscale': ('tailscale.service', 'ts_options.py'),
     'movistar': ('movistar.py', 'movistar.service'),
     'stopliga': ('stopliga.py', 'stopliga.service'),
+    'netbird': ('netbird.py', 'netbird.service'),
 }
 # Reference versions for display and the 1.4 updater protocol, never a runtime gate.
 OS_VERSION = "6.0.19"
@@ -40,12 +44,12 @@ BUILTINS = (
     App('tailscale', 'Tailscale', 'VPN', TS, 'Connect to your home network remotely using Tailscale.'),
     App('movistar', 'Movistar Triple VLAN', 'ISP', BUNDLED_VERSIONS['movistar'], 'TV and phone for Spain. Based on research by Heriberto (@ghosthvj).'),
     App('stopliga', 'StopLiga', 'VPN', BUNDLED_VERSIONS['stopliga'], 'Route affected IPs via a UniFi VPN. By Jonatan Castro (@jcastro).'),
+    App('netbird', 'NetBird', 'VPN', NB, 'Connect to NetBird Cloud or a self-hosted server.'),
 )
 # Temporary previews are never members of an installed profile. Only reviewed
 # app IDs can discover new builds in their supported release series.
 BETA_APPS = {
-    'store': App('store', 'Store and installer', 'Store', '1.7', 'Try a separate copy of the setup wizard with sample devices. No network or live settings.'),
-    'netbird': App('netbird', 'NetBird', 'VPN', '0.1', 'Try a temporary VPN client or routing peer for up to 60 minutes.'),
+    'store': App('store', 'Store and installer', 'Store', '1.8', 'Try a separate copy of the setup wizard with sample devices. No network or live settings.'),
 }
 
 
@@ -55,7 +59,7 @@ def beta_apps(arch, model):
     return {}
 
 
-NETWORK_APPS = frozenset(BUNDLED_VERSIONS)
+NETWORK_APPS = frozenset(BUNDLED_VERSIONS) | {'netbird'}
 BUNDLES = {'both': ('adguard', 'tailscale')}
 DEFAULT_PROFILE = 'both'
 
@@ -205,6 +209,10 @@ class Registry:
         if not isinstance(answers, dict) or answers.keys() - set(selected):
             raise ValueError('Settings supplied for an unselected app.')
         result = {k: self.local[k].settings(answers.get(k, {})) for k in selected if k in self.local}
+        if 'netbird' in selected:
+            if answers.get('netbird', {}) != {}:
+                raise ValueError('Link NetBird from the private prompt after installation.')
+            result['netbird'] = {}
         if 'movistar' in answers:
             from gateway.movistar import validate
             result['movistar'] = validate(answers['movistar'])
@@ -261,6 +269,13 @@ PLATFORMS = {
         "ea9d0c86cc5018233ad4a0669e0ddda5de9b38c97d86782ff59cbfee04d620fc",
         "bcd6585d1b5a63be61ca8fab9f106ebf5330268a8051c5e03e8d99cd90c280c5"),
 }
+
+
+def netbird_asset(arch, version):
+    if arch != 'arm64':
+        raise ValueError('NetBird requires an ARM64 gateway.')
+    name = f'netbird_{version}_linux_arm64.tar.gz'
+    return name, f'https://github.com/netbirdio/netbird/releases/download/v{version}/{name}'
 
 
 def artifacts(arch):
@@ -387,6 +402,7 @@ class Facts:
     model: str = ''
     beta_releases: bool | None = None  # Older managers do not support this preference.
     ipv6_dns: bool = False
+    netbird_mode: str = 'unlinked'
 
     @property
     def automatic(self):
@@ -453,6 +469,7 @@ class Facts:
                    unified_updates=values("UNIFIED_UPDATES")==["1"],
                    model=values("MODEL")[0] if len(values("MODEL"))==1 else "",
                    ipv6_dns=values("IPV6_DNS")==["1"],
+                   netbird_mode=(values("NETBIRD") or ["unlinked"])[0],
                    beta_releases={("0",):False, ("1",):True}.get(tuple(values("BETA_RELEASES"))))
 
     def resolve(self, value, host):

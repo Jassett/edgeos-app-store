@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.8.0](https://github.com/jcastro/unifi-app-store/releases/tag/v1.8.0) · 2026-12-28
+
+**NetBird joins the stable catalog**
+
+- Install [NetBird](https://github.com/jcastro/unifi-app-store/blob/v1.8.0/docs/netbird.md) on ARM64 gateways. Choose NetBird Cloud or a self-hosted HTTPS server, then enter a one-off setup key or link later.
+- Start with a local TCP proxy or choose **Routing peer** for networks and exit access managed in your NetBird dashboard. UniFi keeps its DNS, routes and firewall rules.
+- View the connection, pause, resume, switch roles, update or remove NetBird from its own menu. The local identity survives restarts.
+- Choose **Maintenance → Check for store updates → Update**. Existing installations keep their apps and settings. NetBird only starts if you install and link it.
+
 ## [1.7.12](https://github.com/jcastro/unifi-app-store/releases/tag/v1.7.12) · 2026-12-28
 
 **Use your own Headscale server with Tailscale**
