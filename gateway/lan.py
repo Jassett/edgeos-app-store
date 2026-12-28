@@ -1036,10 +1036,12 @@ def memory_policy(action):
             print(f'  Running limit {actual} MiB · Estimated need {wanted} MiB')
         else:print('Warning · No active AdGuard memory limit detected.')
         if missing:print(f'  Pending downloads {missing} · Estimate is provisional.')
-        if wanted>budget:
+        if wanted>budget and (not actual or actual<wanted):
             print('Warning · Limited RAM for list reloads. Review large or overlapping filters.')
-        elif actual and actual+32<=wanted:
+        elif actual and actual<wanted:
             print('  Review the limit again after the next automatic check.')
+        elif wanted>budget:
+            print('  Running limit covers the estimate. Less spare RAM is available right now.')
         if current and actual and current!=actual:
             print(f'  Saved limit {current} MiB · Check again after the next service start.')
         return
@@ -1057,7 +1059,11 @@ def memory_policy(action):
         return
     # Do not shrink a running cgroup. A single busy interval must never cause
     # an OOM kill. Ignore small changes and leave the Go target for the next start.
-    if current is not None and (running or actual is not None) and budget<current+32:return
+    if current is not None and (running or actual is not None) and budget<current+32:
+        # A final 16 MiB step can otherwise remain stuck indefinitely. Only
+        # complete it for a verified live limit with room for the full estimate.
+        if not (running and actual==current and current+16==budget==wanted
+                and pressure_ok()):return
     if actual and 192<=actual<=1024 and (actual==DEFAULT_CAP or actual%16==0):
         budget=max(budget,actual)
     candidate=memory_unit(base,budget)
@@ -1456,7 +1462,7 @@ def review_headroom(root,actual,total,available,anon,near):
         if not near or actual!=normal:return
         _,target=memory_plan(total,available,anon,CACHE_MAX,0)
         target=min(target,normal+64)
-        if target<normal+32:return
+        if target<normal+16:return
         write_private(state,json.dumps([normal,target]).encode())
     props=dict(line.split('=',1) for line in command('systemctl','show','-p',
         'ActiveState,ControlGroup,FragmentPath,DropInPaths,NeedDaemonReload',AG_UNIT.name).splitlines())

@@ -35,6 +35,12 @@ Test from another device on mobile data. Check LAN access and [Site Manager](htt
 
 **Pause** disconnects the node but keeps its identity. To stop sharing permanently, withdraw routes and disable incoming connections.
 
+## Ping through the gateway
+
+On gateways that deny unprivileged ping, a private socket can start a short-lived echo helper. Only the helper gets the raw socket capability. It checks numeric unicast addresses, runs up to four pings at once and accepts up to eight per second. It exits after five idle seconds. No network listener, firewall change or system-wide ping setting is needed.
+
+This requires systemd socket activation, `ping` and `socat`. If unavailable, routed ping may fail even when ordinary connections work. Check a service on the destination as well.
+
 ## DNS
 
 Manage DNS in the [Tailscale admin console](https://login.tailscale.com/admin/dns). Local AdGuard selections apply only to local traffic. The installer leaves Tailscale DNS unchanged. Tailscale SSH and importing routes stay off.

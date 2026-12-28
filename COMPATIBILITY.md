@@ -1,4 +1,4 @@
-# Gateway compatibility · 1.7.10
+# Gateway compatibility · 1.7.11
 
 The installer checks each gateway’s capabilities before making changes.
 
@@ -34,14 +34,14 @@ AdGuard sizes its memory limit automatically. Open **Status and diagnostics → 
 ### How AdGuard uses memory
 
 - Setup checks total and available RAM, the parent service limit and the size of enabled blocklists, allowlists and custom rules. Undownloaded lists get a provisional estimate. Disabled lists and swap do not add to the budget.
-- The existing five-minute recovery check also considers AdGuard's current memory use. It can raise the limit in steps of at least 32 MiB without restarting the service. Smaller limits wait until AdGuard is stopped and the manager sets up its unit again. The Go memory target takes effect at the next start. A limit does not reserve RAM.
+- The existing five-minute recovery check also considers AdGuard's current memory use. It can raise the limit without restarting the service. Increments normally start at 32 MiB. A final 16 MiB step requires a verified live limit, low memory pressure and enough RAM for the entire estimate. Smaller limits wait until AdGuard is stopped and the manager sets up its unit again. The Go memory target takes effect at the next start. A limit does not reserve RAM.
 - On gateways where a systemd reload leaves the old limit active, the manager checks the running service and raises only its verified previous limit. If this fails, the saved and running limits appear separately in **Status and diagnostics → Details**. A later check retries when enough RAM is available. The first download of a large list may finish before that check.
 - On supported systems the estimate leaves room for UniFi and other apps. A new install needs at least 192 MiB for AdGuard after that allowance. The ceiling is normally one fifth of total RAM, up to 1 GiB. If the controller or configuration cannot be read, setup uses the previous 230 MiB limit. Enforcement depends on the gateway's memory controller.
 - List sizes are an estimate. A large import can exceed the current limit before the next check. If a warning appears, review large or overlapping lists in AdGuard. The manager never edits your list selection.
 
 ### Scheduled filter updates
 
-- The five-minute check looks for lists due in the next 2–15 minutes. It can temporarily add up to 64 MiB for native refreshes. After 90 minutes it returns to the saved limit once usage is low and swap is negligible.
+- The five-minute check looks for lists due in the next 2–15 minutes. It can temporarily add 16–64 MiB for native refreshes. After 90 minutes it returns to the saved limit once usage is low and swap is negligible.
 - Large sets (about 21 MiB or 918,000 lines) and sets of at least 14 MiB above the available reload budget qualify for staging. The manager downloads due lists to a private directory, checks for incomplete or unusually large changes, then restarts only AdGuard to load changed files. There can be a short period of unfiltered DNS. Keep native DNS working.
 - Two failed startup checks trigger a cache rollback. Interrupted swaps are checked at recovery. **Status and diagnostics → Details** reports a rollback. The manager never edits the dashboard's list selection or schedule.
 - This optimization requires enabled lists exclusively from the official AdGuard Hostlists Registry, sufficient free storage, low memory pressure, and Linux atomic directory exchange. Limits are 256 lists, 32 MiB per file, 128 MiB total. Manual updates, other sources and missed or deferred checks use the built-in AdGuard updater. Its normal schedule remains active, so a memory spike is still possible.

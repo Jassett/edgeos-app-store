@@ -8,6 +8,10 @@ StartLimitIntervalSec=0
 [Service]
 # ubnt-device-info checks /etc writability. Run only the version check outside ProtectSystem.
 ExecCondition=+/data/ucg-fiber/current/manage startup tailscale
+# Optional local echo support. Missing tools must never prevent node startup.
+ExecStartPre=-/usr/bin/python3 -IBS /data/ucg-fiber/current/ts_options.py prepare-echo
+ExecStopPost=-/usr/bin/python3 -IBS /data/ucg-fiber/current/ts_options.py stop-echo
+Environment=PATH=/run/ucg-fiber/echo-bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 Type=simple
 WorkingDirectory=/data/ucg-fiber/ts
 ExecStart=/data/ucg-fiber/current/tailscaled --tun=userspace-networking --state=/data/ucg-fiber/ts/tailscaled.state --statedir=/data/ucg-fiber/ts --socket=/run/ucg-fiber/ts.sock --port=0 --no-logs-no-support

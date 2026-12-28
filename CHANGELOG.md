@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.7.11](https://github.com/jcastro/unifi-app-store/releases/tag/v1.7.11) · 2026-12-28
+
+**AdGuard reload headroom and Tailscale ping**
+
+- AdGuard can now take a final 16 MiB step when the full estimate fits and memory pressure is low. The existing reserve for UniFi stays in place. Scheduled refreshes can also use smaller temporary increases.
+- On supported gateways that restrict unprivileged ping, Tailscale can check reachable hosts through a private, on-demand echo helper. The node keeps its existing permissions.
+- Update from 1.7.10 under **Maintenance → Check for store updates**. Tailscale and the DNS watcher may briefly restart. App settings are preserved.
+
 ## [1.7.10](https://github.com/jcastro/unifi-app-store/releases/tag/v1.7.10) · 2026-12-26
 
 **Movistar Triple VLAN now explains why setup cannot continue**

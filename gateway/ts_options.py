@@ -246,9 +246,124 @@ def change(action,*args):
             raise ValueError('Changes unconfirmed. Previous settings restored.') from err
     print('Tailscale settings verified.')
 
+# Linux userspace routing invokes "ping -c 1 -W 3 <IP>". Some gateways
+# disallow unprivileged ping sockets. Keep the node's empty capability set.
+ECHO_DIR=Path('/run/ucg-fiber')
+ECHO_UNIT='ucgf-ts-echo'
+
+def echo_unit():
+    import os
+    invocation=os.getenv('INVOCATION_ID','')
+    require(re.fullmatch('[a-f0-9]{32}',invocation),'Missing service invocation.')
+    return ECHO_UNIT+'-'+invocation
+
+def stop_echo():
+    if (ECHO_DIR/'echo.sock').is_socket():
+        run('/usr/bin/systemctl','stop',echo_unit()+'.socket',timeout=5)
+
+def prepare_echo():
+    import os
+    import socket
+    import stat
+    try:
+        with socket.socket(socket.AF_INET,socket.SOCK_DGRAM,socket.IPPROTO_ICMP):
+            return
+    except PermissionError:
+        pass
+    for executable in ('/usr/bin/ping','/usr/bin/socat'):
+        meta=os.stat(executable)
+        require(stat.S_ISREG(meta.st_mode) and meta.st_uid==0 and not meta.st_mode&0o022
+                and os.access(executable,os.X_OK),'Check system ping tools.')
+    meta=ECHO_DIR.lstat()
+    require(stat.S_ISDIR(meta.st_mode) and meta.st_uid==0 and not meta.st_mode&0o077,
+            'Unexpected Tailscale runtime directory.')
+    folder=ECHO_DIR/'echo-bin'
+    folder.mkdir(mode=0o700)
+    # RuntimeDirectory may be on a noexec mount. Only link to verified code.
+    name=echo_unit()
+    props=['BindsTo='+name+'.socket','NoNewPrivileges=yes',
+           'CapabilityBoundingSet=CAP_NET_RAW','RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6',
+           'ProtectSystem=strict','ProtectHome=yes','PrivateDevices=yes','PrivateTmp=yes',
+           'ProtectKernelTunables=yes','ProtectControlGroups=yes','RestrictNamespaces=yes',
+           'MemoryMax=32M','TasksMax=5','UMask=0077','TimeoutStopSec=1s','KillMode=control-group']
+    sock=['ListenStream='+str(ECHO_DIR/'echo.sock'),'SocketMode=0600','Backlog=4',
+          'RemoveOnStop=yes']
+    run('/usr/bin/systemd-run','--quiet','--collect','--unit='+name,
+        *('--socket-property='+v for v in sock),*('--property='+v for v in props),
+        '/usr/bin/python3','-IBS',str(C/'ts_options.py'),'serve-echo',timeout=5)
+    (folder/'ping').symlink_to(C/'manage')
+
+def echo_target(data):
+    require(1<=len(data)<=40 and data.endswith(b'\n') and b'%' not in data,'Invalid echo target.')
+    addr=ip.ip_address(data[:-1].decode('ascii'))
+    if getattr(addr,'ipv4_mapped',None):addr=addr.ipv4_mapped
+    require(not (addr.is_multicast or addr.is_unspecified or str(addr)=='255.255.255.255'),
+            'Unicast required.')
+    return str(addr)
+
+def serve_echo():
+    """Accept only local, single-address probes. Reply only after a real echo."""
+    import os
+    import select
+    import socket
+    require(os.getenv('LISTEN_PID')==str(os.getpid()) and os.getenv('LISTEN_FDS')=='1',
+            'Missing local socket.')
+    with socket.socket(fileno=3) as listener:
+        require(listener.getsockname()==str(ECHO_DIR/'echo.sock'),'Unexpected socket.')
+        echo_loop(listener,select.select)
+
+def echo_loop(listener,select):
+    import collections
+    jobs={}
+    recent=collections.deque(maxlen=8)
+    idle=time.monotonic()+5
+    while True:
+        now=time.monotonic()
+        for proc,(client,deadline) in list(jobs.items()):
+            if proc.poll() is None:
+                if now<deadline:continue
+                proc.kill()
+                proc.wait()
+            if proc.returncode==0:
+                try:client.sendall(b'1')
+                except OSError:pass
+            client.close()
+            del jobs[proc]
+        if not jobs and now>=idle:return
+        if not select([listener],[],[],0.02 if jobs else max(0,idle-now))[0]:continue
+        client,_=listener.accept()
+        try:
+            now=time.monotonic()
+            if len(jobs)>=4 or (len(recent)==8 and now-recent[0]<1):
+                client.close()
+                continue
+            data=b''
+            while not data.endswith(b'\n') and len(data)<=40:
+                remaining=now+0.2-time.monotonic()
+                if remaining<=0:break
+                client.settimeout(remaining)
+                block=client.recv(41-len(data))
+                if not block:break
+                data+=block
+            target=echo_target(data)
+            proc=sp.Popen(['/usr/bin/ping','-n','-c','1','-W','3','-w','3',target],
+                          stdin=sp.DEVNULL,stdout=sp.DEVNULL,stderr=sp.DEVNULL)
+            jobs[proc]=(client,now+3.5)
+            recent.append(now)
+            idle=now+5
+        except (ValueError,OSError):
+            client.close()
+
+
 if __name__=='__main__':
     try:
-        if sys.argv[1:]==['validate']:
+        if sys.argv[1:]==['prepare-echo']:
+            try:prepare_echo()
+            except (OSError,ValueError,sp.SubprocessError):
+                print('Tailscale · Local echo helper unavailable. Using system ping.')
+        elif sys.argv[1:]==['stop-echo']:stop_echo()
+        elif sys.argv[1:]==['serve-echo']:serve_echo()
+        elif sys.argv[1:]==['validate']:
             current=info()
             require(current['protected'],'Check node protections')
             connected(checked_networks(current['subnets']))

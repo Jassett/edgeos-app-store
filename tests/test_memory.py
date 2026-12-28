@@ -139,6 +139,35 @@ class Gateway(unittest.TestCase):
         self.ctl.return_value=(f'NeedDaemonReload=no\nActiveState=active\nFragmentPath={self.unit}\n'
                               f'ControlGroup=/system.slice/{self.unit.name}\nDropInPaths=\n')
 
+    def test_last_step_respects_pressure_and_reserve(self):
+        self.ram(2887,620)
+        self.run_policy('install')
+        self.assertEqual(self.cap(),256)
+        self.active(256,100)
+        self.running_service()
+        with patch.object(lan,'pressure_ok',return_value=False):
+            self.ram(2887,540)
+            self.run_policy('recover')
+            self.assertEqual(self.cap(),256)
+        with patch.object(lan,'pressure_ok',return_value=True):
+            self.ram(2887,531)
+            self.run_policy('recover')
+            self.assertEqual(self.cap(),256)
+            self.ram(2887,532)
+            self.cache(1,13)
+            self.run_policy('recover')  # partial 16 MiB step
+            self.assertEqual(self.cap(),256)
+            self.cache(1,11)
+            self.run_policy('recover')
+            self.run_policy('recover')
+            self.assertEqual(self.cap(),272)
+            self.assertEqual(lan.memory_capacity()[-1],272)
+            self.assertEqual(len(self.reloads()),1)
+        self.ram(2887,510)
+        self.run_policy('status')
+        self.assertIn('Less spare RAM',self.out.getvalue())
+        self.assertNotIn('Warning · Limited RAM',self.out.getvalue().split('AdGuard memory ·')[-1])
+
     def test_running_cgroup_left_behind_by_systemd(self):
         self.run_policy('install')
         self.active(272,100)
@@ -565,6 +594,9 @@ class Refresh(unittest.TestCase):
             lan.review_headroom(self.root,336,2887,800,102,False)
             self.assertEqual(capacity()[-1],272)
             self.assertFalse(window.exists())
+            lan.review_headroom(self.root,272,2887,546,102,True)
+            self.assertEqual(capacity()[-1],288)
+            self.assertEqual(json.loads(window.read_text()),[272,288])
 
     def test_cached_density_invalidates_on_change(self):
         self.assertEqual(lan.cache_weight(self.active,self.root,self.sig,1),4800)
