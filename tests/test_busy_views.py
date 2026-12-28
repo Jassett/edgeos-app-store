@@ -31,15 +31,15 @@ class BusyViews(unittest.TestCase):
                 + mock + self.lock + 'lock "$@"\n')
         return ['bash', '-c', code, 'test', self.path, operation]
 
-    def test_wait_only_for_status_not_changes(self):
+    def test_wait_only_for_status_and_beta_preference(self):
         for operation in ('stopliga-info','stopliga-status','movistar-info','stopliga-sync',
                           'stopliga-edit','stopliga-clear','stopliga-options','movistar-edit',
-                          'movistar-clear','movistar-check','update','rollback',''):
+                          'movistar-clear','movistar-check','beta-on','beta-off','beta-run','update','rollback',''):
             with self.subTest(operation=operation):
                 args = self.command(operation,'flock() { echo "$*"; }\n')
                 actual = sp.check_output(args, text=True, timeout=3).strip()
-                read = operation in ('stopliga-info','stopliga-status','movistar-info')
-                self.assertEqual(actual, '-w 8 9' if read else '-n 9')
+                can_wait = operation in ('stopliga-info','stopliga-status','movistar-info','beta-on','beta-off')
+                self.assertEqual(actual, '-w 8 9' if can_wait else '-n 9')
 
     @unittest.skipUnless(shutil.which('flock'), 'Real advisory lock requires flock')
     def test_reader_waits_then_continues_and_writer_fails_without_queuing(self):

@@ -30,11 +30,11 @@ die() { echo "ERROR: $*" >&2; exit 1; }
 log() { echo "· $*"; }
 need() { local i; for i; do command -v "$i" >/dev/null || die "Missing $i"; done; }
 lock() {
-    # A scheduled health check owns this lock for a few seconds. Only wait
-    # for views. Never queue a change based on possibly outdated settings.
+    # Readers and explicit beta visibility settings can wait for recovery.
+    # Never queue a deployment, network change or app operation.
     local options=(-n)
     case "${1:-}" in
-        stopliga-info|stopliga-status|movistar-info) options=(-w 8) ;;
+        stopliga-info|stopliga-status|movistar-info|beta-on|beta-off) options=(-w 8) ;;
     esac
     exec 9>/run/ucg-fiber.lock
     flock "${options[@]}" 9 || die 'Another operation is in progress'
@@ -1971,7 +1971,11 @@ case "${1:-}" in
         flock -n 8 || die 'Another version check is running'
         python3 -IB "$C/updates.py" "${1#updates-}" "${@:2}" ;;
     beta-on|beta-off)
-        lock
+        # Recheck the release and state under the lock. Set a specific value,
+        # never invert a possibly stale preference after waiting.
+        beta_before=$(readlink "$C") || die 'Reopen the installed menu'
+        lock "$1"
+        [[ $beta_before == "$(readlink "$C")" ]] || die 'Store changed. Reopen the menu'
         marked && [[ $# == 1 && -f $D/enabled && ! -e $D/pending && ! -L $D/pending ]] || die 'Repair the installation first'
         flag=$D/beta-releases
         if [[ $1 == beta-off ]]; then rm -f -- "$flag"; exit 0; fi

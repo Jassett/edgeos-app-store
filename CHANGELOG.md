@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Changing beta visibility waits briefly for scheduled recovery and cancels if the active installation changes.
+
 - Added an optional **Beta releases** preference for temporary NetBird tests on the UCG Fiber. It starts off. Selecting a beta checks GitHub and asks before running a restricted session. Automatic updates stay on stable releases.
 
 ## [1.7.11](https://github.com/jcastro/unifi-app-store/releases/tag/v1.7.11) · 2026-12-28

@@ -2164,6 +2164,7 @@ def beta_menu(ssh,facts,action,key):
         note('Show temporary test builds in Apps.' if enable else 'Hide temporary test builds from Apps.')
         note('Betas never run automatically. Stable updates are unchanged.',tone='muted')
         if actions('Enable' if enable else 'Disable',safe_default=True):
+            print(ink('  Saving preference…','muted'),flush=True)
             try:ucg.execute(ssh,'beta-on' if enable else 'beta-off')
             except sp.CalledProcessError as exc:
                 if exc.returncode==255:raise

@@ -94,6 +94,8 @@ class Releases(unittest.TestCase):
         self.store=self.root/'store'
         self.store.mkdir()
         (self.store/'enabled').touch()
+        (self.store/'rel.test').mkdir()
+        (self.store/'current').symlink_to('rel.test')
         self.flag=self.store/'beta-releases'
         p=patch.object(up,'D',self.store)
         p.start()
@@ -119,6 +121,22 @@ class Releases(unittest.TestCase):
         toggle('beta-off')
         (self.store/'pending').touch()
         toggle('beta-on',False)
+
+    def test_installation_change_during_recovery_aborts_the_write(self):
+        src=(ROOT/'gateway/manage').read_text().replace('D=/data/ucg-fiber\n','D=$PWD\n')
+        src=src.replace('exec 9>/run/ucg-fiber.lock','exec 9>"$D/menu.lock"')
+        src=src.replace('flock "${options[@]}" 9','ln -sfn rel.replaced "$C"')
+        (self.store/'owner').write_text('# ucg-fiber-tools v1\n')
+        (self.store/'rel.replaced').mkdir()
+        for op in ('beta-on','beta-off'):
+            (self.store/'current').unlink()
+            (self.store/'current').symlink_to('rel.test')
+            if op=='beta-off':self.flag.touch()
+            result=sp.run(['bash','-s','--',op],input=src,text=True,cwd=self.store,
+                          timeout=5,capture_output=True)
+            self.assertNotEqual(result.returncode,0)
+            self.assertIn('Store changed',result.stderr)
+            self.assertEqual(self.flag.exists(),op=='beta-off')
 
     def test_newest_matching_beta_only_and_stable_channel_unchanged(self):
         stable=dict(tag_name='v1.7.10',prerelease=False,draft=False)
