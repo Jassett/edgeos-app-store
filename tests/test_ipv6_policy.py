@@ -297,6 +297,102 @@ class IPv6Policy(unittest.TestCase):
         self.cli('clear')
         self.assertFalse(self.fw.targets or self.fw.guards)
 
+    def test_loss_of_carrier_with_address_retained_only_pauses_affected_lan(self):
+        self.start_multiple()
+        link=self.fw.links[-1]
+        for attrs in (dict(flags=['UP','NO-CARRIER']),dict(operstate='DOWN'),
+                      dict(operstate='LOWERLAYERDOWN'),dict(carrier=0),dict(operstate='DORMANT')):
+            with self.subTest(attrs=attrs):
+                lan.watch_ipv6(self.rows,PORT)
+                previous=lan.watch_ipv6(self.rows,PORT)
+                self.fw.links[-1]=dict(link,**attrs)
+                self.assertEqual(self.cli('auto'),[record()])
+                self.assertNotEqual(self.cli('info')['networks'][1]['reason'],'ready')
+                with self.assertRaisesRegex(ValueError,'address changed'):self.cli('verify')
+                with self.assertRaisesRegex(lan.IPv6Partial,'br5'):lan.watch_ipv6(self.rows,PORT,previous)
+                self.assertEqual(len(self.fw.targets),2)
+                self.assertTrue(all('br0' in r for r in self.fw.targets))
+                self.assertEqual(len(self.fw.guards),16)
+                self.fw.links[-1]=dict(link,flags=['UP'],operstate='UNKNOWN')
+                lan.watch_ipv6(self.rows,PORT)
+                self.cli('verify')
+                self.assertEqual(len(self.fw.targets),4)
+
+    def test_native_dns_subchain_on_one_lan_remains_untouched_and_recovers(self):
+        self.start_multiple()
+        lan.watch_ipv6(self.rows,PORT)
+        previous=lan.watch_ipv6(self.rows,PORT)
+        native={
+            'UBIOS_PREROUTING_JUMP':[['-i','br5','-j','UBIOS_DNS_RULES']],
+            'UBIOS_DNS_RULES':[['-p','udp','-m','comment','--comment','Private policy','-g','LOCAL_DNS']],
+            'LOCAL_DNS':[['-m','multiport','--dports','22,50:54','-j','REDIRECT','--to-ports','54']]}
+        before=json.dumps(native)
+        self.fw.rules['nat'].update(native)
+        self.fw.changes.clear()
+        self.fw.flows.clear()
+        self.assertEqual(self.cli('auto'),[record()])
+        report=self.cli('info')
+        self.assertEqual([x['reason'] for x in report['networks']],['ready','conflict'])
+        self.assertTrue(report['orphaned'])
+        with self.assertRaisesRegex(ValueError,'UniFi already handles IPv6 DNS'):self.cli('verify')
+        self.assertFalse(self.fw.changes)
+        with self.assertRaisesRegex(lan.IPv6Partial,'br5.*UniFi already handles'):
+            lan.watch_ipv6(self.rows,PORT,previous)
+        self.assertEqual(len(self.fw.targets),2)
+        self.assertTrue(all('br0' in r for r in self.fw.targets))
+        self.assertEqual(len(self.fw.guards),16)
+        self.assertEqual(json.dumps({key:self.fw.rules['nat'][key] for key in native}),before)
+        retired=[flow for flow in self.fw.flows if flow[1]=='-D']
+        self.assertEqual(len(retired),1)
+        self.assertIn(GLOBAL,retired[0])
+        self.fw.rules['nat']['LOCAL_DNS']=[]
+        lan.watch_ipv6(self.rows,PORT)
+        self.cli('verify')
+        self.assertEqual(len(self.fw.targets),4)
+        self.assertTrue(all(t=='nat' and c=='PREROUTING' and 'br5' in r for t,_,c,r in self.fw.changes))
+
+    def test_native_dns_match_respects_interface_protocol_address_port_and_negation(self):
+        jump='UBIOS_PREROUTING_JUMP'
+        table=self.fw.rules['nat']
+        table[jump]=[['-j','UBIOS_IN']]
+        for fields,conflict in (
+                (['-i','br0','-p','tcp','--dport','53'],True),
+                (['-i','br+','-p','17','--dport','52:53'],True),
+                (['!','-i','br1','-p','6','--dport','53:'],True),
+                (['-s','fd42:16::8/128','-d',ADDRESS+'/128'],True),
+                (['!','-s','fd42:16::8/128','-p','tcp','!','--dport','80'],True),
+                (['-m','set','--match-set','some_clients','src','-p','udp','--dport','53'],True),
+                (['-i','br10'],False),(['!','-i','br+'],False),
+                (['-i','eth4','-p','udp','--dport','53'],False),
+                (['-p','ipv6-icmp'],False),(['-p','tcp','--dport','853'],False),
+                (['-p','udp','-m','multiport','--dports','1:52,54:1023'],False),
+                (['-p','udp','!','--dport','53'],False),
+                (['-s','fd42:17::/64'],False),(['!','-s','fd42:16::/64'],False),
+                (['-d','fd42:16::8'],False),(['!','-d',ADDRESS],False)):
+            with self.subTest(fields=fields):
+                table['UBIOS_IN']=[fields+['-j','DNAT','--to-destination','[fd42:16::2]:53']]
+                expected='conflict' if conflict else 'ready'
+                self.assertEqual(self.cli('info')['networks'][0]['reason'],expected)
+                self.assertEqual(self.cli('auto'),[] if conflict else [record()])
+        self.assertFalse(self.fw.changes)
+
+    def test_unrelated_native_nat_and_an_unchanged_ruleset_need_no_extra_lookups(self):
+        self.fw.rules['nat'].update({
+            'UBIOS_PREROUTING_JUMP':[['-i','eth1','-j','PORT_FORWARD'],
+                ['-p','tcp','-j','UDP_ONLY'],['-m','comment','--comment','-j','-j','LOG'],
+                ['-i','br0','-j','RETURN'],['-p','udp','--dport','53','-j','DNAT']],
+            'PORT_FORWARD':[['-p','udp','--dport','53','-j','DNAT']],
+            'UDP_ONLY':[['-p','udp','--dport','53','-j','REDIRECT']],
+            'UNRELATED':[['-j','DNAT']]})
+        self.assertEqual(self.cli('auto'),[record()])
+        self.start()
+        lan.watch_ipv6(self.rows,PORT)
+        previous=lan.watch_ipv6(self.rows,PORT)
+        self.fw.commands.clear()
+        with patch.object(lan,'ipv6_nat_paths',side_effect=AssertionError('NAT cache miss')):
+            self.assertIs(lan.watch_ipv6(self.rows,PORT,previous),previous)
+        self.assertEqual(len(self.fw.commands),5)
+
     def test_multiple_lans_prefix_change_preserves_healthy_lan_and_flows(self):
         self.start_multiple()
         lan.watch_ipv6(self.rows,PORT)

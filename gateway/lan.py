@@ -595,10 +595,16 @@ def ipv6_address(dev,links,wan):
     if dev in wan or not ipv6_bridge(dev):
         return '', 'unsupported'
     matches=[link for link in links if link['ifname']==dev]
-    if len(matches)!=1 or 'UP' not in matches[0]['flags']:
+    if len(matches)!=1:
+        return '', 'missing'
+    link=matches[0]
+    # An administratively UP bridge can keep its address after losing carrier.
+    # Older iproute2 builds may omit operational state or report UNKNOWN.
+    if ('UP' not in link['flags'] or 'NO-CARRIER' in link['flags'] or link.get('carrier')==0
+            or link.get('operstate') in ('DOWN','LOWERLAYERDOWN','DORMANT','NOTPRESENT','TESTING')):
         return '', 'missing'
     candidates=[]
-    for row in matches[0]['addr_info']:
+    for row in link['addr_info']:
         if (row.get('family')!='inet6' or row.get('scope')!='global' or row.get('prefixlen')!=64
                 or any(row.get(flag) or flag in row.get('flags',[]) for flag in V6_BAD)
                 or any(not (row.get(k)=='forever' or type(row.get(k)) is int and row[k]>FULL_CHECK_SECONDS)
@@ -658,6 +664,87 @@ def ipv6_conflict(address,port,listeners,managed):
         wildcard.add(f'[{gw}]')
     return any(proto in PROTOS and endpoint.endswith(':'+str(port)) and
                endpoint.rsplit(':',1)[0].split('%',1)[0] in wildcard for proto,endpoint in listeners)
+
+
+def ipv6_nat_paths(listing):
+    """Index native jumps from the same NAT snapshot used to validate our rules."""
+    paths={}
+    if '-A UBIOS_PREROUTING_JUMP ' not in listing:return paths
+    for line in listing.splitlines():
+        if not line.startswith('-A '):continue
+        _,chain,body=line.split(' ',2)
+        if chain in ('PREROUTING','INPUT','OUTPUT','POSTROUTING'):continue
+        fields=iter(tokens(body))
+        conditions=[]
+        for field in fields:
+            if field=='--comment':
+                next(fields,None)
+            elif field in ('-j','-g'):
+                paths.setdefault(chain,[]).append((conditions,next(fields,''),field=='-g'))
+                break
+            else:
+                conditions.append(field)
+    return paths
+
+
+def ipv6_dns_match(conditions,dev,addr,proto):
+    """True for every client, False for none, None for partial or unknown matches."""
+    fields=iter(conditions)
+    certain=True
+    for option in fields:
+        inverted=option=='!'
+        if inverted:option=next(fields,'')
+        if option=='-m':
+            if next(fields,'') not in ('comment','udp','tcp','multiport'):certain=False
+            continue
+        if option not in ('-i','-p','-s','-d','--dport','--dports','--destination-port','--destination-ports'):
+            certain=False
+            continue
+        value=next(fields,'')
+        try:
+            if option=='-i':
+                hit=dev.startswith(value[:-1]) if value.endswith('+') else dev==value
+            elif option=='-p':
+                hit=value in (proto,'all','0','17' if proto=='udp' else '6')
+            elif option in ('-s','-d'):
+                network=ip.IPv6Network(value,strict=False)
+                if option=='-d':hit=addr.ip in network
+                elif addr.network.subnet_of(network):hit=True
+                elif addr.network.overlaps(network):
+                    certain=False
+                    continue
+                else:hit=False
+            else:
+                hit=False
+                for part in value.split(','):
+                    lo,sep,hi=part.partition(':')
+                    if int(lo or 0)<=53<=int((hi if sep else lo) or 65535):hit=True
+        except ValueError:
+            certain=False
+            continue
+        if hit==inverted:return False
+    return True if certain else None
+
+
+def ipv6_nat_conflict(paths,dev,address):
+    """Only follow chains reachable by DNS to this router. Never change UniFi rules."""
+    if not paths:return False
+    addr=ip.IPv6Interface(address)
+    for proto in PROTOS:
+        pending=['UBIOS_PREROUTING_JUMP']
+        seen=set()
+        while pending:
+            chain=pending.pop()
+            if chain in seen:continue
+            seen.add(chain)
+            for conditions,target,goto in paths.get(chain,()):
+                match=ipv6_dns_match(conditions,dev,addr,proto)
+                if match is False:continue
+                if target in ('DNAT','REDIRECT','NETMAP','ACCEPT','DROP','REJECT','QUEUE','NFQUEUE'):
+                    return True
+                if target in paths:pending.append(target)
+                if match and (goto or target=='RETURN'):break
+    return False
 
 
 def ipv6_path(dev,entries):
@@ -904,7 +991,9 @@ def ipv6_inventory(rows,records,port,*,reselect=False,preview=False):
                     live=available(manager=Path(__file__).with_name('manage')) if preview else available()
                     entries=ipv6_filter(ip6t('filter','-S'))
                     targets=ipv6_rules(records,port)[1] if records else []
-                    ipv6_redirects(ip6t('nat','-S'),targets)
+                    nat=ip6t('nat','-S')
+                    ipv6_redirects(nat,targets)
+                    paths=ipv6_nat_paths(nat)
                     shared=True
                 if not shared:
                     reason='unavailable'
@@ -912,7 +1001,8 @@ def ipv6_inventory(rows,records,port,*,reselect=False,preview=False):
                     reason='stale'
                 elif not 1024<=port<=65535:
                     reason='unavailable'
-                elif (ipv6_conflict(current,port,listeners,expected==current) or
+                elif (ipv6_nat_conflict(paths,dev,current) or
+                      ipv6_conflict(current,port,listeners,expected==current) or
                       not records and any((proto,f'[::1]:{port}') in listeners for proto in PROTOS)):
                     reason='conflict'
                 elif not ipv6_native(str(ip.IPv6Interface(current).ip),dev,listeners):
@@ -923,15 +1013,19 @@ def ipv6_inventory(rows,records,port,*,reselect=False,preview=False):
                     except V6_FAILURES:reason='policy'
         except V6_FAILURES:
             reason='unavailable'
+        # A usable replacement prefix is different from a missing one.
+        # In the latter case the UI must not offer to discard a saved LAN.
+        waiting=bool(expected and reason!='ready')
         if expected and expected!=current and not reselect:
             reason='stale'
         if expected and reason!='ready':
             report['orphaned']=True
         report['networks'].append(dict(dev=dev,network=str(addr.network),
                 address=current if reselect else expected or current,reason=reason,enabled=bool(expected)))
+        if waiting and not reselect:report['networks'][-1]['waiting']=True
     for dev,address in selected.items():
         report['orphaned']=True
-        report['networks'].append(dict(dev=dev,network='',address=address,reason='stale',enabled=True))
+        report['networks'].append(dict(dev=dev,network='',address=address,reason='stale',enabled=True,waiting=True))
     return report
 
 
@@ -1002,12 +1096,14 @@ def ipv6_check(rows,records,port,*,apply,previous=None,live=None,cold=False):
         _,targets=ipv6_rules(records,port)
         entries=ipv6_filter(filtering)
     existing=ipv6_redirects(nat,targets)
+    paths=ipv6_nat_paths(nat)
     for r in records:
         dev=r['dev']
         if dev in failed:continue
         row=bydev[dev]
         try:
             require(ipv6_current(live,row),'Missing or ambiguous IPv4 LAN')
+            require(not ipv6_nat_conflict(paths,dev,r['address']),'UniFi already handles IPv6 DNS')
             ipv6_policy(row,entries)
         except ValueError as error:
             if not isolate:raise
@@ -1076,6 +1172,10 @@ def ipv6_guard_recovery(records,port):
 
 
 def ipv6_command(action,args):
+    mode=''
+    if action=='ipv6-auto' and args:
+        require(len(args)==1 and args[0] in ('apply','edit'),'Unexpected IPv6 arguments')
+        mode,args=args[0],()
     require(action in ('ipv6-plan','ipv6-info') or not args,'Unexpected IPv6 arguments')
     try:saved=ipv6_saved() if os.path.lexists(D/'lan6.json') else []
     except ValueError:
@@ -1096,10 +1196,30 @@ def ipv6_command(action,args):
                 rows=_ag6_json(_ag6_read(FILE))
                 validate(rows)
             except V6_FAILURES:
+                if mode:raise
                 rows=[]
         try:port=int(_ag6_read(D/'ports.conf').split()[0])
         except V6_FAILURES:port=1053 if args else 0
         report=ipv6_inventory(rows,saved,port,reselect=action=='ipv6-auto',preview=bool(args))
+        # If a boot-time prefix was missing, the running resolver has no
+        # IPv6 listeners. Its intended scope still lives in the recovery file.
+        previous={r['dev'] for r in saved}
+        if not saved and not args and os.path.lexists(D/'ipv6-deferred'):
+            fingerprint,deferred,_=ipv6_deferred(port)
+            origin=D/'dns-previous' if mode=='edit' else FILE
+            require(fingerprint==hashlib.sha256(_ag6_read(origin)).hexdigest(),
+                    'IPv6 recovery belongs to a different LAN selection')
+            previous={r['dev'] for r in deferred}
+            for item in report['networks']:
+                if item['dev'] in previous and item['reason']!='ready':item['waiting']=True
+        if mode and previous:
+            # Apply may refresh addresses, never forget a temporarily down
+            # LAN. Only an explicit LAN edit may remove or narrow a selection.
+            if mode=='edit':
+                previous.intersection_update(row['dev'] for row in rows
+                    if ip.IPv4Interface(row['addr']).network==ip.IPv4Network(row['src']))
+            ready={item['dev'] for item in report['networks'] if item['reason']=='ready'}
+            require(previous<=ready,'A saved IPv6 network is unavailable. Try again when it returns.')
         if action=='ipv6-auto':
             options=[item['dev']+'='+item['address'] for item in report['networks']
                      if item['reason']=='ready']
@@ -2343,6 +2463,13 @@ def dns_journal(action):
     sync_dir(D)
 
 
+def ipv6_deferred(port):
+    previous,oldport,saved,clean=_ag6_json(_ag6_read(D/'ipv6-deferred',8192,private=True))
+    ipv6_validate(saved)
+    require(isinstance(previous,str) and type(clean) is bool and type(oldport) is int and port==oldport,'IPv6 listener port changed')
+    return previous,saved,clean
+
+
 def ipv6_resume(action):
     """Resume only previously active bridges after delayed addressing or renumbering."""
     deferred=D/'ipv6-deferred'
@@ -2359,9 +2486,7 @@ def ipv6_resume(action):
         if action=='cleanup':return
         saved=ipv6_saved()
     else:
-        previous,oldport,saved,clean=_ag6_json(_ag6_read(deferred,8192,private=True))
-        ipv6_validate(saved)
-        require(isinstance(previous,str) and type(clean) is bool and type(oldport) is int and port==oldport,'IPv6 listener port changed')
+        previous,saved,clean=ipv6_deferred(port)
         if action=='cleanup':
             if not clean:
                 ipv6_backend()

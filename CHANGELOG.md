@@ -6,7 +6,7 @@
 
 - Select a LAN once during setup. AdGuard automatically adds IPv6 on eligible full networks and checks blocking over UDP and TCP separately from IPv4. DHCP and router advertisements stay unchanged.
 - Existing installations keep their scope. Open **AdGuard Home → IPv6 DNS** to check eligibility, apply newly available networks or test a private copy. [Check client DNS](https://github.com/jcastro/unifi-app-store/blob/main/docs/installation.md#ipv6-dns).
-- The DNS supervisor isolates per-LAN IPv6 failures. Recovery rechecks delayed prefixes, listener protection and interrupted changes. Single-device tests remain IPv4 only.
+- The DNS supervisor isolates per-LAN IPv6 failures. A disconnected link or a conflicting UniFi DNS rule keeps the affected network on native DNS. Saved selections survive late prefixes and interrupted changes. Single-device tests remain IPv4 only.
 - Leave the StopLiga key empty to cancel. Keeping dashboard access returns to the previous menu.
 - Added an optional **Beta store** on the UCG Fiber. Preview the installer offline with sample data or try NetBird in a temporary session. Both require confirmation.
 - Stable installs and updates exclude beta releases. Removed the legacy command that could replace the live manager with a pre-release.

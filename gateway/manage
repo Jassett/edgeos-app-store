@@ -691,6 +691,7 @@ ipv6_abort() {
 ipv6_revision() {
     { readlink "$C"; sha256sum "$D/lan.json" "$D/agh/AdGuardHome.yaml" "$D/ports.conf"
       if [[ -f $D/lan6.json ]]; then sha256sum "$D/lan6.json"; fi
+      if [[ -f $D/ipv6-deferred ]]; then sha256sum "$D/ipv6-deferred"; fi
       multi_dns ipv6-auto
     } | sha256sum | cut -d' ' -f1
 }
@@ -722,6 +723,8 @@ ipv6_sync() {
     if [[ -s $D/ipv6-deferred && ! -e $D/lan6.json ]]; then multi_dns ipv6-resume cleanup; fi
     if [[ $mode == resume ]]; then
         plan=$2
+    elif [[ $mode == apply || $mode == edit ]]; then
+        plan=$(multi_dns ipv6-auto "$mode")
     elif [[ $mode != disable ]]; then
         plan=$(multi_dns ipv6-auto)
     fi
@@ -732,7 +735,7 @@ ipv6_sync() {
         return
     fi
     if ! multi_dns ipv6-settings check "$plan"; then
-        [[ $mode == edit && ! -e $D/lan6.json ]] || die 'Check the AdGuard settings before applying IPv6'
+        [[ $mode == edit && ! -e $D/lan6.json && ! -e $D/ipv6-deferred ]] || die 'Check the AdGuard settings before applying IPv6'
         systemctl start "$LAN"
         wait_rules
         log 'Custom settings detected. The IPv4 selection was saved. IPv6 stays with UniFi.'

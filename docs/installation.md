@@ -98,6 +98,8 @@ To repeat the DHCP check, open **AdGuard Home → Change DNS networks** and choo
 
 Select a whole LAN once. The installer configures IPv4 and adds IPv6 on supported LANs. It leaves DHCP, DHCPv6 and router advertisements unchanged. Upgrading preserves existing choices. Open **AdGuard Home → IPv6 DNS** to review each LAN and apply newly available addresses.
 
+The router needs a usable IPv6 /64 on the selected LAN. Link-local addresses alone, guest networks, single-device trials and IPv6-only networks are [outside the supported setup](../COMPATIBILITY.md#adguard-ipv6). If a saved network loses IPv6, the manager keeps its selection and [checks again automatically](recovery.md#dns-fallback).
+
 From a client, replace the example with the **active router address** on that LAN.
 
 ```sh

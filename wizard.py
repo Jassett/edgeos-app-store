@@ -218,7 +218,9 @@ def actions(primary, secondary='Cancel', *, safe_default=False, danger=False):
             if danger:
                 note('1  '+primary,tone='error')
                 note('2  '+secondary,tone='accent')
-            else:note(f'1  {primary}      2  {secondary}',tone='accent')
+            else:
+                gap='      ' if len(primary)+len(secondary)+14<=width() else '  '
+                note(f'1  {primary}{gap}2  {secondary}',tone='accent')
             return input('  Choose [2] > ').strip()=='1'
         print()
         active=1 if secondary and (safe_default or danger) else 0
@@ -1955,14 +1957,15 @@ def ipv6_info(ssh):
     rows=report['networks']
     if type(report['orphaned']) is not bool or not isinstance(rows,list) or len(rows)>32:raise ValueError()
     for row in rows:
-        if (type(row['enabled']) is not bool or not isinstance(row['reason'],str)
+        if (type(row['enabled']) is not bool or type(row.get('waiting',False)) is not bool
+                or not isinstance(row['reason'],str)
                 or row['reason'] not in (*IPV6_REASONS,'ready')
                 or not re.fullmatch('[A-Za-z0-9_.-]{1,15}',row['dev'])):raise ValueError()
         if row['network']!='' and str(ip.IPv4Network(row['network']))!=row['network']:raise ValueError()
         if row['address']!='':
             v6=ip.IPv6Interface(row['address'])
             if str(v6)!=row['address'] or '%' in row['address'] or v6.network.prefixlen!=64:raise ValueError()
-        elif row['reason']=='ready' or row['enabled']:raise ValueError()
+        elif not row.get('waiting') and (row['reason']=='ready' or row['enabled']):raise ValueError()
     return token,verified,rows
 
 
@@ -1973,16 +1976,20 @@ def ipv6_lines(rows,verified,*,compact=0):
     for row in rows:
         label=row['network'] or row['dev']
         reason=row['reason']
-        if reason!='ready':
+        waiting=row.get('waiting',False)
+        if waiting:
+            status='Waiting' if compact or reason=='ready' else 'Waiting · '+short[reason]
+            tone='gold'
+        elif reason!='ready':
             status=IPV6_REASONS[reason]
             tone='gold' if row['enabled'] else 'muted'
         else:
             status='Active' if row['enabled'] and verified=='yes' else 'Check required' if row['enabled'] else 'Available'
             tone='green' if status=='Active' else 'gold'
         line=label+' · '+status
-        if reason=='ready':line+=' · '+str(ip.IPv6Interface(row['address']).ip)
+        if reason=='ready' and not waiting:line+=' · '+str(ip.IPv6Interface(row['address']).ip)
         if compact and len(line)>compact:
-            status=short.get(reason,status)
+            if not waiting:status=short.get(reason,status)
             room=compact-len(status)-3
             if len(label)>room:label=selector.fit(row['dev'],room)
             line=label+' · '+status
@@ -1994,6 +2001,10 @@ def ipv6_summary(ssh):
     try:_,verified,rows=ipv6_info(ssh)
     except (OSError,ValueError,TypeError,KeyError,sp.SubprocessError,RecursionError):
         return note('IPv6 status unavailable. Check AdGuard Home → IPv6 DNS.',tone='gold')
+    waiting=sum(row.get('waiting',False) for row in rows)
+    if waiting:
+        noun='network' if waiting==1 else 'networks'
+        return note(f'IPv6 DNS · {waiting} {noun} waiting. Selection saved. The router checks again automatically.',tone='gold')
     active=[row for row in rows if row['enabled'] and row['reason']=='ready']
     if verified=='yes' and active and len(active)==sum(row['enabled'] for row in rows):
         detail('IPv6 DNS',f'Active on {len(active)} of {len(rows)} networks on this router.','green')
@@ -2018,9 +2029,11 @@ def ipv6_menu(ssh):
             pair('  AdGuard Home','IPv6 DNS')
             print(ink('  Checking IPv6 networks…','muted'),flush=True)
         token,verified,rows=ipv6_info(ssh)
-        ready=any(row['reason']=='ready' for row in rows)
-        change=any((row['reason']=='ready')!=row['enabled'] for row in rows) or verified=='no'
-        if verified=='no' or any(row['enabled'] and row['reason']!='ready' for row in rows):state='IPv6 unconfirmed'
+        waiting=any(row.get('waiting',False) for row in rows)
+        ready=any(row['reason']=='ready' and not row.get('waiting') for row in rows)
+        change=not waiting and (any((row['reason']=='ready')!=row['enabled'] for row in rows) or verified=='no')
+        if waiting:state='Waiting for IPv6'
+        elif verified=='no' or any(row['enabled'] and row['reason']!='ready' for row in rows):state='IPv6 unconfirmed'
         elif not ready:state='IPv4 only'
         elif change:state='IPv6 available'
         else:state='Active on router'
@@ -2031,7 +2044,11 @@ def ipv6_menu(ssh):
                 cols,height=selector.viewport()
                 limit=max(26,selector.content_width(cols)-2)
                 compact=limit<52 or height<14
-                if compact:
+                if waiting:
+                    hints=(['Networks saved.','Rechecked automatically.'] if compact else
+                           ['Your selected networks are saved. The router checks them again automatically.',
+                            'Test locally checks a private copy of AdGuard. Your network stays unchanged.'])
+                elif compact:
                     hints=['AdGuard may restart.' if change else 'Private test. No changes.']
                     if change:hints.insert(0,'Apply eligible LANs.' if ready else 'Refresh IPv6 rules.')
                     elif ready:hints.insert(0,'Check DNS on each client.')
@@ -2043,7 +2060,8 @@ def ipv6_menu(ssh):
                            'Test a private copy of AdGuard over IPv4 and IPv6. Your network stays unchanged.']
                 footer=[part for hint in hints for part in textwrap.wrap(hint,limit,break_on_hyphens=False)]
                 # Reserve the title, summary and two button rows. Keep a LAN together.
-                budget=max(1,height-4-len(footer))
+                reserved=5 if waiting and fd is None else 4
+                budget=max(1,height-reserved-len(footer))
                 lines=[]
                 end=start
                 for text,tone in ipv6_lines(rows[start:],verified,compact=limit if compact else 0):
@@ -2056,11 +2074,11 @@ def ipv6_menu(ssh):
                 pair('  AdGuard Home','IPv6 DNS')
                 counter=''
                 if more or start:counter=f' · {end}/{len(rows)}' if compact else f' · {start+1}–{end}/{len(rows)}'
-                summary=state if ready or change else state+' · No eligible IPv6 network.'
+                summary=state if waiting or ready or change else state+' · No eligible IPv6 network.'
                 if len(summary+counter)>limit:summary=state
-                note(summary+counter,tone='gold' if change else 'muted')
+                note(summary+counter,tone='gold' if waiting or change else 'muted')
                 for text,tone in lines:note(text,tone=tone)
-                if len(lines)+len(footer)+5<=height:print()
+                if len(lines)+len(footer)+reserved<height:print()
                 for text in footer:note(text,tone='gold' if change else 'muted')
                 if fd is None:
                     if not (actions('Continue','Back') if more else actions(action,'Back',safe_default=True)):

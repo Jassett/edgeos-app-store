@@ -129,8 +129,9 @@ def reenable(facts,run):
             return
     ucg.execute([],'lan-preview',scopes)
     if w.actions('Enable',safe_default=True):
-        apply_dns(scopes,facts,run)
+        after=apply_dns(scopes,facts,run)
         w.show_dhcp([],scopes)
+        if getattr(after,'ipv6_dns',False) is True:w.ipv6_summary([])
 
 def initial_dns_scopes():
     """Choose from configured sources if an older manager discarded the selection."""
@@ -157,7 +158,7 @@ def initial_dns_scopes():
     if scopes[0].startswith(str(endpoints[0])+'='):scopes.insert(0,'--shared-listener')
     return scopes
 
-def edit_dns():
+def edit_dns(*,ipv6=False):
     """Only offer networks already authorized by the AdGuard configuration."""
     raw=(D/'lan.json').read_bytes()
     rows=json.loads(raw)
@@ -176,7 +177,7 @@ def edit_dns():
         raise ValueError('Custom DNS sources detected. Check the original configuration.')
     w.heading('AdGuard Home','LOCAL DNS')
     w.note('Choose which devices or networks use AdGuard on port 53.')
-    w.note('Full networks include IPv6 where supported.',tone='muted')
+    if ipv6:w.note('Full networks include IPv6 where supported.',tone='muted')
     chosen=w.selector.network_picker([v.split('=')[1] for v in entries],w.ink,
                                      initial=[entries.index(v) for v in current])
     if chosen is None:
@@ -188,6 +189,7 @@ def edit_dns():
     if set(current)==set(scopes):
         w.note('No DNS changes.')
         w.show_dhcp([],scopes)
+        if ipv6:w.ipv6_summary([])
         return
     if 'target' in rows[0]:
         if not scopes[0].startswith(str(primary)+'='):
@@ -201,6 +203,7 @@ def edit_dns():
         ucg.execute([],'edit-dns',(hashlib.sha256(raw).hexdigest(),*scopes))
         w.note('Local DNS networks updated.',tone='green')
         w.show_dhcp([],scopes)
+        if ipv6:w.ipv6_summary([])
     else:w.resume_menu()
 
 
@@ -214,7 +217,9 @@ def maintenance(run,facts,host,installed):
     # A downloaded menu still calls the installed manager for DNS changes.
     facts.legacy_dns_pair=facts.legacy_filter and 'check_local_dns()' not in commands
     facts.edit_dns=('edit-dns) lock;' in commands and (D/'lan.json').is_file() and (D/'enabled').is_file())
-    if facts.edit_dns:dns_setup=edit_dns
+    if facts.edit_dns:
+        ipv6=getattr(facts,'ipv6_dns',False) is True and not facts.legacy_filter
+        dns_setup=lambda:edit_dns(ipv6=ipv6)
     if (w.REGISTRY.has(facts.apps,'adguard') and (D/'address').is_file() and (D/'current/lan.py').is_file()
             and not (D/'scope').exists() and not (D/'lan.json').exists()):
         dns_setup=lambda:reenable(facts,run)

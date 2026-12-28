@@ -15,6 +15,7 @@ import wizard as w
 
 
 TOKEN = "ab" * 32
+PLAIN_ACTIONS = w.actions
 INFO = [ucg.REMOTE, "ipv6-info"]
 TEST = [ucg.REMOTE, "ipv6-test"]
 FACTS = """UCG_ARCH=arm64
@@ -142,6 +143,109 @@ class IPv6Menu(unittest.TestCase):
         self.assertIn("Active on 1 of 1",self.text())
         self.assertNotIn(TOKEN,self.text())
 
+    def test_waiting_on_any_lan_never_offers_apply_or_prints_its_old_address(self):
+        examples=(dict(network(reason='missing'),waiting=True),
+                  dict(network(reason='policy',enabled=True),waiting=True),
+                  dict(network(reason='stale',enabled=True),waiting=True,address='',network=''),
+                  dict(network(enabled=True),waiting=True))
+        for paused in examples:
+            with self.subTest(paused=paused):
+                self.out.seek(0)
+                self.out.truncate()
+                self.command.reset_mock()
+                self.buttons.reset_mock()
+                self.command.return_value=report(network(1),paused,state='no')
+                w.ipv6_menu([])
+                self.assertIn('Waiting for IPv6',self.text())
+                self.assertIn('selected networks are saved',self.text())
+                self.assertIn('automatically',self.text())
+                self.assertNotIn('Apply',self.text())
+                self.assertNotIn('fd42:abcd:1::1',self.text())
+                self.assertNotIn('Refresh IPv6 rules',self.text())
+                self.buttons.assert_called_once_with('Test locally','Back',safe_default=True)
+                self.command.assert_called_once_with(INFO,stderr=sp.PIPE,timeout=45)
+                self.execute.assert_not_called()
+
+    def test_waiting_local_test_is_isolated_and_resize_keeps_back_selected(self):
+        raw=report(dict(network(reason='dns',enabled=True),waiting=True),state='no')
+        self.command.return_value=raw
+        with patch.object(w.selector,'viewport',side_effect=[(100,30),(100,30),(30,8)]), \
+             patch.object(w.selector,'keyboard',return_value=nullcontext(3)), \
+             patch.object(w.selector,'read_command',side_effect=['DOWN','RESIZE','']):
+            w.ipv6_menu([])
+        self.assertIn('› Test locally',self.text())
+        self.assertIn('Test locally › Back',self.text().split('› Test locally')[-1])
+        self.command.assert_called_once()
+        self.command.reset_mock()
+        self.command.side_effect=[raw,b'']
+        self.buttons.return_value=True
+        w.ipv6_menu([])
+        self.assertEqual(self.command.call_args_list,[call(INFO,stderr=sp.PIPE,timeout=45),
+                                                     call(TEST,stderr=sp.PIPE,timeout=60)])
+        self.assertIn('Private test passed',self.text())
+        self.execute.assert_not_called()
+
+    def test_waiting_at_end_of_list_blocks_apply_on_every_minimum_screen(self):
+        rows=[network(i) for i in range(4)]+[dict(network(4,'missing'),waiting=True)]
+        self.command.return_value=report(*rows)
+        frames=[]
+        def capture(fd,size):
+            frames.append(self.out.getvalue())
+            self.out.seek(0)
+            self.out.truncate()
+            self.assertLessEqual(len(frames),len(rows))
+            return ''
+        with patch.object(w.selector,'viewport',return_value=(30,8)), \
+             patch.object(w.selector,'terminal_size',return_value=os.terminal_size((30,10))), \
+             patch.object(w.selector,'keyboard',return_value=nullcontext(3)), \
+             patch.object(w.selector,'read_command',side_effect=capture):
+            w.ipv6_menu([])
+        self.assertGreater(len(frames),1)
+        for frame in frames:
+            self.assertLessEqual(len(frame.splitlines()),8)
+            self.assertLessEqual(max(map(len,frame.splitlines())),28)
+            self.assertIn('Networks saved.',frame)
+            self.assertIn('Rechecked automatically.',frame)
+            self.assertNotIn('Apply',frame)
+        self.assertIn('Waiting',' '.join(frames[-1].split()))
+        self.assertIn('Test locally › Back',' '.join(frames[-1].split()))
+        self.command.assert_called_once()
+        self.execute.assert_not_called()
+
+    def test_waiting_summary_never_counts_a_saved_selection_as_active(self):
+        self.command.return_value=report(dict(network(enabled=True),waiting=True),
+                                        dict(network(1,'missing'),waiting=True),state='yes')
+        w.ipv6_summary([])
+        self.assertIn('2 networks waiting',self.text())
+        self.assertIn('Selection saved.',self.text())
+        self.assertIn('automatically',self.text())
+        self.assertNotIn('Active',self.text())
+        self.assertNotIn('fd42:',self.text())
+        self.buttons.assert_not_called()
+        self.execute.assert_not_called()
+
+    def test_waiting_plain_terminal_keeps_the_number_and_back_on_one_line(self):
+        # Exercise the actual numbered prompt on consoles without arrow keys.
+        self.command.return_value=report(dict(network(12,'missing'),waiting=True))
+        with patch.object(w.selector,'viewport',return_value=(30,8)), \
+             patch.object(w.selector,'terminal_size',return_value=os.terminal_size((30,10))), \
+             patch.object(w.selector,'keyboard',return_value=nullcontext(None)), \
+             patch('builtins.input',side_effect=lambda text:print(text) or '2'):
+            self.buttons.side_effect=PLAIN_ACTIONS
+            w.ipv6_menu([])
+        self.assertIn('2  Back',self.out.getvalue())
+        self.assertLessEqual(len(self.out.getvalue().splitlines()),8)
+        self.command.assert_called_once()
+        self.execute.assert_not_called()
+
+    def test_explicit_false_waiting_still_allows_valid_address_change(self):
+        self.command.return_value=report(dict(network(reason='stale',enabled=True),waiting=False),
+                                         state='no',orphaned=True)
+        w.ipv6_menu([])
+        self.buttons.assert_called_once_with('Apply','Back',safe_default=True)
+        self.assertNotIn('Waiting for IPv6',self.text())
+        self.execute.assert_not_called()
+
     def test_bad_inventory_never_displays_untrusted_text_or_offers_an_action(self):
         row = network()
         malformed = [b"",b"\xff",b"{",b"bad\noff\n{}",report(row,state="unknown"),
@@ -151,6 +255,7 @@ class IPv6Menu(unittest.TestCase):
                      report(dict(row,address="fd42::1%br0/64")),report(dict(row,address="fd42::1/32")),
                      report(dict(row,address="FD42:0:0::1/64")),report(dict(row,address="10.73.0.1/24")),
                      report(dict(network(reason="missing"),enabled=True)),
+                     *(report(dict(row,waiting=v)) for v in (None,0,1,'true',[],{})),
                      report(*[network(i) for i in range(33)]),report(row).ljust(32769)]
         for raw in malformed:
             with self.subTest(length=len(raw)):
@@ -302,3 +407,44 @@ class IPv6Menu(unittest.TestCase):
         self.assertNotIn('fd42:abcd:3::1',self.text())
         self.buttons.assert_not_called()
         self.execute.assert_not_called()
+
+    def test_network_editor_checks_ipv6_only_with_a_capable_manager(self):
+        row=dict(dev='br0',addr='10.73.0.1/24',src='10.73.0.0/24',zone='UBIOS_LAN_LOCAL_USER')
+        self.buttons.return_value=True
+        for supported in (True,False):
+            with self.subTest(supported=supported),tempfile.TemporaryDirectory() as work, \
+                    patch.object(router,'D',Path(work)),patch.object(w,'show_dhcp'), \
+                    patch.object(w,'ipv6_summary') as summary, \
+                    patch.object(w.selector,'network_picker',return_value=[1]), \
+                    patch.object(w,'maintenance_choice',return_value=('Change DNS networks','edit-dns','')):
+                root=Path(work)
+                (root/'current').mkdir()
+                (root/'current/manage').write_text('    edit-dns) lock;')
+                (root/'enabled').touch()
+                (root/'lan.json').write_text(json.dumps([row]))
+                (root/'address').write_text(row['addr'])
+                (root/'extra-lans').write_text('10.73.1.1/24')
+                facts=ucg.Facts.parse(FACTS+('UCG_IPV6_DNS=1' if supported else ''))
+                self.execute.reset_mock()
+                router.maintenance(None,facts,'10.73.0.1',False)
+                self.assertEqual(self.execute.call_args.args[1],'edit-dns')
+                if supported:summary.assert_called_once_with([])
+                else:summary.assert_not_called()
+
+    def test_resume_uses_post_activation_capability_instead_of_paused_state(self):
+        row=dict(dev='br0',addr='10.73.0.1/24',src='10.73.0.0/24',zone='UBIOS_LAN_LOCAL_USER')
+        self.buttons.return_value=True
+        before=ucg.Facts.parse(FACTS)
+        before.addresses={row['addr']:[row['dev']]}
+        before.zones={row['dev']:row['zone']}
+        for supported in (True,False):
+            after=ucg.Facts.parse(FACTS+('UCG_IPV6_DNS=1' if supported else ''))
+            with self.subTest(supported=supported),tempfile.TemporaryDirectory() as work, \
+                    patch.object(router,'D',Path(work)),patch.object(w,'show_dhcp'), \
+                    patch.object(router,'apply_dns',return_value=after) as apply, \
+                    patch.object(w,'ipv6_summary') as summary:
+                (Path(work)/'lan-paused.json').write_text(json.dumps([row]))
+                router.reenable(before,None)
+                apply.assert_called_once()
+                if supported:summary.assert_called_once_with([])
+                else:summary.assert_not_called()

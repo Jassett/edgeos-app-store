@@ -46,6 +46,61 @@ class DNSRecovery(unittest.TestCase):
         self.assertEqual(self.deferred.stat().st_mode & 0o777,0o600)
         self.v6.unlink()
 
+    def selection(self,action,*args):
+        with redirect_stdout(io.StringIO()) as buff:lan.main('ipv6-'+action,*args)
+        return json.loads(buff.getvalue())
+
+    def test_apply_cannot_discard_a_temporarily_unavailable_network(self):
+        for deferred in (False,True):
+            with self.subTest(deferred=deferred):
+                if deferred:self.defer()
+                self.fw.links=[bridge()]
+                row=self.selection('info')['networks'][0]
+                self.assertIs(row['waiting'],True)
+                self.assertIs(row['enabled'],not deferred)
+                self.assertEqual(self.selection('auto'),[])
+                with self.assertRaisesRegex(ValueError,'saved IPv6 network'):
+                    self.selection('auto','apply')
+                self.fw.links=[bridge(address(GLOBAL))]
+                self.fw.listen(GLOBAL,53)
+                row=self.selection('info')['networks'][0]
+                self.assertFalse(row.get('waiting'))
+                self.assertEqual(self.selection('auto','apply'),[record(GLOBAL)])
+                self.assertEqual(self.plan(),[record(GLOBAL)])
+        self.assertFalse(self.fw.changes)
+
+    def test_edit_another_lan_does_not_forget_a_previous_selection(self):
+        other=dict(dev='br7',addr='10.22.7.1/24',src='10.22.7.0/24',zone=LAN)
+        self.fw.links=[bridge(),bridge(address(GLOBAL),dev='br7')]
+        self.live.return_value.append(['br7',other['addr']])
+        self.fw.rules['filter'][lan.HOOK].append(['-i','br7','-j',LAN])
+        self.fw.listen(GLOBAL,53)
+        for deferred in (False,True):
+            with self.subTest(deferred=deferred):
+                if deferred:self.defer()
+                lan.main('dns-journal','begin')
+                self.scope.write_text(json.dumps([*self.rows,other]))
+                with self.assertRaisesRegex(ValueError,'saved IPv6 network'):
+                    self.selection('auto','edit')
+                # Removing the old LAN or testing one IPv4 client is explicit.
+                for rows in ([other],[dict(self.rows[0],src='10.22.0.8/32'),other]):
+                    self.scope.write_text(json.dumps(rows))
+                    self.assertEqual(self.selection('auto','edit'),[record(GLOBAL,'br7')])
+                lan.main('dns-journal','restore')
+                self.assertEqual(self.scope.read_bytes(),self.saved)
+        self.assertFalse(self.fw.changes)
+
+    def test_invalid_manual_plan_and_changed_selection_are_rejected(self):
+        self.defer()
+        for args in (('disable',),('edit','apply')):
+            with self.assertRaises(ValueError):self.selection('auto',*args)
+        self.scope.write_text(json.dumps([dict(self.rows[0],src='10.22.0.8/32')]))
+        with self.assertRaisesRegex(ValueError,'different LAN selection'):
+            self.selection('auto','apply')
+        self.scope.write_text('[]')
+        with self.assertRaises(ValueError):self.selection('auto','apply')
+        self.assertTrue(self.deferred.is_file())
+
     def test_resume_only_when_same_network_has_returned(self):
         self.defer()
         self.fw.links=[bridge()]
