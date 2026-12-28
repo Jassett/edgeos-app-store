@@ -4,7 +4,6 @@ import io
 import unittest
 from pathlib import Path
 from unittest.mock import patch, call, Mock
-import tempfile
 
 import wizard as w
 import ucg
@@ -87,8 +86,11 @@ class Wizard(unittest.TestCase):
             with self.assertRaises(ValueError):w.selection(t,nets)
 
     def test_cancel_before_trial(self):
-        with patch.object(ucg,'main',return_value=facts()) as cli,patch('builtins.input',side_effect=['1','cancel']):
+        with patch.object(ucg,'main',return_value=facts()) as cli,patch('builtins.input',side_effect=['1','cancel']), \
+             patch.object(w.sp,'check_output',return_value=b'{}') as dhcp:
             w.wizard(HOST,'22','adguard',['ssh'])
+        dhcp.assert_called_once()
+        self.assertIn('dhcp-dns',dhcp.call_args.args[0][-1])
         self.assertEqual([x.args[0][6] for x in cli.call_args_list],['doctor','plan'])
 
     def test_no_adguard_credentials_for_tailscale(self):
@@ -318,8 +320,11 @@ class GuidedSetup(unittest.TestCase):
 
     def test_blank_does_not_confirm_installation(self):
         with patch.object(ucg,'main',return_value=facts()) as go, \
+             patch.object(w.sp,'check_output',return_value=b'{}') as dhcp, \
              patch('builtins.input',side_effect=['','','']):
             w.wizard(HOST,'22','both',['ssh'])
+        dhcp.assert_called_once()
+        self.assertIn('dhcp-dns',dhcp.call_args.args[0][-1])
         self.assertEqual([x.args[0][6] for x in go.call_args_list],['doctor','plan'])
 
     def test_preview_has_no_external_effects(self):

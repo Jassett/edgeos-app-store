@@ -1,0 +1,711 @@
+"""IPv6 policy, fallback and restart tests. No host networking or firewall access."""
+from contextlib import redirect_stdout
+import io
+import json
+from pathlib import Path
+import shlex
+import subprocess as sp
+import tempfile
+import unittest
+from unittest.mock import call,patch
+
+from gateway import lan
+
+
+LAN='UBIOS_LAN_LOCAL_USER'
+GUEST='UBIOS_GUEST_LOCAL_USER'
+HOOK=lan.HOOK
+ADDRESS='fd42:16::1'
+GLOBAL='2a02:111:222::1'
+PORT=1053
+
+
+def address(host=ADDRESS,**extra):
+    return dict(dict(family='inet6',local=host,prefixlen=64,scope='global',
+                     valid_life_time=4294967295,preferred_life_time='forever'),**extra)
+
+
+def bridge(*addrs,dev='br0'):
+    return dict(ifname=dev,flags=['UP','LOWER_UP'],addr_info=list(addrs))
+
+
+def record(host=ADDRESS,dev='br0'):
+    return dict(dev=dev,address=host+'/64')
+
+
+class Firewall:
+    """Only implement exact command forms expected from this module."""
+    def __init__(self):
+        self.version='ip6tables v1.8.9 (legacy)'
+        self.links=[bridge(address())]
+        self.routes=[dict(dst='default',dev='eth3')]
+        self.sockets=[]
+        self.listen(ADDRESS,53)
+        self.rules={
+            'nat':{'PREROUTING':[['-j','UBIOS_PREROUTING_JUMP']]},
+            'filter':{'INPUT':[['-j',HOOK]],
+                      HOOK:[['-i','br0','-j',LAN]],
+                      LAN:[['-m','set','--match-set','UBIOS_blocked_clients_v6','src','-j','DROP'],
+                           ['-m','comment','--comment','test fixture','-j','ACCEPT']]}}
+        self.commands=[]
+        self.changes=[]
+        self.flows=[]
+        self.fail=None
+
+    def listen(self,host,port=PORT):
+        for proto in lan.PROTOS:
+            self.sockets.append(f'{proto} LISTEN 0 128 [{host}]:{port} [::]:*')
+
+    def flow(self,args,**kwargs):
+        self.flows.append(args)
+        assert args[0]=='conntrack' and args[1] in ('-L','-D')
+        assert kwargs['timeout']<=5 and kwargs['env']['LC_ALL']=='C'
+        return sp.CompletedProcess(args,0,stdout='',stderr='')
+
+    def command(self,*args,absent=False):
+        self.commands.append(args)
+        if args==('ip','-j','-6','addr','show'):return json.dumps(self.links)
+        if args==('ip','-j','-6','route','show','table','all'):return json.dumps(self.routes)
+        if args==('ss','-H','-6','-lntu'):return '\n'.join(self.sockets)
+        if args==('ip6tables','--version'):return self.version
+        assert args[:4]==('ip6tables','-w','3','-t'),args
+        table,action,*tail=args[4:]
+        listing=self.rules[table]
+        if action=='-S':
+            assert not tail
+            return '\n'.join(shlex.join(['-A',chain,*fields])
+                             for chain,rows in listing.items() for fields in rows)
+        chain,*rule=tail
+        if action=='-C':
+            assert absent
+            return '' if rule in listing[chain] else None
+        assert (table,chain) in (('nat','PREROUTING'),('filter','INPUT'))
+        if self.fail and self.fail(table,action,chain,rule):
+            raise RuntimeError('Synthetic command failure')
+        self.changes.append((table,action,chain,rule))
+        if action=='-I':
+            listing[chain].insert(0,rule)
+        elif action=='-A':
+            listing[chain].append(rule)
+        elif action=='-D':
+            listing[chain].remove(rule)
+        else:
+            raise AssertionError(args)
+        return ''
+
+    @property
+    def guards(self):
+        return [r for r in self.rules['filter']['INPUT'] if 'DROP' in r]
+
+    @property
+    def targets(self):
+        return [r for r in self.rules['nat']['PREROUTING'] if 'DNAT' in r]
+
+
+class IPv6Policy(unittest.TestCase):
+    def setUp(self):
+        temp=tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root=Path(temp.name)
+        self.saved=self.root/'lan6.json'
+        self.ipv4=self.root/'lan.json'
+        self.ports=self.root/'ports.conf'
+        self.ports.write_text('1053 13443\n')
+        self.rows=[dict(dev='br0',addr='10.22.0.1/24',src='10.22.0.0/24',zone=LAN)]
+        self.ipv4.write_text(json.dumps(self.rows))
+        self.fw=Firewall()
+        self.mock(lan,'D',self.root)
+        self.mock(lan,'FILE',self.ipv4)
+        self.mock(lan,'command',side_effect=self.fw.command)
+        self.live=self.mock(lan,'available',return_value=[['br0','10.22.0.1/24']])
+        self.flow=self.mock(lan.sp,'run',side_effect=self.fw.flow)
+        self.probe=self.mock(lan,'probe')
+        self.mock(lan.socket,'socket',side_effect=AssertionError('No real sockets'))
+
+    def mock(self,*args,**kwargs):
+        hook=patch.object(*args,**kwargs)
+        self.addCleanup(hook.stop)
+        return hook.start()
+
+    def cli(self,action,*args):
+        buf=io.StringIO()
+        with redirect_stdout(buf):
+            lan.main('ipv6-'+action,*args)
+        if buf.getvalue():return json.loads(buf.getvalue())
+
+    def start(self):
+        self.saved.write_text(json.dumps([record()]))
+        self.cli('guard')
+        self.fw.listen('::1')
+        self.fw.listen(ADDRESS)
+
+    def test_preview_plan_auto_and_info_are_read_only(self):
+        self.assertEqual(self.cli('info'),dict(networks=[dict(dev='br0',network='10.22.0.0/24',
+                         address=ADDRESS+'/64',reason='ready',enabled=False)],orphaned=False))
+        self.assertEqual(self.cli('auto'),[record()])
+        self.assertEqual(self.cli('plan','br0='+ADDRESS+'/64'),[record()])
+        self.assertFalse(self.saved.exists())
+        self.ipv4.unlink()
+        self.ports.unlink()
+        self.assertEqual(self.cli('info'),dict(networks=[],orphaned=False))
+        self.assertEqual(self.cli('auto'),[])
+        with patch.object(lan,'zone',return_value=LAN):
+            projected=self.cli('info','br0=10.22.0.1/24')
+            self.assertEqual(projected['networks'][0]['reason'],'ready')
+        self.assertEqual(list(self.root.iterdir()),[])
+        self.assertEqual(self.fw.changes,[])
+        self.assertTrue(all(c[1]=='-L' for c in self.fw.flows))
+
+    def test_stale_saved_selection_remains_visible_and_explicit_reapply_rechecks(self):
+        self.saved.write_text(json.dumps([record()]))
+        self.fw.links=[bridge(address(GLOBAL,dynamic=True,valid_life_time=3600,preferred_life_time=1800))]
+        self.fw.listen(GLOBAL,53)
+        info=self.cli('info')
+        self.assertTrue(info['orphaned'])
+        entry=info['networks'][0]
+        self.assertEqual((entry['address'],entry['enabled'],entry['reason']),(ADDRESS+'/64',True,'stale'))
+        self.assertEqual(self.cli('auto'),[record(GLOBAL)])
+        self.assertEqual(self.cli('plan','br0='+GLOBAL+'/64'),[record(GLOBAL)])
+        with self.assertRaises(ValueError):self.cli('plan','br0='+ADDRESS+'/64')
+        self.assertEqual(json.loads(self.saved.read_text()),[record()])
+        self.ipv4.unlink()
+        info=self.cli('info')
+        self.assertEqual(info['networks'][0]['address'],ADDRESS+'/64')
+        self.assertTrue(info['orphaned'])
+
+    def test_reject_untrusted_args_and_ambiguous_mappings(self):
+        choice='br0='+ADDRESS+'/64'
+        for args in ((),(choice,choice),('br0='+GLOBAL+'/64',),('br0='+ADDRESS,),('br0=::/0',),
+                     ('-I',),('br0='+ADDRESS+'%br0/64',),('br0=FD42:16::1/64',),('br0='+ADDRESS+'/64\n',)):
+            with self.subTest(args=args),self.assertRaises(ValueError):self.cli('plan',*args)
+        for live in ([],[['br0','10.22.0.1/24'],['br0','10.33.0.1/24']],
+                     [['br0','10.22.0.1/24'],['br3','10.22.0.1/24']]):
+            self.live.return_value=live
+            self.assertEqual(self.cli('auto'),[])
+        self.assertFalse(self.fw.changes)
+
+    def test_saved_records_are_strict_unique_and_canonical(self):
+        for addr in ('::','::1','fe80::a','ff02::1','::ffff:10.22.0.1','2001:db8::1',
+                     '2002::1','3fff::1','fc00::1','fd42:16::','fd42:16::1%br0','FD42:16::1'):
+            with self.subTest(addr=addr),self.assertRaises(ValueError):lan.ipv6_validate([record(addr)])
+        for records in ({},[],[record()]*2,[record(),record('fd42:16::2','br2')],
+                        [record(),record(GLOBAL)],[dict(record(),extra='x')],
+                        [dict(record(),address=ADDRESS+'/128')],[dict(record(),address=5)],
+                        [record(dev='br4095')],[record(dev='br01')],[record(dev='eth0')],
+                        [record(dev='br0;reboot')],[record(dev='br0\n')],[record(dev='-j')]):
+            with self.subTest(records=records),self.assertRaises(ValueError):lan.ipv6_validate(records)
+        self.saved.symlink_to(self.ipv4)
+        with self.assertRaises(ValueError):self.cli('guard')
+        self.assertFalse(self.fw.commands)
+
+    def test_ula_preference_and_short_lived_or_temporary_addresses(self):
+        self.fw.links=[bridge(address(GLOBAL),address(),address('fe80::1',scope='link'))]
+        self.assertEqual(self.cli('auto'),[record()])
+        for attrs in [dict(flags=['tentative']),dict(dynamic=True),dict(temporary=True),
+                      dict(deprecated=True),dict(dadfailed=True),dict(optimistic=True),
+                      dict(preferred_life_time=20),dict(valid_life_time=0),dict(prefixlen=56),
+                      dict(scope='host'),dict(flags=['secondary'])]:
+            self.fw.links=[bridge(address(**attrs))]
+            with self.subTest(attrs=attrs):self.assertEqual(self.cli('auto'),[])
+        self.fw.listen(GLOBAL,53)
+        self.fw.links=[bridge(address(GLOBAL,flags=['dynamic'],valid_life_time=3600))]
+        self.assertEqual(self.cli('auto'),[record(GLOBAL)])
+        self.fw.links=[bridge(address(GLOBAL,temporary=True))]
+        self.assertEqual(self.cli('auto'),[])
+
+    def test_rejects_wan_aliases_and_overlaps_before_installing_guards(self):
+        self.saved.write_text(json.dumps([record()]))
+        for links,routes in (
+                ([bridge(address())],[dict(dst='default',dev='br0')]),
+                ([bridge(address())],[dict(dst='::/0',nexthops=[dict(dev='eth1'),dict(dev='br0')])]),
+                ([bridge(address())],[dict(dst='default',nhid=19)]),
+                ([bridge(address(),address('fd42:16::2'))],[]),
+                ([bridge(address()),bridge(address('fd42:16::5',prefixlen=56),dev='eth0')],[]),
+                ([dict(bridge(address()),flags=[])],[]),([],[])):
+            self.fw.links,self.fw.routes=links,routes
+            self.assertEqual(self.cli('auto'),[])
+            with self.assertRaises(ValueError):self.cli('guard')
+        self.assertFalse(self.fw.changes)
+
+    def test_partial_guest_nft_and_missing_native_never_enable(self):
+        self.ipv4.write_text(json.dumps([dict(self.rows[0],src='10.22.0.14/32')]))
+        self.assertEqual(self.cli('info')['networks'][0]['reason'],'partial')
+        self.ipv4.write_text(json.dumps([dict(self.rows[0],zone=GUEST)]))
+        self.assertEqual(self.cli('info')['networks'][0]['reason'],'policy')
+        self.ipv4.write_text(json.dumps(self.rows))
+        self.fw.version='ip6tables v1.8.9 (nf_tables)'
+        self.assertEqual(self.cli('auto'),[])
+        self.fw.version='ip6tables v1.8.9 (legacy)'
+        self.fw.sockets.pop()
+        self.assertEqual(self.cli('info')['networks'][0]['reason'],'dns')
+        self.fw.listen('::',53)
+        self.assertEqual(self.cli('auto'),[record()])
+        self.fw.listen('::')
+        self.assertEqual(self.cli('info')['networks'][0]['reason'],'conflict')
+        self.assertFalse(self.fw.changes)
+
+    def test_existing_loopback_port_does_not_get_claimed(self):
+        self.fw.listen('::1')
+        self.assertEqual(self.cli('info')['networks'][0]['reason'],'conflict')
+        self.assertEqual(self.cli('auto'),[])
+        self.assertFalse(self.fw.changes)
+
+    def test_malformed_receipt_and_symlink_are_never_followed_or_applied(self):
+        for data in ('not json','[{"dev":"br2","dev":"br0","address":"fd42:16::1/64"}]',
+                     '['*5000, json.dumps([record('2001:db8::1')])):
+            self.saved.write_text(data)
+            self.assertTrue(self.cli('info')['orphaned'])
+            with self.assertRaises(ValueError):self.cli('guard')
+            with self.assertRaises(ValueError):self.cli('clear')
+        self.saved.unlink()
+        self.saved.symlink_to(self.ipv4)
+        self.assertTrue(self.cli('info')['orphaned'])
+        self.assertFalse(self.fw.changes or self.fw.flows)
+
+    def test_no_prefix_avoids_firewall_sockets_and_manager(self):
+        self.fw.links=[bridge(address('fe80::a',scope='link'))]
+        self.assertEqual(self.cli('auto'),[])
+        self.live.assert_not_called()
+        self.assertFalse(self.fw.flows)
+        self.assertTrue(all(cmd[0]=='ip' for cmd in self.fw.commands))
+
+    def start_multiple(self):
+        second=dict(dev='br5',addr='10.24.0.1/24',src='10.24.0.0/24',zone='UBIOS_CUSTOM1_LOCAL_USER')
+        self.rows.append(second)
+        self.ipv4.write_text(json.dumps(self.rows))
+        self.live.return_value.append([second['dev'],second['addr']])
+        self.fw.links.append(bridge(address(GLOBAL),dev='br5'))
+        self.fw.rules['filter'][HOOK].append(['-i','br5','-j',second['zone']])
+        self.fw.rules['filter'][second['zone']]=[['-j','ACCEPT']]
+        self.fw.listen(GLOBAL,53)
+        records=self.cli('auto')
+        self.assertEqual(records,[record(),record(GLOBAL,'br5')])
+        self.saved.write_text(json.dumps(records))
+        self.cli('guard')
+        for addr in ('::1',ADDRESS,GLOBAL):self.fw.listen(addr)
+        return second
+
+    def test_multiple_custom_lans_get_separate_scopes_and_full_cleanup(self):
+        self.start_multiple()
+        lan.watch_ipv6(self.rows,PORT)
+        self.cli('verify')
+        self.assertEqual(len(self.fw.targets),4)
+        self.assertEqual(len(self.fw.guards),16)
+        for rule in self.fw.targets:
+            host=ADDRESS if rule[rule.index('-i')+1]=='br0' else GLOBAL
+            self.assertEqual(rule[rule.index('-d')+1],host+'/128')
+        self.cli('clear')
+        self.assertFalse(self.fw.targets or self.fw.guards)
+
+    def test_multiple_lans_prefix_change_preserves_healthy_lan_and_flows(self):
+        self.start_multiple()
+        lan.watch_ipv6(self.rows,PORT)
+        previous=lan.watch_ipv6(self.rows,PORT)
+        expected=[rule for rule in self.fw.targets if 'br0' in rule]
+        self.fw.flows.clear()
+        self.fw.changes.clear()
+        old=self.fw.links.pop()
+        self.fw.links.append(bridge(address('2a02:111:333::1'),dev='br5'))
+        with self.assertRaisesRegex(lan.IPv6Partial,'1/2 LANs.*br5.*address changed'):
+            lan.watch_ipv6(self.rows,PORT,previous)
+        self.assertEqual(self.fw.targets,expected)
+        self.assertEqual(len(self.fw.guards),16)
+        self.assertEqual([x[-1] for x in self.fw.flows],['1053'])
+        self.assertEqual(len(self.fw.changes),2)
+        with self.assertRaises(lan.IPv6Partial):lan.watch_ipv6(self.rows,PORT)
+        with self.assertRaisesRegex(ValueError,'address changed'):self.cli('verify')
+        self.assertEqual(len(self.fw.changes),2)
+        self.fw.links[-1]=old
+        lan.watch_ipv6(self.rows,PORT)
+        self.cli('verify')
+        self.assertEqual(len(self.fw.targets),4)
+        self.assertTrue(all('br5' in entry[-1] for entry in self.fw.changes))
+        self.assertTrue(all(GLOBAL in flow for flow in self.fw.flows))
+        self.assertEqual(self.fw.flows[-1][-1],'53')
+
+    def test_multiple_lans_local_denial_or_socket_loss_does_not_disable_other_lans(self):
+        second=self.start_multiple()
+        policy=self.fw.rules['filter'][second['zone']]
+        sockets=self.fw.sockets[:]
+        for cause in ('policy','native','private','alias'):
+            lan.watch_ipv6(self.rows,PORT)
+            previous=lan.watch_ipv6(self.rows,PORT)
+            self.fw.changes.clear()
+            if cause=='policy':policy.insert(0,['-j','DROP'])
+            if cause in ('native','private'):
+                port=53 if cause=='native' else PORT
+                self.fw.sockets=[s for s in sockets if not (s.startswith('tcp') and f'[{GLOBAL}]:{port} ' in s)]
+            if cause=='alias':self.live.return_value.append(['br5','10.25.0.1/24'])
+            with self.subTest(cause=cause),self.assertRaises(ValueError) as verify:self.cli('verify')
+            self.assertNotIsInstance(verify.exception,lan.IPv6Partial)
+            self.assertFalse(self.fw.changes)
+            with self.assertRaisesRegex(lan.IPv6Partial,'br5'):lan.watch_ipv6(self.rows,PORT,previous)
+            self.assertEqual(len(self.fw.targets),2)
+            self.assertEqual(len(self.fw.guards),16)
+            self.assertTrue(all('br0' in rule for rule in self.fw.targets))
+            if cause=='policy':policy.pop(0)
+            if cause=='alias':self.live.return_value.pop()
+            self.fw.sockets=sockets
+            lan.watch_ipv6(self.rows,PORT)
+            self.cli('verify')
+            self.assertEqual(len(self.fw.targets),4)
+
+    def test_multiple_lans_partial_repair_and_global_firewall_errors(self):
+        self.start_multiple()
+        self.fw.links.pop()
+        with self.assertRaises(lan.IPv6Partial):lan.watch_ipv6(self.rows,PORT,cold=True)
+        self.assertEqual(len(self.fw.targets),2)
+        rules=self.fw.rules['nat']['PREROUTING']
+        rules.pop()
+        with self.assertRaises(lan.IPv6Partial):lan.watch_ipv6(self.rows,PORT)
+        self.assertEqual(len(self.fw.targets),2)
+        rules.pop()
+        self.fw.fail=lambda t,a,c,r:t=='nat' and a=='-A'
+        with self.assertRaises(RuntimeError):lan.watch_ipv6(self.rows,PORT)
+        self.assertFalse(self.fw.targets)
+        self.assertEqual(len(self.fw.guards),16)
+        self.fw.fail=None
+        with self.assertRaises(lan.IPv6Partial):lan.watch_ipv6(self.rows,PORT)
+        foreign=['-i','eth4','-j','OTHER']
+        rules.append(foreign)
+        with self.assertRaisesRegex(ValueError,'Unexpected IPv6 NAT rule'):lan.watch_ipv6(self.rows,PORT)
+        self.assertFalse(self.fw.targets)
+        self.assertIn(foreign,rules)
+
+    def test_multiple_lans_shared_faults_release_all_redirects_and_keep_guards(self):
+        self.start_multiple()
+        for cause in ('all','filter','wildcard'):
+            lan.watch_ipv6(self.rows,PORT)
+            links=self.fw.links
+            if cause=='all':self.fw.links=[]
+            if cause=='filter':self.probe.side_effect=ValueError('bad AAAA block')
+            if cause=='wildcard':self.fw.sockets.append('udp LISTEN 0 128 [::]:1053 [::]:*')
+            with self.subTest(cause=cause),self.assertRaises(ValueError) as error:lan.watch_ipv6(self.rows,PORT)
+            self.assertNotIsInstance(error.exception,lan.IPv6Partial)
+            self.assertFalse(self.fw.targets)
+            self.assertEqual(len(self.fw.guards),16)
+            self.fw.links=links
+            self.probe.side_effect=None
+            if cause=='wildcard':self.fw.sockets.pop()
+
+    def test_multiple_lans_watcher_reports_partial_once_and_restores_without_restart(self):
+        self.start_multiple()
+        self.mock(lan,'healthy')
+        self.mock(lan,'check_policy')
+        clean=self.mock(lan,'clean')
+        recovery=self.mock(lan,'ipv6_guard_recovery')
+        saved=self.fw.links.pop()
+        passes=[]
+        def tick(seconds):
+            passes.append(len(self.fw.targets))
+            if len(passes)==2:self.fw.links.append(saved)
+            if len(passes)==3:self.ipv4.unlink()
+        self.mock(lan.time,'sleep',side_effect=tick)
+        out=io.StringIO()
+        with redirect_stdout(out):lan.main('watch')
+        self.assertEqual(passes,[2,2,4])
+        self.assertEqual(out.getvalue().count('1/2 LANs'),1)
+        self.assertEqual(out.getvalue().count('IPv6 DNS restored'),1)
+        self.assertNotIn('Native IPv6 DNS requested',out.getvalue())
+        recovery.assert_not_called()
+        clean.assert_not_called()
+
+    def test_unknown_zone_grants_and_mixed_deny_policies_fail_closed(self):
+        for rule in (['-j','DROP'],['-p','udp','--dport','53','-j','REJECT'],
+                     ['-j','CUSTOM'],['-m','set','--match-set','other','src','-j','DROP'],
+                     ['-p','tcp','-m','tcp','--dport','53','-j','ACCEPT']):
+            self.fw.rules['filter'][LAN]=[rule,['-j','ACCEPT']]
+            with self.subTest(rule=rule):self.assertEqual(self.cli('auto'),[])
+        self.fw.rules['filter'][LAN]=[]
+        self.assertEqual(self.cli('auto'),[])
+        self.fw.rules['filter'][HOOK]=[['-i','br0','-j','UBIOS_WAN_LOCAL_USER']]
+        self.assertEqual(self.cli('auto'),[])
+        self.assertFalse(self.fw.changes)
+
+    def test_device_scoped_native_sockets_and_unifi_hooks(self):
+        filters=self.fw.rules['filter']
+        filters['INPUT']=[['-j','ALIEN'],['-i','lo','-j','LO_IPS'],['-j','UBIOS_INPUT_JUMP']]
+        filters['UBIOS_INPUT_JUMP']=[['-j','UBIOS_DNS_PBR_JUMP'],['-j',HOOK]]
+        filters[HOOK]=[['-i','br0','-m','comment','--comment','0123456789','-j',LAN]]
+        filters[LAN].insert(0,['-m','set','--match-set','UBIOS_blocked_clients_v6','src','-j','NFLOG'])
+        self.fw.sockets=[f'{p} LISTEN 0 128 [::]%br1:53 [::]:*' for p in lan.PROTOS]
+        self.assertEqual(self.cli('auto'),[])
+        self.fw.sockets.extend(f'{p} LISTEN 0 128 [::]%br0:53 [::]:*' for p in lan.PROTOS)
+        self.assertEqual(self.cli('auto'),[record()])
+        filters['INPUT'].insert(0,['-p','udp','--dport','53','-j','DROP'])
+        self.assertEqual(self.cli('auto'),[])
+        filters['INPUT'].pop(0)
+        filters['UBIOS_INPUT_JUMP'].insert(0,['-j','FOREIGN'])
+        self.assertEqual(self.cli('auto'),[])
+        filters['UBIOS_INPUT_JUMP']=[]
+        self.assertEqual(self.cli('auto'),[])
+
+    def test_cold_start_protects_only_private_port_without_dns_or_policy(self):
+        self.saved.write_text(json.dumps([record()]))
+        self.fw.sockets.clear()
+        self.fw.rules['filter'].pop(HOOK)
+        self.ipv4.unlink()
+        self.cli('guard')
+        self.assertEqual(len(self.fw.guards),8)
+        self.assertFalse(self.fw.targets)
+        self.assertFalse(self.fw.flows)
+        self.assertEqual(self.fw.rules['filter']['INPUT'][:8],self.fw.guards)
+        for rule in self.fw.guards:
+            self.assertEqual(rule[-2:],['-j','DROP'])
+            self.assertEqual(rule[rule.index('-d')+1],ADDRESS+'/128')
+            self.assertEqual(rule[rule.index('--dport')+1],str(PORT))
+            self.assertIn('!',rule)
+            self.assertTrue(lan.ipv6_label(rule).startswith('ucgf6-'))
+        self.cli('guard')
+        self.assertEqual(len(self.fw.changes),8)
+
+    def test_activate_verify_restart_and_retire_only_exact_rules_and_flows(self):
+        self.start()
+        self.assertIsNone(lan.watch_ipv6(self.rows,PORT))
+        self.assertEqual(len(self.fw.targets),2)
+        self.assertEqual(self.probe.call_args_list,[call('::1',PORT,False),call('::1',PORT,True)])
+        for rule in self.fw.targets:
+            self.assertEqual(rule[rule.index('-s')+1],'fd42:16::/64')
+            self.assertEqual(rule[rule.index('-i')+1],'br0')
+            self.assertEqual(rule[rule.index('-d')+1],ADDRESS+'/128')
+            self.assertEqual(rule[rule.index('--dport')+1],'53')
+            self.assertEqual(rule[-4:],['-j','DNAT','--to-destination',f'[{ADDRESS}]:1053'])
+        self.assertEqual(self.fw.rules['nat']['PREROUTING'][0],['-j','UBIOS_PREROUTING_JUMP'])
+        self.cli('verify')
+        self.cli('guard')
+        previous=lan.watch_ipv6(self.rows,PORT)
+        self.assertIsNotNone(previous)
+        self.assertEqual(lan.watch_ipv6(self.rows,PORT,previous),previous)
+        self.assertEqual(len(self.fw.changes),10)
+        self.assertTrue(all('ACCEPT' not in entry[-1] for entry in self.fw.changes))
+        self.fw.links=[]
+        self.ipv4.unlink()
+        self.cli('clear')
+        self.assertFalse(self.fw.guards or self.fw.targets)
+        self.assertEqual(self.fw.rules['filter']['INPUT'],[['-j',HOOK]])
+        deleted=[row for row in self.fw.flows if row[1]=='-D']
+        self.assertEqual([row[-1] for row in deleted],['53','1053'])
+        for row in deleted:
+            self.assertEqual(row[:-1],['conntrack','-D','-f','ipv6','-p','udp',
+                    '--orig-src','fd42:16::/64','--orig-dst',ADDRESS,'--orig-port-dst','53',
+                    '--reply-src',ADDRESS,'--reply-port-src'])
+
+    def test_disconnected_lan_and_bad_sockets_never_hide_behind_cache(self):
+        self.start()
+        lan.watch_ipv6(self.rows,PORT)
+        previous=lan.watch_ipv6(self.rows,PORT)
+        self.fw.sockets.pop()
+        with self.assertRaises(ValueError):lan.watch_ipv6(self.rows,PORT,previous)
+        self.assertFalse(self.fw.targets)
+        self.assertEqual(len(self.fw.guards),8)
+        self.fw.listen(ADDRESS)
+        lan.watch_ipv6(self.rows,PORT)
+        self.fw.sockets.append('udp LISTEN 0 128 [::]%br0:1053 [::]:*')
+        with self.assertRaises(ValueError):lan.watch_ipv6(self.rows,PORT)
+        self.fw.sockets.pop()
+        self.fw.links=[]
+        with self.assertRaises(ValueError):lan.watch_ipv6(self.rows,PORT)
+        self.assertFalse(self.fw.targets)
+        self.assertEqual(len(self.fw.guards),8)
+
+    def test_policy_drift_filter_failure_and_recovery(self):
+        self.start()
+        lan.watch_ipv6(self.rows,PORT)
+        previous=lan.watch_ipv6(self.rows,PORT)
+        self.fw.rules['filter'][LAN].insert(0,['-j','DROP'])
+        with self.assertRaises(ValueError):lan.watch_ipv6(self.rows,PORT,previous)
+        self.assertFalse(self.fw.targets)
+        self.assertEqual(len(self.fw.guards),8)
+        self.fw.rules['filter'][LAN].pop(0)
+        lan.watch_ipv6(self.rows,PORT)
+        self.probe.side_effect=[None,ValueError('bad AAAA block')]
+        with self.assertRaises(ValueError):lan.watch_ipv6(self.rows,PORT)
+        self.assertFalse(self.fw.targets)
+        self.assertEqual(len(self.fw.guards),8)
+        self.probe.side_effect=None
+        lan.watch_ipv6(self.rows,PORT)
+        self.assertEqual(len(self.fw.targets),2)
+
+    def test_partial_nat_write_is_rolled_back_and_no_unrelated_entry_is_removed(self):
+        self.start()
+        self.fw.fail=lambda t,a,c,r:t=='nat' and a=='-A' and 'tcp' in r
+        with self.assertRaises(RuntimeError):lan.watch_ipv6(self.rows,PORT)
+        self.assertFalse(self.fw.targets)
+        self.assertEqual(len(self.fw.guards),8)
+        self.fw.fail=None
+        lan.watch_ipv6(self.rows,PORT)
+        foreign=self.fw.targets[0][:]
+        foreign[foreign.index('-i')+1]='eth1'
+        self.fw.rules['nat']['PREROUTING'].append(foreign)
+        with self.assertRaises(ValueError):lan.watch_ipv6(self.rows,PORT)
+        self.assertEqual(self.fw.targets,[foreign])
+        self.cli('clear')
+        self.assertEqual(self.fw.targets,[foreign])
+
+    def test_displaced_protections_and_interrupted_repair_restore_priority(self):
+        self.start()
+        lan.watch_ipv6(self.rows,PORT)
+        previous=lan.watch_ipv6(self.rows,PORT)
+        rules=self.fw.rules['filter']['INPUT']
+        rules.insert(0,['-j','ALIEN'])
+        self.assertIsNone(lan.watch_ipv6(self.rows,PORT,previous))
+        self.assertEqual(rules[:8],self.fw.guards)
+        self.assertEqual(rules[8:], [['-j','ALIEN'],['-j',HOOK]])
+        drops,_=lan.ipv6_rules([record()],PORT)
+        spare=list(lan.ipv6_spare(drops[0])[3:])
+        rules.insert(0,spare)
+        with self.assertRaises(ValueError):self.cli('verify')
+        lan.watch_ipv6(self.rows,PORT)
+        self.assertNotIn(spare,rules)
+        rules.insert(0,spare)
+        self.cli('clear')
+        self.assertEqual(rules,[['-j','ALIEN'],['-j',HOOK]])
+
+    def test_guard_repair_precedes_fallback_even_if_native_dns_disappears(self):
+        self.start()
+        lan.watch_ipv6(self.rows,PORT)
+        self.fw.sockets.clear()
+        self.fw.rules['filter']['INPUT']=[['-j',HOOK]]
+        with self.assertRaisesRegex(ValueError,'Native IPv6 DNS'):lan.watch_ipv6(self.rows,PORT)
+        self.assertEqual(len(self.fw.guards),8)
+        self.assertFalse(self.fw.targets)
+
+    def test_guard_failure_rolls_back_before_bind_without_touching_unowned_rules(self):
+        self.saved.write_text(json.dumps([record()]))
+        initial=self.fw.rules['filter']['INPUT'][:]
+        self.fw.fail=lambda t,a,c,r:t=='filter' and a=='-I' and len(self.fw.changes)==3
+        with self.assertRaises(RuntimeError):self.cli('guard')
+        self.assertEqual(self.fw.rules['filter']['INPUT'],initial)
+        self.assertFalse(self.fw.flows or self.fw.targets)
+
+    def test_vlan_drift_ipv4_alias_and_changed_receipt_clear_old_mapping(self):
+        self.start()
+        lan.watch_ipv6(self.rows,PORT)
+        previous=lan.watch_ipv6(self.rows,PORT)
+        self.live.return_value.append(['br0','10.88.0.1/24'])
+        with self.assertRaises(ValueError):lan.watch_ipv6(self.rows,PORT,previous)
+        self.assertFalse(self.fw.targets)
+        self.live.return_value.pop()
+        lan.watch_ipv6(self.rows,PORT)
+        self.saved.write_text(json.dumps([record(GLOBAL)]))
+        with self.assertRaises(ValueError):lan.watch_ipv6(self.rows,PORT,selected=[record()])
+        self.assertFalse(self.fw.targets)
+
+    def test_recent_read_only_pass_reuses_rule_checks_but_retests_filtering(self):
+        self.start()
+        lan.watch_ipv6(self.rows,PORT)
+        previous=lan.watch_ipv6(self.rows,PORT)
+        self.fw.commands.clear()
+        self.probe.reset_mock()
+        self.assertIs(lan.watch_ipv6(self.rows,PORT,previous),previous)
+        self.assertFalse(any('-C' in cmd for cmd in self.fw.commands))
+        self.assertEqual(len(self.fw.commands),5)
+        self.assertEqual(self.probe.call_count,2)
+        with patch.object(lan.time,'monotonic',return_value=previous[1]+lan.FULL_CHECK_SECONDS):
+            lan.watch_ipv6(self.rows,PORT,previous)
+        self.assertTrue(any('-C' in cmd for cmd in self.fw.commands))
+
+    def test_native_socket_loss_prefix_change_and_repeated_udp_transitions(self):
+        self.start()
+        lan.watch_ipv6(self.rows,PORT)
+        sockets=self.fw.sockets[:]
+        for kind in ('native','prefix','ipv4-only-any','link-down'):
+            if kind=='native':
+                self.fw.sockets=[s for s in sockets if ']:'+str(PORT) in s]
+            elif kind=='prefix':
+                self.fw.links=[bridge(address(GLOBAL))]
+            elif kind=='ipv4-only-any':
+                self.fw.sockets=[s.replace('['+ADDRESS+']:53','0.0.0.0:53') for s in sockets]
+            else:
+                self.fw.links=[]
+            with self.subTest(kind=kind),self.assertRaises(ValueError):lan.watch_ipv6(self.rows,PORT)
+            self.assertFalse(self.fw.targets)
+            self.assertEqual(len(self.fw.guards),8)
+            self.assertEqual(self.fw.flows[-1][-1],'1053')
+            self.fw.sockets=sockets
+            self.fw.links=[bridge(address())]
+            lan.watch_ipv6(self.rows,PORT)
+            self.assertEqual(self.fw.flows[-1][-1],'53')
+            self.assertEqual(len(self.fw.targets),2)
+        self.fw.flows.clear()
+        lan.watch_ipv6(self.rows,PORT,cold=True)
+        self.assertEqual([row[-1] for row in self.fw.flows],['53'])
+
+    def test_wildcard_requires_ipv6_inventory_and_both_protocols_for_this_bridge(self):
+        for addr,eligible in (('*',True),('[::]',True),('0.0.0.0',False),('[::]%lo',False),
+                              ('[::]%br0',True),('[::]%br01',False),('[::]%br10',False)):
+            self.fw.sockets=[f'{p} LISTEN 0 128 {addr}:53 [::]:*' for p in lan.PROTOS]
+            with self.subTest(addr=addr):self.assertEqual(bool(self.cli('auto')),eligible)
+            self.fw.sockets.pop()
+            self.assertEqual(self.cli('auto'),[])
+
+    def test_conntrack_no_match_is_expected_other_errors_are_not(self):
+        self.flow.side_effect=None
+        self.flow.return_value=sp.CompletedProcess([],1,stderr='conntrack: 0 flow entries have been deleted.\n')
+        lan.ipv6_retire(record(),PORT)
+        self.flow.return_value=sp.CompletedProcess([],1,stderr='permission denied')
+        with self.assertRaises(ValueError):lan.ipv6_retire(record(),PORT)
+        self.assertEqual(self.cli('auto'),[])
+        self.assertFalse(self.fw.changes)
+
+    def test_no_ipv6_work_on_ipv4_only_watch(self):
+        self.mock(lan,'healthy')
+        self.mock(lan,'check_policy')
+        self.mock(lan.time,'sleep',side_effect=lambda n:self.ipv4.unlink())
+        lan.main('watch')
+        self.assertFalse(self.fw.commands or self.fw.flows)
+
+    def test_watcher_does_not_clean_healthy_ipv4_on_ipv6_failure_or_repeat_messages(self):
+        self.start()
+        self.mock(lan,'healthy')
+        clean=self.mock(lan,'clean')
+        apply=self.mock(lan,'check_policy')
+        self.probe.side_effect=ValueError('bad AAAA block')
+        def sleep(seconds):
+            self.assertEqual(seconds,3 if apply.call_count<=2 else 15)
+            if apply.call_count==4:self.probe.side_effect=None
+            if apply.call_count==5:self.ipv4.unlink()
+        self.mock(lan.time,'sleep',side_effect=sleep)
+        out=io.StringIO()
+        with redirect_stdout(out):lan.main('watch')
+        self.assertEqual(apply.call_count,5)
+        self.assertEqual(out.getvalue().count('bad AAAA block'),1)
+        self.assertEqual(out.getvalue().count('IPv6 DNS restored'),1)
+        self.assertEqual(len(self.fw.targets),2)
+        clean.assert_not_called()
+
+    def test_standard_clear_retires_redirects_but_retains_guards_until_listener_stops(self):
+        self.start()
+        lan.watch_ipv6(self.rows,PORT)
+        clean=self.mock(lan,'clean',side_effect=RuntimeError('IPv4 issue'))
+        with self.assertRaises(RuntimeError):lan.main('clear')
+        clean.assert_called_once()
+        self.assertFalse(self.fw.targets)
+        self.assertEqual(len(self.fw.guards),8)
+        self.cli('clear')
+        self.assertFalse(self.fw.guards)
+
+
+class IPv6DNSProbe(unittest.TestCase):
+    reply=(b'ID\x81\x80\0\1\0\1\0\0\0\0\x0fdns-healthcheck\x04test\0\0\x1c\0\1'
+           b'\xc0\x0c\0\x1c\0\1\0\0\0\1\0\x10'+bytes(16))
+
+    def probe(self,answer,tcp):
+        with patch.object(lan.os,'urandom',return_value=b'ID'),patch.object(lan.socket,'socket') as factory:
+            sock=factory.return_value.__enter__.return_value
+            sock.recv.side_effect=([b'\0',bytes([len(answer)]),answer[:30],answer[30:]] if tcp else [answer])
+            lan.probe('::1',PORT,tcp)
+            factory.assert_called_once_with(lan.socket.AF_INET6,
+                    lan.socket.SOCK_STREAM if tcp else lan.socket.SOCK_DGRAM)
+            sock.connect.assert_called_once_with(('::1',PORT))
+            self.assertTrue(sock.sendall.call_args[0][0].endswith(b'\x00\x1c\x00\x01'))
+
+    def test_tcp_fragmentation_udp_and_blocked_aaaa(self):
+        for tcp in (True,False):self.probe(self.reply,tcp)
+
+    def test_rejects_mismatched_truncated_or_unfiltered_reply(self):
+        for answer in (b'XX'+self.reply[2:],self.reply[:-1],self.reply[:-1]+b'1',
+                       self.reply[:2]+b'\x83'+self.reply[3:],self.reply.replace(b'\x1c',b'\x01')):
+            for tcp in (True,False):
+                with self.subTest(answer=answer,tcp=tcp),self.assertRaises(ValueError):
+                    self.probe(answer,tcp)

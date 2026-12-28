@@ -1,15 +1,16 @@
 # Changelog
 
-## Unreleased
+## [1.7.11](https://github.com/jcastro/unifi-app-store/releases/tag/v1.7.11) · 2026-12-28
 
+**Dual-stack AdGuard DNS, separate previews and Tailscale ping**
+
+- Select a LAN once during setup. AdGuard automatically adds IPv6 on eligible full networks and checks blocking over UDP and TCP separately from IPv4. DHCP and router advertisements stay unchanged.
+- Existing installations keep their scope. Open **AdGuard Home → IPv6 DNS** to check eligibility, apply newly available networks or test a private copy. [Check client DNS](https://github.com/jcastro/unifi-app-store/blob/main/docs/installation.md#ipv6-dns).
+- The DNS supervisor isolates per-LAN IPv6 failures. Recovery rechecks delayed prefixes, listener protection and interrupted changes. Single-device tests remain IPv4 only.
+- Leave the StopLiga key empty to cancel. Keeping dashboard access returns to the previous menu.
 - Added an optional **Beta store** on the UCG Fiber. Preview the installer offline with sample data or try NetBird in a temporary session. Both require confirmation.
 - Stable installs and updates exclude beta releases. Removed the legacy command that could replace the live manager with a pre-release.
 - Changing beta visibility waits briefly for scheduled recovery and cancels if the active installation changes.
-
-## [1.7.11](https://github.com/jcastro/unifi-app-store/releases/tag/v1.7.11) · 2026-12-28
-
-**AdGuard reload headroom and Tailscale ping**
-
 - AdGuard can now take a final 16 MiB step when the full estimate fits and memory pressure is low. The existing reserve for UniFi stays in place. Scheduled refreshes can also use smaller temporary increases.
 - On supported gateways that restrict unprivileged ping, Tailscale can check reachable hosts through a private, on-demand echo helper. The node keeps its existing permissions.
 - Ping replies can return immediately on kernels with process descriptors. The installer checks service files in one systemd query and verifies each result individually.

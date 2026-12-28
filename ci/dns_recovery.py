@@ -7,6 +7,7 @@ from pathlib import Path
 import socket
 import subprocess as sp
 import sys
+import tempfile
 import time
 from unittest.mock import patch
 
@@ -14,6 +15,7 @@ ROOT=Path(__file__).resolve().parents[1]
 sys.path[:0]=[str(ROOT),str(ROOT/'tests')]
 import linux_panel
 import ucg
+from ci import dns_ipv6
 from gateway import lan
 
 GW='10.73.8.1'
@@ -51,15 +53,26 @@ def run(base,uid,gid,stack):
     native=stack.enter_context(socket.socket(socket.AF_INET,socket.SOCK_DGRAM))
     native.bind((GW,53))
     native.settimeout(4)
-    lan.D=base
-    lan.FILE=base/'lan.json'
+    # Keep the root-owned manager records separate from the unprivileged app.
+    lan.D=Path(stack.enter_context(tempfile.TemporaryDirectory()))
+    lan.FILE=lan.D/'lan.json'
     row=dict(dev='br8',addr=GW+'/24',src='10.73.8.0/24',zone=ZONE)
     lan.FILE.write_text(json.dumps([row]))
-    (base/'ports.conf').write_text('1053 13000 13443')
+    (lan.D/'ports.conf').write_text('1053 13000 13443')
     cfg=base/'quiet.yaml'
     raw=ucg.config('',ucg.lan(GW+'/24'),trial=True).decode()
     raw=raw.replace('users:\n  - name: admin\n    password: ""','users: []')
     raw=raw.replace('user_rules:\n',"user_rules:\n  - '||other.test^'\n")
+    # Simulate only the UniFi inventory and systemd. The watcher, sockets and
+    # rules are real. Select legacy IPv6 locally without changing alternatives.
+    command=lan.command
+    def dispatch(*args,**kwargs):
+        if args[0]=='systemctl':return ''
+        if args[0]=='ip6tables':args=('ip6tables-legacy',*args[1:])
+        return command(*args,**kwargs)
+    stack.enter_context(patch.object(lan,'available',return_value=[['br8',GW+'/24']]))
+    stack.enter_context(patch.object(lan,'command',dispatch))
+    dual,raw=dns_ipv6.prepare(stack,ns,row,raw)
     cfg.write_text(raw)
     def start():
         os.chown(cfg,int(uid),int(gid))
@@ -94,12 +107,9 @@ def run(base,uid,gid,stack):
         assert names==['other.test'],names
         assert stats['num_dns_queries']==sum(x.get('other.test',0) for x in stats['top_blocked_domains'])>0,stats
     stop=start()
-    # Simulate only the UniFi inventory and systemd. The watcher, sockets and rules are real.
-    command=lan.command
-    def dispatch(*args,**kwargs):
-        return '' if args[0]=='systemctl' else command(*args,**kwargs)
     steps=[]
     def tick(seconds):
+        nonlocal stop
         steps.append(seconds)
         if len(steps)<3:
             return  # Install rules, then validate them on a read-only pass.
@@ -112,19 +122,25 @@ def run(base,uid,gid,stack):
             lookup('dns-healthcheck.test')  # The very next pass must repair it.
         elif len(steps)==5:
             verify()
+            dns_ipv6.check(dual,ns,'filtered')
+            dns_ipv6.check(dual,ns,'private')
             stop()
             cfg.write_text(cfg.read_text().replace('  ignored_enabled: true','  ignored_enabled: false')
                            .replace('    - dns-healthcheck.test','    - existing.test'))
             lan.migrate_probe(cfg)
         elif len(steps)==6:
             lookup('dns-healthcheck.test',fallback=True)
-            start()
+            dns_ipv6.check(dual,ns,'native')
+            stop=start()
         else:
             verify()
+            if dual:
+                dns_ipv6.check(dual,ns,'filtered')
+                stop()
+                dns_ipv6.check(dual,ns,'cleanup')
             lan.FILE.unlink()
     # Skip only the watcher's waits. Socket deadlines and AdGuard startup use real time.
-    with patch.object(lan,'available',return_value=[['br8',GW+'/24']]),patch.object(lan,'command',dispatch), \
-         patch.object(lan,'time',wraps=time) as clock:
+    with patch.object(lan,'time',wraps=time) as clock:
         clock.sleep.side_effect=tick
         lan.main('watch')
     assert steps==[15,15,15,15,15,3,15],steps
@@ -132,7 +148,8 @@ def run(base,uid,gid,stack):
 
 
 if __name__=='__main__':
-    if socket.if_nameindex()!=[(1,'lo')] or os.getuid()!=0 or int(sys.argv[2])==0:
+    if (len(sys.argv)!=5 or os.getpid()!=1 or os.stat('/proc/self/ns/net').st_ino==int(sys.argv[4])
+            or socket.if_nameindex()!=[(1,'lo')] or os.getuid()!=0 or int(sys.argv[2])==0):
         sys.exit('Requires an isolated namespace and a non-root service account')
     with contextlib.ExitStack() as stack:
         run(Path(sys.argv[1]),sys.argv[2],sys.argv[3],stack)

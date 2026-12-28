@@ -22,7 +22,13 @@ tsdns_off(){ exit 82; }
 clear_rules(){ [[ -s $D/lan.json ]]; }
 need(){ :; }
 check(){ [[ $APPS == adguard ]] || exit 83; }
-multi_dns(){ [[ $1 == prepare ]]; cp "$D/lan-paused.json" "$D/lan.json"; }
+multi_dns(){
+ case $1 in
+    prepare) cp "$D/lan-paused.json" "$D/lan.json" ;;
+    ipv6-auto) echo '[]' ;;
+    *) exit 84 ;;
+ esac
+}
 wait_rules(){ return 0; }
 dns_off
 dns_off
@@ -56,7 +62,17 @@ MODE=$2
 platform(){ :; }
 check_units(){ :; }
 verify_release(){ :; }
+verify_files(){ [[ $1 == lan.py ]]; }
 multi_dns(){
+ if [[ $1 == ipv6-auto ]]; then echo '[]'; fi
+ if [[ $1 == dns-journal ]]; then
+    case "$2" in
+      begin) cp "$D/lan.json" "$D/dns-previous" ;;
+      restore) mv "$D/dns-previous" "$D/lan.json" ;;
+      finish) rm -f "$D/dns-previous" ;;
+      *) exit 84 ;;
+    esac
+ fi
  if [[ $1 == replace ]]; then
     [[ $MODE != fail-before ]] || return 33
     printf new > "$D/lan.json"
@@ -125,6 +141,33 @@ class PanelStartupTests(unittest.TestCase):
 
 class LiveUpdateTests(unittest.TestCase):
     """Exercise the manager transaction with temporary files and recorded service calls."""
+
+    profile_fixture=r'''
+if [[ $OSTYPE == darwin* ]]; then sha256sum(){ shasum -a 256 "$@"; }; fi
+cat > AdGuardHome <<'CHECK'
+#!/bin/bash
+[[ $1 == --check-config && $2 == -c && -s $3 && $(cat "$3") != invalid ]]
+CHECK
+chmod +x AdGuardHome
+cp -p AdGuardHome "$C/AdGuardHome"
+'''
+    dual_fixture=profile_fixture+r'''
+echo '    ipv6-info|ipv6-apply)' >> "$C/manage"
+echo '[{"dev":"br0","address":"fd08:42::1/64"}]' > "$D/lan6.json"
+echo active > "$D/lan.json"
+sleep(){ :; }
+multi_dns(){
+    if [[ $1 == ipv6-verify ]]; then
+        local side=new
+        if [[ $(readlink "$C") == rel.old ]]; then side=old; fi
+        echo "probe $side" >>events
+        [[ $side != "$BROKEN" ]]
+    else
+        echo "$*" >>events
+    fi
+}
+BROKEN=''
+'''
 
     def run_manager(self,body,expect_ok=True):
         source=ucg.manager_source().decode().split('\ncase "${1:-}" in\n    trial|exercise|',1)[0]
@@ -234,6 +277,111 @@ restore_previous
 ''')
                 self.assertEqual(events.count('restart ucgf-dns.service'),2)
                 self.assertFalse(any('ucgf-adguard' in e or 'ucgf-panel' in e for e in events))
+
+    def test_dual_stack_checked_across_both_switches_if_dns_changes(self):
+        for plan in ('@none','adguard','stopliga'):
+            with self.subTest(plan=plan):
+                events=self.run_manager(self.dual_fixture+'PLAN='+plan+'\n'+r'''
+if [[ $PLAN != adguard ]]; then echo revised >lan.py; fi
+deploy update
+restore_previous
+''')
+                self.assertEqual([e for e in events if e.startswith('probe ')],
+                                 ['probe old','probe new','probe new','probe old'])
+                if plan!='adguard':
+                    self.assertFalse(any('ucgf-adguard' in e or 'ucgf-panel' in e for e in events))
+
+    def test_failed_ipv6_check_reverts_candidate_without_stopping_other_apps(self):
+        events=self.run_manager(self.dual_fixture+r'''
+PLAN=@none
+echo revised >lan.py
+BROKEN=new
+deploy update
+''',False)
+        self.assertEqual(events.count('probe old'),1)
+        self.assertGreater(events.count('probe new'),1)
+        self.assertEqual(events.count('restart ucgf-dns.service'),2)
+        self.assertEqual(events[-1],'checked')
+        self.assertFalse(any(e.startswith('stop ') or e=='save-config' for e in events))
+
+    def test_manual_rollback_checks_dns_before_discarding_recovery_files(self):
+        events=self.run_manager(self.dual_fixture+r'''
+PLAN=@none
+echo revised >lan.py
+deploy update
+BROKEN=old
+trap 'if [[ -s $D/previous && -s $D/before.yaml ]]; then echo kept >>events; fi' EXIT
+restore_previous
+''',False)
+        self.assertGreater(events.count('probe old'),2)
+        self.assertEqual(events[-1],'kept')
+
+    def test_unavailable_ipv6_or_unrelated_changes_do_not_block_updates(self):
+        events=self.run_manager(self.dual_fixture+r'''
+PLAN=@none
+echo revised >lan.py
+BROKEN=old
+deploy update
+''')
+        self.assertEqual([e for e in events if e.startswith('probe ')],['probe old'])
+        for plan in ('@none','tailscale','stopliga'):
+            with self.subTest(plan=plan):
+                events=self.run_manager(self.dual_fixture+'PLAN='+plan+'\n'+r'''
+deploy update
+rm "$D/before.yaml"
+restore_previous
+''')
+                self.assertFalse(any(e.startswith('probe ') or 'ucgf-adguard' in e for e in events))
+
+    def test_ipv4_only_rollback_refuses_active_or_deferred_scopes_before_changes(self):
+        for name in ('lan6.json','ipv6-deferred'):
+            with self.subTest(name=name):
+                events=self.run_manager('PLAN=@none\n'+r'''
+deploy update
+touch "$D/manager-auto" "$D/autoupdate"
+: >events
+echo active >"$D/'''+name+r'''"
+trap 'if [[ -e $D/manager-auto && -e $D/autoupdate && $(readlink "$C") != rel.old ]]; then echo preserved >>events; fi' EXIT
+restore_previous
+''',False)
+                self.assertEqual(events,['preserved'])
+
+    def test_invalid_backup_is_refused_before_any_service_stops(self):
+        for damage in (': >"$D/before.yaml"','echo invalid >"$D/before.yaml"',
+                       'rm "$D/before.yaml"; ln -s "$D/agh/AdGuardHome.yaml" "$D/before.yaml"'):
+            with self.subTest(damage=damage):
+                events=self.run_manager(self.profile_fixture+r'''
+PLAN=adguard
+deploy update
+: >events
+echo edited >"$D/agh/AdGuardHome.yaml"
+touch "$D/manager-auto"
+'''+damage+'\n'+r'''
+trap 'if [[ -f $D/manager-auto && $(readlink "$C") != rel.old ]]; then cat "$D/agh/AdGuardHome.yaml" >>events; fi' EXIT
+restore_previous
+''',False)
+                self.assertEqual(events,['edited'])
+
+    def test_atomic_profile_restore_and_later_address_changes(self):
+        for changed in ('yes','no'):
+            with self.subTest(changed=changed):
+                self.run_manager(self.profile_fixture+'CHANGED='+changed+'\n'+r'''
+PLAN=adguard
+deploy update
+echo edited >"$D/agh/AdGuardHome.yaml"
+ln "$D/agh/AdGuardHome.yaml" monitored
+if [[ $CHANGED == yes ]]; then
+    touch "$D/ipv6-changed"
+    rm "$D/before.yaml"
+fi
+restore_previous
+[[ $(cat monitored) == edited ]]
+if [[ $CHANGED == yes ]]; then
+    [[ $(cat "$D/agh/AdGuardHome.yaml") == edited ]]
+else
+    [[ $(cat "$D/agh/AdGuardHome.yaml") == original && ! monitored -ef "$D/agh/AdGuardHome.yaml" ]]
+fi
+''')
 
     def test_paused_lan_filter_stays_paused_during_a_watcher_update(self):
         events=self.run_manager(r'''

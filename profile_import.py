@@ -8,6 +8,24 @@ import subprocess
 from urllib.parse import urlsplit
 
 
+# Apple's Ruby treats plain ::1 and ::1/128 as Symbols. Handle only real
+# IPv6 scalars in the disposable parser. No text substitution inside rules,
+# no permitted Ruby classes or aliases, and no change to tagged objects.
+_RUBY_YAML = r"""
+module IPv6Text
+  def tokenize(text)
+    if text.match?(/\A::[0-9a-fA-F:.]{1,43}(?:\/[0-9]{1,3})?\z/)
+      require "ipaddr"
+      return text if IPAddr.new(text).ipv6?
+    end
+    super
+  end
+end
+Psych::ScalarScanner.prepend(IPv6Text)
+puts JSON.generate(YAML.safe_load(STDIN.read))
+"""
+
+
 def decode(raw):
     try:
         return json.loads(raw)
@@ -22,7 +40,7 @@ def decode(raw):
             raise ValueError("YAML import requires PyYAML or Ruby. JSON is also supported")
         try:
             proc = subprocess.run(
-                [ruby, "-rjson", "-ryaml", "-e", "puts JSON.generate(YAML.safe_load(STDIN.read))"],
+                [ruby, "-rjson", "-ryaml", "-e", _RUBY_YAML],
                 input=raw, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True, timeout=15)
             return json.loads(proc.stdout)
         except (ValueError, subprocess.SubprocessError) as err:

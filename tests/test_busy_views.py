@@ -19,40 +19,62 @@ class BusyViews(unittest.TestCase):
     def setUp(self):
         manager = (ucg.ROOT/'gateway/manage').read_text()
         self.lock = manager[manager.index('lock() {'):manager.index('owned() {')]
+        self.incomplete = manager[manager.index('dns_incomplete() {'):manager.index('dns_recover_change() {')]
         self.assertIn('lock "$1"\n        startup_check local stopliga', manager)
         self.assertIn('lock "$1"\n        startup_check local movistar', manager)
+        self.assertIn('ipv6-info|ipv6-apply) lock "$1";', manager)
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.path = Path(self.tmp.name)/'test.lock'
+        self.data = self.path.parent/'data'
+        self.data.mkdir()
         self.lock = self.lock.replace('/run/ucg-fiber.lock', '"$test_lock"')
 
     def command(self, operation, mock=''):
-        code = ('set -eu\ntest_lock=$1\nshift\ndie() { exit 1; }\n'
-                + mock + self.lock + 'lock "$@"\n')
-        return ['bash', '-c', code, 'test', self.path, operation]
+        code = ('set -eu\ntest_lock=$1\nD=$2\nshift 2\ndie() { exit 1; }\n'
+                + mock + self.incomplete + self.lock + 'lock "$@"\n')
+        return ['bash', '-c', code, 'test', self.path, self.data, operation]
 
     def test_wait_only_for_status_and_beta_preference(self):
-        for operation in ('stopliga-info','stopliga-status','movistar-info','stopliga-sync',
+        for operation in ('stopliga-info','stopliga-status','movistar-info','ipv6-info','ipv6-apply','stopliga-sync',
                           'stopliga-edit','stopliga-clear','stopliga-options','movistar-edit',
                           'movistar-clear','movistar-check','beta-on','beta-off','beta-run','update','rollback',''):
             with self.subTest(operation=operation):
                 args = self.command(operation,'flock() { echo "$*"; }\n')
-                actual = sp.check_output(args, text=True, timeout=3).strip()
-                can_wait = operation in ('stopliga-info','stopliga-status','movistar-info','beta-on','beta-off')
-                self.assertEqual(actual, '-w 8 9' if can_wait else '-n 9')
+                actual = sp.run(args, text=True, capture_output=True, check=True, timeout=3)
+                self.assertEqual(actual.stderr, '')
+                can_wait = operation in ('stopliga-info','stopliga-status','movistar-info','ipv6-info','beta-on','beta-off')
+                self.assertEqual(actual.stdout.strip(), '-w 8 9' if can_wait else '-n 9')
+
+    def test_interrupted_dns_change_requires_repair_even_with_a_free_lock(self):
+        for name in ('ipv6-pending','dns-previous','dns-accepted'):
+            for symlink in (False, True):
+                with self.subTest(name=name, symlink=symlink):
+                    marker = self.data/name
+                    if symlink:marker.symlink_to('missing')
+                    else:marker.touch()
+                    try:
+                        for operation in ('ipv6-info','ipv6-apply','repair'):
+                            args = self.command(operation,'flock() { return 0; }\n')
+                            result = sp.run(args, capture_output=True, timeout=3)
+                            self.assertEqual(result.stderr, b'')
+                            self.assertEqual(result.returncode, 0 if operation=='repair' else 1)
+                    finally:
+                        marker.unlink()
 
     @unittest.skipUnless(shutil.which('flock'), 'Real advisory lock requires flock')
     def test_reader_waits_then_continues_and_writer_fails_without_queuing(self):
-        with self.path.open('w') as f:
-            fcntl.flock(f, fcntl.LOCK_EX)
-            self.assertEqual(sp.run(self.command('stopliga-edit'), timeout=2).returncode, 1)
-            with sp.Popen(self.command('stopliga-info')) as child:
-                try:
-                    with self.assertRaises(sp.TimeoutExpired):
-                        child.wait(timeout=.2)
-                finally:
-                    fcntl.flock(f, fcntl.LOCK_UN)
-                self.assertEqual(child.wait(timeout=2), 0)
+        for reader,writer in (('stopliga-info','stopliga-edit'), ('ipv6-info','ipv6-apply')):
+            with self.subTest(reader=reader),self.path.open('w') as f:
+                fcntl.flock(f, fcntl.LOCK_EX)
+                self.assertEqual(sp.run(self.command(writer), timeout=2).returncode, 1)
+                with sp.Popen(self.command(reader)) as child:
+                    try:
+                        with self.assertRaises(sp.TimeoutExpired):
+                            child.wait(timeout=.2)
+                    finally:
+                        fcntl.flock(f, fcntl.LOCK_UN)
+                    self.assertEqual(child.wait(timeout=2), 0)
 
     def test_failed_queries_do_not_close_menu_leak_output_or_request_a_new_key(self):
         for action in ('stopliga-info','movistar-info'):

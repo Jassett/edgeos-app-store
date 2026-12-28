@@ -859,6 +859,31 @@ class Policy(unittest.TestCase):
 
 
 class Menu(unittest.TestCase):
+    def test_empty_reconnect_returns_to_stopliga_without_contacting_controller(self):
+        for reply in ('','  ','\x1b'):
+            with self.subTest(reply=reply),wizard.navigation(),redirect_stdout(io.StringIO()) as out, \
+                  patch('getpass.getpass',return_value=reply),patch.object(wizard,'actions') as confirm, \
+                  patch.object(wizard,'stopliga_call',return_value={'settings':SETUP}) as remote:
+                wizard.stopliga_menu('stopliga-key',[],None,None)
+                self.assertTrue(wizard.return_to_catalog('again'))
+                self.assertIn('Press Enter with no key to go back.',out.getvalue())
+                remote.assert_called_once_with([],'info')
+                confirm.assert_not_called()
+
+    def test_empty_initial_key_cancels_setup_without_discovery(self):
+        with patch('getpass.getpass',return_value=''),redirect_stdout(io.StringIO()), \
+              patch.object(wizard,'stopliga_call') as remote:
+            result=wizard.StopLigaStep.collect('stopliga',Mock(gateway_python=True),'',wizard.REGISTRY,
+                                               ssh=[],sample=None)
+            self.assertIsNone(result)
+            remote.assert_not_called()
+
+    def test_nonempty_key_still_requires_validation_and_is_not_printed(self):
+        with redirect_stdout(io.StringIO()) as out,patch('getpass.getpass',side_effect=['bad',KEY]):
+            with self.assertRaises(ValueError):wizard.stopliga_key()
+            self.assertEqual(wizard.stopliga_key(),KEY)
+            self.assertNotIn(KEY,out.getvalue())
+
     def test_removed_settings_do_not_prompt_for_a_new_key(self):
         with patch.object(wizard,'stopliga_call',return_value={'settings':None}) as remote, \
                 patch.object(wizard,'stopliga_key') as key, redirect_stdout(io.StringIO()) as out:

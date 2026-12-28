@@ -176,6 +176,7 @@ def edit_dns():
         raise ValueError('Custom DNS sources detected. Check the original configuration.')
     w.heading('AdGuard Home','LOCAL DNS')
     w.note('Choose which devices or networks use AdGuard on port 53.')
+    w.note('Full networks include IPv6 where supported.',tone='muted')
     chosen=w.selector.network_picker([v.split('=')[1] for v in entries],w.ink,
                                      initial=[entries.index(v) for v in current])
     if chosen is None:
@@ -308,6 +309,7 @@ def wizard(installed=False,add=False,new=None,*,restart_files=None):
             if scopes:
                 w.detail('DNS filtering',', '.join(scope.split('=')[-1] for scope in scopes))
                 w.show_dhcp([],scopes)
+                if after.ipv6_dns:w.ipv6_summary([])
             else:
                 w.note('Local DNS only. Client DNS is unchanged.',tone='muted')
         elif 'stopliga' in plan.steps:

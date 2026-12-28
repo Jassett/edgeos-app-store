@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""IPv4 DNS requests to the gateway. UniFi rules take priority."""
+"""Scoped IPv4 and IPv6 DNS. UniFi rules take priority."""
 from __future__ import annotations
 import hashlib
 import ipaddress as ip
@@ -99,8 +99,8 @@ def parse_row(row):
             'Source outside the LAN or too broad')
     return a,n
 
-def available():
-    args=(str(D/'current/manage'),'lan-records')
+def available(*,manager=None):
+    args=(str(manager or D/'current/manage'),'lan-records')
     try:
         listing=command(*args,'--batch')
     except RuntimeError:
@@ -320,12 +320,12 @@ def clean(rows,port):
                 except errors as e:failures.append(str(e))
     require(not failures,'Could not remove all managed DNS rules')
 
-def check_policy(rows,port,apply=False,verify=False,*,previous=None):
+def check_policy(rows,port,apply=False,verify=False,*,previous=None,live=None):
     """Reuse exact checks only for a recent, unchanged, read-only watcher pass."""
     parsed=validate(rows)
     if 'target' in rows[0]:
         require((D/'address').read_text().strip()==rows[0]['addr'],'The LAN serving DNS has changed')
-    devs=available()
+    devs=available() if live is None else live
     listings={}
     if apply:
         # Always read both live tables. Check their bytes before parsing the
@@ -484,24 +484,28 @@ def read_dns_frame(sock, size, deadline):
 
 
 def probe(host,port,tcp):
-    # Marker DNS A used exclusively to check the local filter.
+    # The same reserved test name verifies IPv4 A and IPv6 AAAA blocking.
+    v6=':' in host
+    kind=b'\x1c' if v6 else b'\x01'
+    width=16 if v6 else 4
+    minimum=50+width
     xid=os.urandom(2)
-    query=xid+b'\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x0fdns-healthcheck\x04test\x00\x00\x01\x00\x01'
-    with socket.socket(socket.AF_INET,socket.SOCK_STREAM if tcp else socket.SOCK_DGRAM) as s:
+    query=xid+b'\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x0fdns-healthcheck\x04test\x00\x00'+kind+b'\x00\x01'
+    with socket.socket(socket.AF_INET6 if v6 else socket.AF_INET,socket.SOCK_STREAM if tcp else socket.SOCK_DGRAM) as s:
         s.settimeout(1.3)
         s.connect((host,port))
         if tcp:
             s.sendall(len(query).to_bytes(2,'big')+query)
             deadline=time.monotonic()+1.3
             size=int.from_bytes(read_dns_frame(s,2,deadline),'big')
-            require(54<=size<=1024,'Invalid DNS response length')
+            require(minimum<=size<=1024,'Invalid DNS response length')
             out=read_dns_frame(s,size,deadline)
         else:
             s.sendall(query)
             out=s.recv(1024)
-        require(len(out)>=54 and out[:2]==xid and out[2]&0x82==0x80 and not out[3]&15 and out[4:8]==b'\0\1\0\1'
-                and out[12:38]==query[12:] and out[38:44]==b'\xc0\x0c\0\1\0\1'
-                and out[48:54]==b'\0\4\0\0\0\0','Could not confirm DNS blocking')
+        require(len(out)>=minimum and out[:2]==xid and out[2]&0x82==0x80 and not out[3]&15 and out[4:8]==b'\0\1\0\1'
+                and out[12:38]==query[12:] and out[38:44]==b'\xc0\x0c\0'+kind+b'\0\1'
+                and out[48:minimum]==width.to_bytes(2,'big')+bytes(width),'Could not confirm DNS blocking')
 
 def healthy(rows,port):
     command('systemctl','is-active','--quiet','ucgf-adguard.service')
@@ -522,6 +526,601 @@ def healthy(rows,port):
     # In single-client mode the gateway's LAN address is not an allowed client.
     # Check filtering via loopback, then confirm port 53 from the actual client.
     for tcp in (False,True):probe('127.0.0.1',port,tcp)
+
+
+# IPv6 shares the IPv4 service. The receipt pins the selected addresses so
+# a new delegated prefix cannot silently broaden the DNS policy.
+V6_FAILURES=(OSError,ValueError,TypeError,KeyError,IndexError,AttributeError,
+             RuntimeError,sp.SubprocessError,RecursionError)
+V6_ULA=ip.IPv6Network('fd00::/8')
+V6_PUBLIC=ip.IPv6Network('2000::/3')
+V6_RESERVED=tuple(map(ip.IPv6Network,('2001::/23','2001:db8::/32','2002::/16','3fff::/20')))
+V6_BAD={'tentative','dadfailed','deprecated','temporary','optimistic','secondary'}
+
+
+def ipv6_bridge(dev):
+    return (isinstance(dev,str) and re.fullmatch(r'br(?:0|[1-9][0-9]{0,3})',dev)
+            and int(dev[2:])<=4094)
+
+
+def ipv6_unicast(addr):
+    return addr in V6_ULA or (addr in V6_PUBLIC and addr.is_global and
+                              not any(addr in special for special in V6_RESERVED))
+
+
+def ipv6_validate(records):
+    require(isinstance(records,list) and 1<=len(records)<=16,'Invalid IPv6 selection')
+    devices=set()
+    networks=set()
+    for r in records:
+        require(isinstance(r,dict) and set(r)=={'dev','address'} and
+                ipv6_bridge(r['dev']) and isinstance(r['address'],str) and '%' not in r['address'],
+                'Invalid IPv6 interface')
+        addr=ip.IPv6Interface(r['address'])
+        require(str(addr)==r['address'] and ipv6_unicast(addr.ip) and addr.network.prefixlen==64
+                and addr.ip!=addr.network.network_address,'A local or global unicast IPv6 /64 is required')
+        require(r['dev'] not in devices and addr.network not in networks,'Duplicate IPv6 network')
+        devices.add(r['dev'])
+        networks.add(addr.network)
+    return records
+
+
+def ipv6_saved():
+    try:
+        return ipv6_validate(_ag6_json(_ag6_read(D/'lan6.json',4096)))
+    except V6_FAILURES:
+        raise ValueError('Invalid IPv6 selection file') from None
+
+
+def ipv6_links():
+    links=json.loads(command('ip','-j','-6','addr','show'))
+    routes=json.loads(command('ip','-j','-6','route','show','table','all'))
+    require(isinstance(links,list) and isinstance(routes,list),'Invalid IPv6 inventory')
+    for link in links:
+        require(isinstance(link.get('addr_info'),list) and isinstance(link.get('ifname'),str),
+                'Invalid IPv6 interface')
+    wan=set()
+    for route in routes:
+        if route.get('dst') not in ('default','::/0') or route.get('type','unicast')!='unicast':
+            continue
+        hops=route.get('nexthops',route.get('multipath',[route]))
+        require(isinstance(hops,list) and hops,'Unknown IPv6 default route')
+        for hop in hops:
+            require(hop.get('dev'),'Unknown IPv6 default route')
+            wan.add(hop['dev'])
+    return links,wan
+
+
+def ipv6_address(dev,links,wan):
+    if dev in wan or not ipv6_bridge(dev):
+        return '', 'unsupported'
+    matches=[link for link in links if link['ifname']==dev]
+    if len(matches)!=1 or 'UP' not in matches[0]['flags']:
+        return '', 'missing'
+    candidates=[]
+    for row in matches[0]['addr_info']:
+        if (row.get('family')!='inet6' or row.get('scope')!='global' or row.get('prefixlen')!=64
+                or any(row.get(flag) or flag in row.get('flags',[]) for flag in V6_BAD)
+                or any(not (row.get(k)=='forever' or type(row.get(k)) is int and row[k]>FULL_CHECK_SECONDS)
+                       for k in ('preferred_life_time','valid_life_time'))):
+            continue
+        address=ip.IPv6Address(row['local'])
+        # A delegated gateway may have finite lifetimes. Trust a dynamic
+        # address only with the conventional router ID, never a client SLAAC.
+        dynamic=row.get('dynamic') or 'dynamic' in row.get('flags',[])
+        host=int(address)&((1<<64)-1)
+        if dynamic and (address not in V6_PUBLIC or host!=1):
+            continue
+        if ipv6_unicast(address) and address.scope_id is None and host:
+            candidates.append(ip.IPv6Interface((address,64)))
+    # Bind one address per bridge. Prefer a local prefix over a renumberable GUA.
+    candidates=[addr for addr in candidates if addr.ip in V6_ULA] or candidates
+    if len(candidates)!=1:
+        return '', 'ambiguous' if candidates else 'missing'
+    addr=candidates[0]
+    for link in links:
+        if link['ifname']==dev:
+            continue
+        for row in link['addr_info']:
+            if row.get('family')=='inet6':
+                other=ip.IPv6Network((row['local'],row['prefixlen']),strict=False)
+                if other.overlaps(addr.network):
+                    return '', 'ambiguous'
+    return str(addr),'ready'
+
+
+def ip6t(table,*args,absent=False):
+    return command('ip6tables','-w','3','-t',table,*args,absent=absent)
+
+
+def ipv6_backend():
+    # The legacy ordering and exact matches are the tested contract.
+    require('(legacy)' in command('ip6tables','--version'),'Unsupported IPv6 firewall backend')
+
+
+def ipv6_sockets():
+    # -6 matters: a wildcard IPv4 listener is not an IPv6 fallback.
+    return {(r[0],r[4]) for line in command('ss','-H','-6','-lntu').splitlines()
+            if len(r:=line.split())>=5}
+
+
+def ipv6_native(gw,dev,listeners):
+    # dnsmasq may bind [::]%br0:53 on one bridge and not on another.
+    endpoints=(f'[{gw}]','[::]','*',f'[{gw}]%{dev}',f'[::]%{dev}',f'*%{dev}')
+    return all(any((proto,a+':53') in listeners for a in endpoints)
+               for proto in PROTOS)
+
+
+def ipv6_conflict(address,port,listeners,managed):
+    gw=str(ip.IPv6Interface(address).ip)
+    wildcard={'*','[::]'}
+    if not managed:
+        wildcard.add(f'[{gw}]')
+    return any(proto in PROTOS and endpoint.endswith(':'+str(port)) and
+               endpoint.rsplit(':',1)[0].split('%',1)[0] in wildcard for proto,endpoint in listeners)
+
+
+def ipv6_path(dev,entries):
+    # UniFi's native pre-hooks retain priority, including DNS policy routing.
+    # Only the tagged restrictive listener guards are allowed ahead of them.
+    path='INPUT'
+    for parent,target in (('INPUT','UBIOS_INPUT_JUMP'),('UBIOS_INPUT_JUMP',HOOK)):
+        if path==HOOK:
+            break
+        for item in entries:
+            if item[:2]!=['-A',parent]:
+                continue
+            rule=rules('filter',parent,[item])[0]
+            if rule==['-j',target] or rule==['-j',HOOK]:
+                path=rule[-1]
+                break
+            if parent=='INPUT' and (rule in (['-j','ALIEN'],['-i','lo','-j','LO_IPS'])
+                                  or rule[-2:]==['-j','DROP'] and '--dport' in rule and
+                                  re.fullmatch('ucgf6-[isdp][0-9a-f]{16}',ipv6_label(item))):
+                continue
+            require(parent=='UBIOS_INPUT_JUMP' and rule==['-j','UBIOS_DNS_PBR_JUMP'],
+                    'Unsupported IPv6 input policy')
+        else:
+            raise ValueError('Missing UniFi IPv6 input path')
+    hooks=rules('filter',HOOK,entries)
+    for rule in hooks:
+        require(len(rule)==4 and rule[0]=='-i' and rule[2]=='-j' and '+' not in rule[1],
+                'Unsupported IPv6 input hook')
+        if rule[1]==dev:
+            break
+    return zone(dev,hooks)
+
+
+def ipv6_policy(row,entries):
+    dev,chain=row['dev'],row['zone']
+    require(chain!='UBIOS_GUEST_LOCAL_USER' and
+            ipv6_path(dev,entries)==chain,'Unsupported IPv6 zone')
+    # Never install an ACCEPT rule on the translated port. A DNS-only grant
+    # on 53 is not enough. Reject custom policies we cannot safely interpret.
+    for rule in rules('filter',chain,entries):
+        if rule==['-j','ACCEPT']:
+            return
+        if (len(rule)==7 and rule[:3]==['-m','set','--match-set'] and
+                rule[3].startswith('UBIOS_blocked_clients_') and rule[4:]==['src','-j','DROP']):
+            continue
+        require('-j' in rule and rule[rule.index('-j')+1:][:1] in (['LOG'],['NFLOG']),
+                'Unsupported IPv6 policy')
+    raise ValueError('Missing IPv6 DNS permission')
+
+
+def ipv6_rules(records,port):
+    """Emit only exact, tagged rules for the selected gateway and port."""
+    require(type(port) is int and 1024<=port<=65535,'Invalid IPv6 listener port')
+    guards=[]
+    redirects=[]
+    for r in ipv6_validate(records):
+        addr=ip.IPv6Interface(r['address'])
+        gw,src,dev=str(addr.ip),str(addr.network),r['dev']
+        for proto in PROTOS:
+            key=' '.join((dev,gw,proto,str(port)))
+            suffix=hashlib.sha256(key.encode()).hexdigest()[:16]
+            base=('-d',gw+'/128','-p',proto,'--dport')
+            # Keep even untracked packets and other interfaces off the private
+            # socket. A translated packet still passes through UniFi policy.
+            for code,extra in (('i',('!','-i',dev)),('s',('!','-s',src)),
+                               ('d',('-m','conntrack','!','--ctstate','DNAT')),
+                               ('p',('-m','conntrack','!','--ctorigdstport','53'))):
+                tag='ucgf6-'+code+suffix
+                guards.append(('filter','INPUT',tag,*base,str(port),*extra,
+                               '-m','comment','--comment',tag,'-j','DROP'))
+            tag='ucgf6-n'+suffix
+            redirects.append(('nat','PREROUTING',tag,'-i',dev,'-s',src,*base,'53',
+                              '-m','comment','--comment',tag,'-j','DNAT','--to-destination',
+                              f'[{gw}]:{port}'))
+    return guards,redirects
+
+
+def ipv6_spare(rule):
+    # A distinct comment lets us replace a displaced rule without ever
+    # deleting by index or briefly exposing the socket during the move.
+    return tuple(word+'-hold' if word==rule[2] else word for word in rule)
+
+
+def ipv6_exact(rule):
+    table,parent,tag,*opts=rule
+    return ip6t(table,'-C',parent,*opts,absent=True) is not None
+
+
+def ipv6_delete(rule):
+    table,parent,tag,*opts=rule
+    # Never delete by index, comment alone or a partial match.
+    for _ in range(4):
+        if not ipv6_exact(rule):
+            return
+        ip6t(table,'-D',parent,*opts)
+    require(not ipv6_exact(rule),'Repeated IPv6 rules')
+
+
+def ipv6_retire(record,old_port,*,check=False):
+    # NAT only consults the first packet of a UDP flow. An application can
+    # reuse its source port through both failure and recovery.
+    address=ip.IPv6Interface(record['address'])
+    gw=str(address.ip)
+    args=['conntrack','-L' if check else '-D','-f','ipv6','-p','udp',
+          '--orig-src',str(address.network),'--orig-dst',gw,'--orig-port-dst','53',
+          '--reply-src',gw,'--reply-port-src',str(old_port)]
+    result=sp.run(args,env=dict(os.environ,LC_ALL='C'),stdout=sp.DEVNULL,
+                  stderr=sp.PIPE,text=True,timeout=4)
+    if not check and result.returncode==1 and ' 0 flow entries have been deleted.' in result.stderr:
+        return
+    require(result.returncode==0,'Could not verify or retire IPv6 DNS connections')
+
+
+def ipv6_cleanup(records,port,guards=False):
+    """Always detach the redirects first. Remove guards only after AdGuard stops."""
+    drops,targets=ipv6_rules(records,port)
+    failures=[]
+    for rule in targets:
+        try:ipv6_delete(rule)
+        except V6_FAILURES as e:failures.append(e)
+    for r in records:
+        try:ipv6_retire(r,port)
+        except V6_FAILURES as e:failures.append(e)
+    if guards and not failures:
+        for rule in drops:
+            try:
+                ipv6_delete(rule)
+                ipv6_delete(ipv6_spare(rule))
+            except V6_FAILURES as e:failures.append(e)
+    require(not failures,'Could not retire all IPv6 DNS rules')
+
+
+def ipv6_label(rule):
+    return rule[rule.index('--comment')+1] if '--comment' in rule else ''
+
+
+def ipv6_redirects(listing,targets):
+    entries=[tokens(line) for line in listing.splitlines() if line.startswith('-A PREROUTING ')]
+    require(entries and rules('nat','PREROUTING',entries[:1])==[['-j','UBIOS_PREROUTING_JUMP']],
+            'Unexpected IPv6 NAT priority')
+    expected={rule[2]:rule for rule in targets}
+    found=set()
+    for entry in entries[1:]:
+        label=ipv6_label(entry)
+        require(label in expected and label not in found and ipv6_exact(expected[label]),
+                'Unexpected IPv6 NAT rule')
+        found.add(label)
+    return found
+
+
+def ipv6_guards(drops,entries,apply,*,rollback=False):
+    expected={rule[2]:rule for rule in drops}
+    seen=set()
+    displaced=set()
+    holds=set()
+    ahead=True
+    for row in entries:
+        if row[:2]!=['-A','INPUT']:
+            continue
+        tag=ipv6_label(row)
+        if tag.endswith('-hold') and tag[:-5] in expected:
+            holds.add(tag[:-5])
+            continue
+        if tag not in expected:
+            ahead=False
+            continue
+        if not ahead:
+            displaced.add(tag)
+        elif tag in seen:
+            displaced.add(tag)
+        elif ipv6_exact(expected[tag]):
+            seen.add(tag)
+    seen-=displaced
+    missing=expected.keys()-seen
+    if missing or holds:
+        require(apply,'Missing or displaced IPv6 listener protection')
+        added=[]
+        try:
+            for tag in sorted(missing):
+                rule=expected[tag]
+                moved=tag in displaced and ipv6_exact(rule)
+                if moved:
+                    spare=ipv6_spare(rule)
+                    ip6t('filter','-I','INPUT',*spare[3:])
+                    require(ipv6_exact(spare),'Could not relocate IPv6 protection')
+                    holds.add(tag)
+                    ipv6_delete(rule)
+                ip6t('filter','-I','INPUT',*rule[3:])
+                if not moved:added.append(rule)
+                require(ipv6_exact(rule),'Could not protect the IPv6 listener')
+            for tag in holds:
+                ipv6_delete(ipv6_spare(expected[tag]))
+            return ipv6_guards(drops,ipv6_filter(ip6t('filter','-S')),False)
+        except V6_FAILURES:
+            # Only the pre-bind caller may remove new protections on failure.
+            if rollback:
+                for rule in added:
+                    try:ipv6_delete(rule)
+                    except V6_FAILURES:pass
+            raise
+    return entries
+
+
+def ipv6_filter(listing):
+    # Do not tokenize or retain unrelated forwarding and VPN chains.
+    prefixes=('-A INPUT ','-A UBIOS_INPUT_JUMP ','-A '+HOOK+' ',
+              '-A UBIOS_LAN_LOCAL_USER ','-A UBIOS_CUSTOM')
+    return [tokens(line) for line in listing.splitlines() if line.startswith(prefixes)]
+
+
+def ipv6_current(live,row):
+    dev,addr=row['dev'],row['addr']
+    return ([v for d,v in live if d==dev]==[addr] and [d for d,v in live if v==addr]==[dev])
+
+
+def ipv6_inventory(rows,records,port,*,reselect=False,preview=False):
+    """Read-only compatibility report. Even stale choices can be switched off."""
+    parsed=validate(rows) if rows else []
+    selected={r['dev']:r['address'] for r in records}
+    report={'networks':[],'orphaned':False}
+    try:
+        topology=ipv6_links() if parsed else None
+    except V6_FAILURES:
+        topology=None
+    shared=None
+    for row,(addr,source) in zip(rows,parsed):
+        dev=row['dev']
+        expected=selected.pop(dev,None)
+        current=''
+        try:
+            if source!=addr.network:
+                reason='partial'
+            elif row['zone']=='UBIOS_GUEST_LOCAL_USER':
+                reason='policy'
+            elif topology is None:
+                reason='unavailable'
+            else:
+                current,reason=ipv6_address(dev,*topology)
+            if reason=='ready':
+                if shared is None:
+                    shared=False
+                    ipv6_backend()
+                    listeners=ipv6_sockets()
+                    live=available(manager=Path(__file__).with_name('manage')) if preview else available()
+                    entries=ipv6_filter(ip6t('filter','-S'))
+                    targets=ipv6_rules(records,port)[1] if records else []
+                    ipv6_redirects(ip6t('nat','-S'),targets)
+                    shared=True
+                if not shared:
+                    reason='unavailable'
+                elif not ipv6_current(live,row):
+                    reason='stale'
+                elif not 1024<=port<=65535:
+                    reason='unavailable'
+                elif (ipv6_conflict(current,port,listeners,expected==current) or
+                      not records and any((proto,f'[::1]:{port}') in listeners for proto in PROTOS)):
+                    reason='conflict'
+                elif not ipv6_native(str(ip.IPv6Interface(current).ip),dev,listeners):
+                    reason='dns'
+                else:
+                    ipv6_retire(dict(address=current),port,check=True)
+                    try:ipv6_policy(row,entries)
+                    except V6_FAILURES:reason='policy'
+        except V6_FAILURES:
+            reason='unavailable'
+        if expected and expected!=current and not reselect:
+            reason='stale'
+        if expected and reason!='ready':
+            report['orphaned']=True
+        report['networks'].append(dict(dev=dev,network=str(addr.network),
+                address=current if reselect else expected or current,reason=reason,enabled=bool(expected)))
+    for dev,address in selected.items():
+        report['orphaned']=True
+        report['networks'].append(dict(dev=dev,network='',address=address,reason='stale',enabled=True))
+    return report
+
+
+def ipv6_plan(args,report):
+    require(1<=len(args)<=16 and len(set(args))==len(args),'Select distinct IPv6 networks')
+    choices={entry['dev']+'='+entry['address']:entry for entry in report['networks']
+             if entry['reason']=='ready'}
+    require(all(key in choices for key in args),'IPv6 network unavailable or changed')
+    return ipv6_validate([dict(dev=choices[k]['dev'],address=choices[k]['address']) for k in args])
+
+
+def ipv6_start(records,port):
+    """Protect bound LAN sockets during startup, even before native DNS starts."""
+    ipv6_backend()
+    links=ipv6_links()
+    drops,_=ipv6_rules(records,port)
+    for r in records:
+        require(ipv6_address(r['dev'],*links)==(r['address'],'ready'),'IPv6 address unavailable')
+    ipv6_guards(drops,ipv6_filter(ip6t('filter','-S')),True,rollback=True)
+
+
+def ipv6_check(rows,records,port,*,apply,previous=None,live=None,cold=False):
+    """Verify the complete transaction, but isolate per-LAN faults while watching."""
+    # Protect the listener even while the DNS probe, native resolver, zone or
+    # WAN check fails. Never let a full firewall reload leave port 1053 open.
+    filtering=ip6t('filter','-S')
+    guard_key=(hashlib.sha256(filtering.encode()).digest(),port,
+               json.dumps([rows,records],sort_keys=True))
+    now=time.monotonic()
+    cached=bool(apply and previous and previous[0][0]==guard_key and
+                0<=now-previous[1]<FULL_CHECK_SECONDS)
+    if not cached:
+        ipv6_backend()
+        drops,targets=ipv6_rules(records,port)
+        original=ipv6_filter(filtering)
+        entries=ipv6_guards(drops,original,apply)
+    bydev={r['dev']:r for r in rows}
+    topology=ipv6_links()
+    sockets=ipv6_sockets()
+    isolate=apply and len(records)>1
+    failed={}
+    for r in records:
+        dev=r['dev']
+        row=bydev.get(dev)
+        gw=str(ip.IPv6Interface(r['address']).ip)
+        if ipv6_address(dev,*topology)!=(r['address'],'ready'):
+            reason='IPv6 address changed'
+        elif not row or ip.IPv4Interface(row['addr']).network!=ip.IPv4Network(row['src']):
+            reason='IPv6 selection does not match the enabled IPv4 LANs'
+        elif not ipv6_native(gw,dev,sockets):
+            reason='Native IPv6 DNS unavailable'
+        elif not all((proto,f'[{gw}]:{port}') in sockets for proto in PROTOS):
+            reason='Missing IPv6 AdGuard listener'
+        else:
+            continue
+        require(isolate,reason)
+        failed[dev]=reason
+    require(all((proto,f'[::1]:{port}') in sockets for proto in PROTOS) and
+            not ipv6_conflict(records[0]['address'],port,sockets,True),'Unsafe IPv6 listener')
+    # Probe every pass. Cache only exact rule verification on unchanged tables.
+    for tcp in (False,True):probe('::1',port,tcp)
+    nat=ip6t('nat','-S')
+    if live is None:live=available()
+    key=(guard_key,hashlib.sha256(nat.encode()).digest(),json.dumps(live))
+    if cached and not failed and previous[0]==key:
+        return previous
+    if cached:
+        _,targets=ipv6_rules(records,port)
+        entries=ipv6_filter(filtering)
+    existing=ipv6_redirects(nat,targets)
+    for r in records:
+        dev=r['dev']
+        if dev in failed:continue
+        row=bydev[dev]
+        try:
+            require(ipv6_current(live,row),'Missing or ambiguous IPv4 LAN')
+            ipv6_policy(row,entries)
+        except ValueError as error:
+            if not isolate:raise
+            failed[dev]=str(error)
+    if not apply:
+        require(len(existing)==len(targets),'Missing IPv6 DNS redirect')
+        return
+    if not failed and len(existing)==len(targets):
+        # A previous watcher may have stopped between the last append and
+        # retirement of UDP flows still mapped to the native listener.
+        if cold:
+            for r in records:ipv6_retire(r,53)
+        # A guard repair changed the observed table. Never trust its old digest.
+        return (key,now) if cached or entries is original else None
+    if failed:
+        # Validate the entire NAT inventory above before detaching anything.
+        # Keep every listener guard, even when a bridge has disappeared.
+        reasons=' · '.join(f'{dev} {reason}' for dev,reason in failed.items())
+        require(len(failed)<len(records),reasons)
+        ipv6_cleanup([r for r in records if r['dev'] in failed],port)
+        records=[r for r in records if r['dev'] not in failed]
+        _,targets=ipv6_rules(records,port)
+    pending=[rule for rule in targets if rule[2] not in existing]
+    changed={rule[rule.index('-i')+1] for rule in pending}
+    for r in records:
+        if r['dev'] in changed:ipv6_retire(r,port,check=True)
+    for rule in pending:
+        ip6t('nat','-A','PREROUTING',*rule[3:])
+        require(ipv6_exact(rule),'Incomplete IPv6 DNS redirect')
+    for r in records:
+        if cold or r['dev'] in changed:ipv6_retire(r,53)
+    if failed:
+        raise IPv6Partial(f'IPv6 filtering active on {len(records)}/{len(records)+len(failed)} LANs · {reasons}')
+
+
+class IPv6Partial(ValueError):
+    """Working LANs remain protected. The next watch pass must retry the others."""
+
+
+def watch_ipv6(rows,port,previous=None,*,selected=None,live=None,cold=False):
+    records=selected if selected is not None else ipv6_saved()
+    try:
+        require(selected is None or selected==ipv6_saved(),'IPv6 configuration changed')
+        return ipv6_check(rows,records,port,apply=True,previous=previous,live=live,cold=cold)
+    except IPv6Partial:
+        raise
+    except V6_FAILURES:
+        ipv6_cleanup(records,port)
+        raise
+
+
+def ipv6_guard_recovery(records,port):
+    """Do not leave a listener running if a firewall reload removed its guards."""
+    try:
+        # Re-read after the attempted repair. A failed DNS probe or a missing
+        # prefix alone should never require a service restart.
+        guards,_=ipv6_rules(records,port)
+        ipv6_guards(guards,ipv6_filter(ip6t('filter','-S')),False)
+    except V6_FAILURES:
+        # The AdGuard startup check restores protection before binding, or
+        # removes the IPv6 listener. Never wait here for our own systemd stop.
+        command('systemctl','--no-block','try-restart','ucgf-adguard.service')
+        print('Rechecking AdGuard startup after losing IPv6 protection',flush=True)
+        return True
+    return False
+
+
+def ipv6_command(action,args):
+    require(action in ('ipv6-plan','ipv6-info') or not args,'Unexpected IPv6 arguments')
+    try:saved=ipv6_saved() if os.path.lexists(D/'lan6.json') else []
+    except ValueError:
+        if action!='ipv6-info':raise
+        print(json.dumps({'networks':[],'orphaned':True}))
+        return
+    if action=='ipv6-clear' and not saved:return
+    if action in ('ipv6-info','ipv6-auto'):
+        if args:
+            rows=[]
+            for item in args:
+                dev,_,addr=item.partition('=')
+                rows.append(dict(dev=dev,addr=addr,src=str(ip.IPv4Interface(addr).network),
+                                 zone=zone(dev)))
+            validate(rows)
+        else:
+            try:
+                rows=_ag6_json(_ag6_read(FILE))
+                validate(rows)
+            except V6_FAILURES:
+                rows=[]
+        try:port=int(_ag6_read(D/'ports.conf').split()[0])
+        except V6_FAILURES:port=1053 if args else 0
+        report=ipv6_inventory(rows,saved,port,reselect=action=='ipv6-auto',preview=bool(args))
+        if action=='ipv6-auto':
+            options=[item['dev']+'='+item['address'] for item in report['networks']
+                     if item['reason']=='ready']
+            report=ipv6_plan(options,report) if options else []
+        print(json.dumps(report,separators=(',',':')))
+        return
+    port=int(_ag6_read(D/'ports.conf').split()[0])
+    require(1024<=port<=65535,'Invalid DNS port')
+    if action=='ipv6-clear':
+        return ipv6_cleanup(saved,port,guards=True)
+    if action=='ipv6-guard':
+        return ipv6_start(ipv6_validate(saved),port)
+    rows=_ag6_json(_ag6_read(FILE))
+    validate(rows)
+    if action=='ipv6-plan':
+        print(json.dumps(ipv6_plan(args,ipv6_inventory(rows,saved,port,reselect=True)),separators=(',',':')))
+    elif action=='ipv6-verify':
+        ipv6_check(rows,ipv6_validate(saved),port,apply=False)
+    else:
+        raise ValueError('Unknown IPv6 action')
+
 
 def rate_summary(text):
     """Read only two integers from canonical AdGuard output. Do not echo YAML."""
@@ -674,7 +1273,9 @@ def config_binding():
     pin=[line for line in pins if line.endswith('  AdGuardHome')]
     require(len(pin)==1,'Unknown AdGuard binary')
     h.update(pin[0].encode())
-    for name in ('ports.conf','address','extra-lans','allowed-dns','panel.conf'):
+    files=('ports.conf','address','extra-lans','allowed-dns','panel.conf')
+    if os.path.lexists(D/'lan6.json'):files+=('lan6.json',)
+    for name in files:
         path=D/name
         require(not path.is_symlink(),'Unexpected configuration link')
         h.update(name.encode()+b'\0')
@@ -1481,7 +2082,356 @@ def review_headroom(root,actual,total,available,anon,near):
     if target==normal:state.unlink()
 
 
+def _ag6_read(path,limit=16384,*,optional=False,private=False):
+    """Read only manager-owned regular files. Never follow links or block on a FIFO."""
+    import stat
+    try:
+        fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    except FileNotFoundError:
+        if optional:return None
+        raise
+    with os.fdopen(fd,'rb') as f:
+        st=os.fstat(fd)
+        require(stat.S_ISREG(st.st_mode) and st.st_uid==os.geteuid() and st.st_nlink==1 and
+                not st.st_mode & (0o077 if private else 0o022) and st.st_size<=limit,
+                'Unsafe AdGuard settings file')
+        data=f.read(st.st_size+1)
+        require(len(data)==st.st_size,'AdGuard settings changed during inspection')
+        return data
+
+
+def _ag6_json(raw):
+    def unique(pairs):
+        obj=dict(pairs)
+        require(len(pairs)==len(obj),'Duplicate AdGuard setting')
+        return obj
+    def invalid(_):
+        raise ValueError('Invalid numeric setting')
+    return json.loads(raw,object_pairs_hook=unique,parse_constant=invalid)
+
+
+def _ag6_scope(raw):
+    if raw is None:return [],[]
+    rows=ipv6_validate(_ag6_json(raw))
+    addresses=[ip.IPv6Interface(row['address']) for row in rows]
+    hosts=['::1']+[str(a.ip) for a in addresses]
+    clients=['::1/128']+[str(a.network) for a in addresses]
+    return hosts,clients
+
+
+def _ag6_base(selection):
+    ports=_ag6_read(D/'ports.conf').split()
+    require(len(ports)==3 and all(p.isdigit() and 1024<=int(p)<=65535 for p in ports) and
+            len(set(map(int,ports)))==3,'Invalid AdGuard ports')
+    primary=_ag6_read(D/'address').split()
+    require(len(primary)==1,'Expected one primary LAN')
+    addresses=[ip.IPv4Interface(s.decode()) for s in primary+(_ag6_read(D/'extra-lans',optional=True) or b'').split()]
+    networks=[a.network for a in addresses]
+    require(len(addresses)<=16 and all(any(a.network.subnet_of(p) for p in PRIVATE) and
+            a.network.prefixlen<=30 and a.ip not in (a.network.broadcast_address,a.network.network_address) and
+            sum(n.overlaps(a.network) for n in networks)==1 for a in addresses),'Invalid AdGuard LANs')
+    saved=_ag6_read(D/'allowed-dns',optional=True)
+    sources=networks if saved is None else [ip.IPv4Network(s.decode()) for s in saved.split()]
+    require(sources and len(set(sources))==len(sources) and
+            all(n.prefixlen>=16 and any(n.subnet_of(net) for net in networks) for n in sources),
+            'Invalid AdGuard sources')
+    if selection:
+        rows=_ag6_json(_ag6_read(D/'lan.json'))
+        full={row['dev'] for row,(a,n) in zip(rows,validate(rows))
+              if row['zone']!='UBIOS_GUEST_LOCAL_USER' and a in addresses and n==a.network and n in sources}
+        require(all(r['dev'] in full for r in _ag6_json(selection)),'Select a full filtered LAN first')
+    return int(ports[0]),['127.0.0.1']+[str(a.ip) for a in addresses],['127.0.0.1/32']+list(map(str,sources))
+
+
+def _ag6_fields(raw,start,end,indent):
+    """Offsets only. Accept the installer's YAML and AdGuard's canonical plain keys."""
+    fields={}
+    previous=None
+    for hit in re.compile(rb'^'+indent+rb'(?=[^ #\r\n])',re.M).finditer(raw,start,end):
+        key=re.compile(rb'[a-z][a-z0-9_]*:').match(raw,hit.end(),end)
+        require(key is not None,'Unsupported AdGuard YAML key')
+        name=key.group()[:-1].decode()
+        require(name not in fields,'Duplicate AdGuard YAML key')
+        if previous:fields[previous][1]=hit.start()
+        fields[name]=[key.end(),end]
+        previous=name
+    return fields
+
+
+def _ag6_patch(raw,old,new,*,restoring=False):
+    """Only edit the two managed DNS lists. All other YAML bytes remain intact."""
+    before=_ag6_scope(old)
+    after=_ag6_scope(new)
+    port,hosts,clients=_ag6_base(None if restoring else new)
+    names=('bind_hosts','allowed_clients')
+    activating=bool(new) and not restoring
+    document=None
+    if raw.lstrip().startswith(b'{'):
+        document=_ag6_json(raw)
+        dns=document['dns']
+        require(type(document['schema_version']) is int and document['schema_version']==35 and
+                isinstance(dns,dict),'Unsupported AdGuard settings')
+        if activating and 'tls' in document:
+            require(document['tls']['enabled'] is False,'Custom AdGuard TLS listeners detected')
+    else:
+        require(not re.search(rb'\r(?!\n)|\x00|^ *\t',raw,re.M),'Unsupported AdGuard YAML')
+        top=_ag6_fields(raw,0,len(raw),b'')
+        start,end=top['dns']
+        require(raw[slice(*top['schema_version'])].strip()==b'35' and
+                raw[start:start+1] in (b'\n',b'\r'),'Unsupported AdGuard schema')
+        # DoT, DoQ and DNSCrypt would inherit bind_hosts on additional ports.
+        if activating and 'tls' in top:
+            a,b=top['tls']
+            tls=_ag6_fields(raw,a,b,b'  ')
+            require(raw[a:a+1] in (b'\n',b'\r') and raw[slice(*tls['enabled'])].strip()==b'false',
+                    'Custom AdGuard TLS listeners detected')
+        fields=_ag6_fields(raw,start,end,b'  ')
+        dns={}
+        policy=('serve_plain_dns','disallowed_clients','aaaa_disabled','use_dns64') if activating else ()
+        for name in (*names,'port',*policy):
+            if name not in fields:continue
+            chunk=raw[slice(*fields[name])]
+            require(len(chunk)<=16384,'Unrecognized DNS setting')
+            if name in names and chunk.startswith((b'\n',b'\r\n')):
+                dns[name]=[]
+                for line in chunk.splitlines()[1:]:
+                    item=re.fullmatch(rb"""    - (['"]?)([0-9a-fA-F.:/]+)\1""",line)
+                    require(item is not None,'Unsupported DNS list item')
+                    dns[name].append(item[2].decode())
+            else:
+                dns[name]=_ag6_json(chunk)
+    require(type(dns['port']) is int and dns['port']==port,'Unexpected AdGuard DNS port')
+    if activating:
+        require(dns.get('serve_plain_dns',True) is True and dns.get('aaaa_disabled',False) is False and
+                dns.get('use_dns64',False) is False and dns.get('disallowed_clients',[])==[],
+                'Custom AdGuard DNS policy detected')
+    changes={}
+    for name,base,prior,desired in zip(names,(hosts,clients),before,after):
+        values=dns[name]
+        require(isinstance(values,list) and all(isinstance(s,str) for s in values) and
+                sorted(values)==sorted(base+prior),'Custom AdGuard listener or access list detected')
+        if prior!=desired:
+            changes[name]=[v for v in values if v in base]+desired
+    if not changes:return raw
+    if document is not None:
+        dns.update(changes)
+        return json.dumps(document,ensure_ascii=False,allow_nan=False).encode()+b'\n'
+    for name in sorted(changes,key=fields.get,reverse=True):
+        a,b=fields[name]
+        newline=b'\r\n' if raw[b-2:b]==b'\r\n' else b'\n' if raw[b-1:b]==b'\n' else b''
+        if raw[a:a+1] in (b'\r',b'\n'):
+            value=b''.join((newline or b'\n')+b'    - '+v.encode() for v in changes[name])
+        else:
+            value=b' '+json.dumps(changes[name]).encode()
+        raw=raw[:a]+value+newline+raw[b:]
+    return raw
+
+
+def _ag6_replace(path,previous,data):
+    if previous==data:return
+    require(_ag6_read(path,16*1024**2,optional=True)==previous,'AdGuard files changed during the operation')
+    if data is None:path.unlink()
+    else:write_private(path,data)
+    sync_dir(path.parent)
+
+
+def _ag6_settings(action,args):
+    """The manager holds the service lock and stops AdGuard for stage and recovery."""
+    import stat
+    config=D/'agh/AdGuardHome.yaml'
+    scope=D/'lan6.json'
+    journal=D/'ipv6-pending'
+    for folder in (D,config.parent):
+        st=folder.lstat()
+        require(stat.S_ISDIR(st.st_mode) and st.st_uid==os.geteuid() and not st.st_mode&0o022,
+                'Unsafe AdGuard directory')
+    require(action in ('check','stage','verify','commit','pending','rollback','recover') and
+            len(args)==int(action in ('check','stage')),'Invalid IPv6 operation')
+    pending=os.path.lexists(journal)
+    if action=='pending':
+        print('yes' if pending else 'no')
+        return
+    if not pending and action in ('recover','rollback'):return
+    raw=_ag6_read(config,16*1024**2)
+    current=_ag6_read(scope,4096,optional=True)
+    if action=='verify' and not pending:
+        _ag6_patch(raw,current,current)
+        return
+    if action in ('check','stage'):
+        require(not pending,'An IPv6 operation is pending recovery')
+        require(len(args[0])<=4096,'IPv6 selection too large')
+        plan=_ag6_json(args[0])
+        proposed=None if plan==[] else json.dumps(plan,separators=(',',':')).encode()
+        require(plan is not None,'Invalid IPv6 plan')
+        changed=_ag6_patch(raw,current,proposed)
+        require(len(changed)<=16*1024**2,'AdGuard configuration too large')
+        if action=='check':return
+        header=json.dumps([1,current.decode() if current else None,proposed.decode() if proposed else None,
+                           hashlib.sha256(changed).hexdigest()]).encode()+b'\n'
+        digest=hashlib.sha256(header)
+        digest.update(raw)
+        write_private(journal,[digest.hexdigest().encode()+b'\n',header,raw])
+        sync_dir(D)
+        _ag6_replace(config,raw,changed)
+        _ag6_replace(scope,current,proposed)
+        return
+    require(pending,'No pending IPv6 operation')
+    saved=_ag6_read(journal,16*1024**2+32768,private=True)
+    checksum,header,original=saved.split(b'\n',2)
+    del saved
+    digest=hashlib.sha256(header+b'\n')
+    digest.update(original)
+    require(digest.hexdigest().encode()==checksum,'Damaged IPv6 recovery record')
+    version,prior,staged,after=_ag6_json(header)
+    old=prior.encode() if prior is not None else None
+    new=staged.encode() if staged is not None else None
+    require(version==1 and current in (old,new),'IPv6 selection changed outside the manager')
+    if action in ('verify','commit'):
+        require(current==new,'Incomplete IPv6 operation')
+        _ag6_patch(raw,new,new)
+        if action=='verify':return
+    else:
+        # AdGuard can legitimately reserialize YAML when started. Reverse only
+        # our two fields if the user or AdGuard has changed anything else.
+        if hashlib.sha256(raw).hexdigest()==after:
+            restored=original
+        elif raw==original:
+            restored=raw
+        else:
+            try:restored=_ag6_patch(raw,new,old,restoring=True)
+            except ValueError:restored=_ag6_patch(raw,old,old,restoring=True)
+        _ag6_replace(config,raw,restored)
+        _ag6_replace(scope,current,old)
+    journal.unlink()
+    sync_dir(D)
+
+
+def ipv6_settings(action,*args):
+    try:
+        return _ag6_settings(action,args)
+    except (ValueError,TypeError,KeyError,AttributeError,RecursionError,OverflowError,OSError):
+        # Never pass parser diagnostics or snippets of a settings file to the UI.
+        raise ValueError('Cannot safely apply IPv6. Check the AdGuard settings, selected LANs and recovery state.') from None
+
+
+def dns_journal(action):
+    """Make the LAN selection durable before the corresponding IPv6 listener change."""
+    prior,accepted=D/'dns-previous',D/'dns-accepted'
+    require(not prior.is_symlink() and not accepted.is_symlink(),'Unexpected DNS recovery link')
+    if action=='begin':
+        data=_ag6_read(FILE)
+        validate(_ag6_json(data))
+        require(not prior.exists() and not accepted.exists(),'Unfinished DNS change')
+        write_private(prior,data)
+    elif action=='accept':
+        # Write this only after checking both families and the staged settings.
+        ipv6_settings('verify')
+        write_private(accepted,b'1\n')
+    elif action=='restore':
+        data=_ag6_read(prior,private=True)
+        validate(_ag6_json(data))
+        require(not FILE.is_symlink(),'Unexpected DNS selection link')
+        write_private(FILE,data)
+        sync_dir(D)
+        prior.unlink()
+    elif action=='finish':
+        if prior.exists():
+            prior.unlink()
+            sync_dir(D)
+        accepted.unlink(missing_ok=True)
+    else:raise ValueError('Unknown DNS recovery action')
+    sync_dir(D)
+
+
+def ipv6_resume(action):
+    """Resume only previously active bridges after delayed addressing or renumbering."""
+    deferred=D/'ipv6-deferred'
+    if action!='cleanup':fingerprint=hashlib.sha256(_ag6_read(FILE)).hexdigest()
+    port=int(_ag6_read(D/'ports.conf').split()[0])
+    active=os.path.lexists(D/'lan6.json')
+    if action=='defer':
+        saved=ipv6_saved()
+        write_private(deferred,json.dumps([fingerprint,port,saved,False]).encode())
+        sync_dir(D)
+        return
+    require(action in ('plan','cleanup'),'Unknown IPv6 recovery action')
+    if active:
+        if action=='cleanup':return
+        saved=ipv6_saved()
+    else:
+        previous,oldport,saved,clean=_ag6_json(_ag6_read(deferred,8192,private=True))
+        ipv6_validate(saved)
+        require(isinstance(previous,str) and type(clean) is bool and type(oldport) is int and port==oldport,'IPv6 listener port changed')
+        if action=='cleanup':
+            if not clean:
+                ipv6_backend()
+                ipv6_cleanup(saved,port,guards=True)
+                write_private(deferred,json.dumps([previous,port,saved,True]).encode())
+                sync_dir(D)
+            return
+        if fingerprint!=previous:return
+    links,wan=ipv6_links()
+    candidates=[ipv6_address(row['dev'],links,wan) for row in saved]
+    if any(reason!='ready' for _,reason in candidates):return
+    if active and all(x['address']==a for x,(a,_) in zip(saved,candidates)):return
+    # Ignore newly discovered networks. UI selections are the only way to widen scope.
+    rows=_ag6_json(_ag6_read(FILE))
+    report=ipv6_inventory(rows,saved if active else [],port,reselect=True)
+    enabled={entry['dev']:entry['address'] for entry in report['networks'] if entry['reason']=='ready'}
+    if not all(enabled.get(r['dev'])==addr for r,(addr,_) in zip(saved,candidates)):return
+    plan=ipv6_plan([r['dev']+'='+addr for r,(addr,_) in zip(saved,candidates)],report)
+    print(json.dumps(plan,separators=(',',':')))
+
+
+def ipv6_worker(parent_net):
+    """Test a disposable copy using loopback, without access to the live profile."""
+    import tempfile
+    require(os.geteuid()!=0 and parent_net.isdecimal() and
+            os.stat('/proc/self/ns/net').st_ino!=int(parent_net) and
+            not os.access(D.parent,os.X_OK),'A separate unprivileged network is required')
+    # Some kernels create down, unaddressed VTI placeholders in every new netns.
+    links=json.loads(command('ip','-j','addr','show'))
+    require([r['ifname'] for r in links if 'UP' in r['flags'] or r['addr_info']]==['lo']
+            and not command('ip','-4','route','show').strip()
+            and not command('ip','-6','route','show','default').strip(),'Only loopback may be active')
+    sample={'http':{'address':'127.0.0.1:13000'},'users':[],'schema_version':35,
+            'dhcp':{'enabled':False},'dns':{'bind_hosts':['127.0.0.1','::1'],
+            'allowed_clients':['127.0.0.1/32','::1/128'],'port':1053,
+            'upstream_dns':['[::1]:53'],'ratelimit':0,'use_private_ptr_resolvers':False},
+            'filtering':{'protection_enabled':True,'filtering_enabled':True,
+                         'filters_update_interval':0,'blocking_mode':'default'},
+            'filters':[],'user_rules':['||dns-healthcheck.test^']}
+    with tempfile.TemporaryDirectory(dir='/tmp') as tmp:
+        config=Path(tmp)/'AdGuardHome.yaml'
+        config.write_text(json.dumps(sample))
+        with sp.Popen([str(Path(__file__).with_name('AdGuardHome')),'-c',str(config),
+                       '-w',tmp,'--no-check-update'],cwd=tmp,stdin=sp.DEVNULL,
+                      stdout=sp.DEVNULL,stderr=sp.DEVNULL) as child:
+            try:
+                end=time.monotonic()+18
+                while time.monotonic()<end:
+                    require(child.poll() is None,'Private DNS service stopped')
+                    try:
+                        for family in ('127.0.0.1','::1'):
+                            for tcp in (False,True):probe(family,1053,tcp)
+                        return
+                    except (OSError,ValueError):
+                        time.sleep(.25)
+                raise ValueError('Private DNS test timed out')
+            finally:
+                if child.poll() is None:
+                    child.terminate()
+                    try:child.wait(timeout=4)
+                    except sp.TimeoutExpired:child.kill()
+
+
 def main(action,*args):
+    if action=='dns-journal':return dns_journal(*args)
+    if action=='ipv6-resume':return ipv6_resume(*args)
+    if action=='ipv6-worker':return ipv6_worker(*args)
+    if action=='ipv6-settings':return ipv6_settings(*args)
+    if action in ('ipv6-info','ipv6-plan','ipv6-clear','ipv6-guard','ipv6-verify','ipv6-auto'):
+        return ipv6_command(action,args)
     if action in ('cache-review','cache-repair'):
         try:
             if action=='cache-repair':repair_cache()
@@ -1527,20 +2477,39 @@ def main(action,*args):
             finally:
                 temp.unlink(missing_ok=True)
         return
-    require(not FILE.is_symlink(),'Invalid DNS configuration')
-    rows=json.loads(FILE.read_text())
-    validate(rows)
+    try:
+        require(not FILE.is_symlink(),'Invalid DNS configuration')
+        rows=json.loads(FILE.read_text())
+        validate(rows)
+        if action=='clear':
+            return clean(rows,port)
+    finally:
+        if action=='clear' and os.path.lexists(D/'lan6.json'):
+            ipv6_cleanup(ipv6_saved(),port)
     if action=='verify':
         check_policy(rows,port,verify=True)
-    elif action=='clear':
-        clean(rows,port)
     elif action=='watch':
         last=''
         previous=None
+        # A settings change restarts this service. Do no additional work on
+        # IPv4-only installations beyond this single startup check.
+        selected=None
+        previous6=None
+        cold=True
+        failures6=0
+        last6=''
+        if os.path.lexists(D/'lan6.json'):
+            try:selected=ipv6_saved()
+            except V6_FAILURES:print('Native IPv6 DNS active · Invalid IPv6 selection',flush=True)
         while FILE.exists():
+            live=None
             try:
                 healthy(rows,port)
-                previous=check_policy(rows,port,apply=True,previous=previous)
+                if selected:
+                    live=available()
+                    previous=check_policy(rows,port,apply=True,previous=previous,live=live)
+                else:
+                    previous=check_policy(rows,port,apply=True,previous=previous)
                 if last:print('Local DNS restored',flush=True)
                 last=''
             except (OSError,ValueError,RuntimeError,sp.TimeoutExpired) as e:
@@ -1548,7 +2517,30 @@ def main(action,*args):
                 clean(rows,port)
                 if str(e)!=last:print('Native DNS active ·',e,flush=True)
                 last=str(e)
-            time.sleep(3 if last else 15)
+            if selected:
+                try:
+                    previous6=watch_ipv6(rows,port,previous6,selected=selected,live=live,cold=cold)
+                    cold=False
+                    if failures6:print('IPv6 DNS restored',flush=True)
+                    failures6=0
+                    last6=''
+                except V6_FAILURES as e:
+                    previous6=None
+                    if isinstance(e,IPv6Partial):
+                        cold=False
+                        reason=str(e)
+                    else:
+                        reason='Native IPv6 DNS requested · '+str(e)
+                        try:
+                            if ipv6_guard_recovery(selected,port):return
+                        except V6_FAILURES:
+                            reason='Check IPv6 protection and restart AdGuard · '+str(e)
+                    if reason!=last6:print(reason,flush=True)
+                    last6=reason
+                    failures6=min(failures6+1,3)
+            # Retry a transient IPv6 failure promptly. A missing prefix may
+            # persist indefinitely, so keep the idle cadence after two retries.
+            time.sleep(3 if last or 0<failures6<3 else 15)
     else:
         raise ValueError('Unknown DNS action')
 

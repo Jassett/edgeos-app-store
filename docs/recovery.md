@@ -4,7 +4,11 @@
 
 ## DNS fallback
 
-UniFi keeps port 53. The manager redirects selected clients to AdGuard and tests filtering over UDP and TCP. If checks fail, it removes the redirect and retries after recovery.
+UniFi keeps port 53. The manager redirects selected clients to AdGuard and tests filtering over UDP and TCP. It checks IPv4 and IPv6 separately. A failed check withdraws the affected redirects. Healthy checks restore filtering. When AdGuard stops, both protocols fall back to UniFi. The built-in resolver must be working. A few requests can fail during the switch.
+
+An IPv6 fault on one LAN leaves other healthy LANs filtering. If UniFi removes the private port protections and they cannot be restored, the manager restarts AdGuard and disables its IPv6 listeners until protection returns.
+
+If the delegated IPv6 prefix changes, the recovery service rechecks the same selected bridges. A late prefix can leave IPv4 running alone until the next check. Open **AdGuard Home → IPv6 DNS** to review the result. If you use custom listeners or access rules, review them before applying any changes.
 
 Queries can fail briefly or go unfiltered. UniFi needs a working upstream DNS server. To switch back manually, choose **AdGuard Home → Remove DNS rules from port 53** and test a normal lookup.
 

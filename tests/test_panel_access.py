@@ -129,6 +129,17 @@ class Access(unittest.TestCase):
                 w.change_panel([],self.f)
                 execute.assert_not_called()
 
+    def test_keep_goes_directly_back_to_adguard(self):
+        for reply in ("","keep","\x1b"):
+            with self.subTest(reply=reply),w.navigation(),patch.object(w.sp,"check_output",return_value=RAW), \
+                 patch("builtins.input",return_value=reply),patch.object(ucg,"execute") as execute, \
+                 patch.object(w,"continue_menu") as extra_prompt:
+                w.change_panel([],self.f)
+                self.assertTrue(w.return_to_catalog("again"))
+                extra_prompt.assert_not_called()
+                execute.assert_not_called()
+                self.assertIn("Press Enter to keep current access and go back.",self.out.getvalue())
+
     def test_revalidate_live(self):
         with patch.object(panel.sp,"check_output",return_value=REPORT):
             self.assertEqual(panel.validate_live(A,NEW),"br0")

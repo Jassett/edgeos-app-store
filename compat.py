@@ -386,6 +386,7 @@ class Facts:
     unified_updates: bool = False
     model: str = ''
     beta_releases: bool | None = None  # Older managers do not support this preference.
+    ipv6_dns: bool = False
 
     @property
     def automatic(self):
@@ -451,6 +452,7 @@ class Facts:
                    stopliga_mode=(values("STOPLIGA") or ["active"])[0],
                    unified_updates=values("UNIFIED_UPDATES")==["1"],
                    model=values("MODEL")[0] if len(values("MODEL"))==1 else "",
+                   ipv6_dns=values("IPV6_DNS")==["1"],
                    beta_releases={("0",):False, ("1",):True}.get(tuple(values("BETA_RELEASES"))))
 
     def resolve(self, value, host):

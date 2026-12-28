@@ -34,10 +34,11 @@ lock() {
     # Never queue a deployment, network change or app operation.
     local options=(-n)
     case "${1:-}" in
-        stopliga-info|stopliga-status|movistar-info|beta-on|beta-off) options=(-w 8) ;;
+        stopliga-info|stopliga-status|movistar-info|ipv6-info|beta-on|beta-off) options=(-w 8) ;;
     esac
     exec 9>/run/ucg-fiber.lock
     flock "${options[@]}" 9 || die 'Another operation is in progress'
+    if dns_incomplete && [[ ${1:-} != repair ]]; then die 'Interrupted DNS change. Run Repair first.'; fi
 }
 owned() { [[ -f $1 && ! -L $1 ]] && grep -Fxq "$SIG" "$1"; }
 marked() { [[ -f $D/owner && ! -L $D/owner && ! -L $D && $(<"$D/owner") == "$SIG" ]]; }
@@ -384,6 +385,9 @@ doctor() {
             printf 'UCG_UPDATES=1\n'
             if [[ -f $D/autoupdate ]]; then printf 'UCG_APP_AUTO=1\n'; fi
         fi
+        if [[ $exists == 1 && -f $D/enabled && -s $D/lan.json && ! -e $D/pending &&
+              ! -e $D/site-dns && ! -e $D/tsdns.json && -f $C/manage ]] &&
+              grep -Fq '    ipv6-info|ipv6-apply)' "$C/manage"; then echo UCG_IPV6_DNS=1; fi
         if [[ $exists == 1 && -f $D/tsdns.json ]]; then printf 'UCG_LEGACY_FILTER=1\n'; fi
     else
         printf 'UCG_PYTHON=0\n'
@@ -602,6 +606,261 @@ check_local_dns() {
     local -a EXTRA_UNITS=() ACTIVE=()
     check
 }
+ipv6_test() (
+    set -Eeuo pipefail
+    boot_base
+    verify_files AdGuardHome lan.py
+    local dir parent
+    (( SYSTEMD_VERSION>=247 && $(awk '/^MemAvailable:/{print $2}' /proc/meminfo) >= 300*1024 )) ||
+        die 'The local IPv6 test needs systemd 247 or later and 300 MiB available RAM'
+    parent=$(stat -Lc '%i' /proc/self/ns/net)
+    dir=$(mktemp -d /data/.ucgf-ipv6.XXXXXXXX)
+    trap 'rm -f -- "$dir/bin/AdGuardHome" "$dir/bin/lan.py"; rmdir "$dir/bin" "$dir"' EXIT
+    install -d -m 755 "$dir/bin"
+    install -m 755 "$C/AdGuardHome" "$dir/bin/"
+    install -m 644 "$C/lan.py" "$dir/bin/"
+    systemd-run --quiet --collect --wait --pipe --unit=ucgf-ipv6-test \
+        -p DynamicUser=yes -p PrivateNetwork=yes -p PrivateTmp=yes -p PrivateDevices=yes \
+        -p ProtectSystem=strict -p ProtectHome=yes -p NoNewPrivileges=yes -p CapabilityBoundingSet= \
+        -p 'RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK AF_UNIX' -p RestrictNamespaces=yes \
+        -p 'InaccessiblePaths=/data -/run/ucg-fiber' -p "BindReadOnlyPaths=$dir/bin:/tmp/uas6-trial" \
+        -p MemoryMax=112M -p MemorySwapMax=0 -p CPUQuota=50% -p RuntimeMaxSec=40s -p LimitCORE=0 \
+        -p TasksMax=56 -p UMask=0077 -p KillMode=control-group \
+        /usr/bin/python3 -IBS /tmp/uas6-trial/lan.py ipv6-worker "$parent"
+)
+
+# DNS changes share the store lock. Never let a change to the LAN selection
+# leave a broader IPv6 scope behind after a crash or a failed service start.
+dns_incomplete() {
+    [[ -e $D/ipv6-pending || -L $D/ipv6-pending || -e $D/dns-previous || -L $D/dns-previous ||
+       -e $D/dns-accepted || -L $D/dns-accepted ]]
+}
+dns_stop_for_recovery() {
+    local state
+    if [[ $2 == boot ]]; then
+        state=$(systemctl show -p LoadState --value "$1") || [[ $state == not-found ]]
+        if [[ $state == not-found ]]; then return 0; fi
+    fi
+    systemctl stop "$1"
+}
+dns_recover_change() {
+    local restart=${1:-no}
+    dns_incomplete || return 0
+    verify_files lan.py
+    [[ ! -L $D/dns-previous && ! -L $D/dns-accepted && ! -L $D/lan.json ]] ||
+        die 'Invalid DNS change record'
+    if [[ -f $D/dns-accepted ]]; then
+        # Both stacks already passed. Complete an interrupted journal commit.
+        if [[ -e $D/ipv6-pending ]]; then multi_dns ipv6-settings commit; fi
+        multi_dns dns-journal finish
+        return
+    fi
+    dns_stop_for_recovery "$LAN" "$restart"
+    clear_rules
+    if [[ -e $D/ipv6-pending || -L $D/ipv6-pending ]]; then
+        dns_stop_for_recovery "$AG" "$restart"
+        if [[ -e $D/lan6.json ]]; then multi_dns ipv6-clear; fi
+        multi_dns ipv6-settings rollback
+        if [[ $restart != boot ]]; then restart=yes; fi
+    fi
+    if [[ -f $D/dns-previous ]]; then multi_dns dns-journal restore; fi
+    if [[ $restart != boot ]]; then
+        if [[ $restart == yes ]]; then systemctl start "$AG"; fi
+        if [[ -f $D/lan.json ]]; then systemctl start "$LAN"; wait_rules; fi
+    fi
+    log 'Previous DNS networks restored'
+}
+ipv6_abort() {
+    local mode=$1
+    trap - EXIT INT TERM HUP
+    set -e
+    if dns_incomplete; then
+        dns_recover_change "${DNS_RESTART:-no}"
+    elif [[ ${DNS_RESTART:-no} == yes ]]; then
+        systemctl start "$AG"
+        systemctl start "$LAN"
+        wait_rules
+    fi
+    if [[ $mode == initial ]]; then
+        check_local_dns
+        log 'IPv4 is active. IPv6 could not be verified and stays with UniFi.'
+        exit 0
+    fi
+    exit 1
+}
+ipv6_revision() {
+    { readlink "$C"; sha256sum "$D/lan.json" "$D/agh/AdGuardHome.yaml" "$D/ports.conf"
+      if [[ -f $D/lan6.json ]]; then sha256sum "$D/lan6.json"; fi
+      multi_dns ipv6-auto
+    } | sha256sum | cut -d' ' -f1
+}
+ipv6_wait() {
+    [[ -e $D/lan6.json ]] || return 0
+    for _ in {1..18}; do
+        if multi_dns ipv6-verify 2>/dev/null; then
+            log 'IPv6 DNS filtering verified over UDP and TCP'
+            return 0
+        fi
+        sleep 1
+    done
+    die 'IPv6 DNS did not pass verification'
+}
+ipv6_finish() {
+    if [[ -e $D/ipv6-pending ]]; then
+        # Written only after successful DNS checks. Recovery then completes
+        # this selection even if power is lost between the two commits.
+        multi_dns dns-journal accept
+        multi_dns ipv6-settings commit
+        multi_dns save-config || log 'Check the AdGuard recovery snapshot'
+    fi
+    if dns_incomplete; then multi_dns dns-journal finish; fi
+    rm -f -- "$D/ipv6-deferred"
+    trap - EXIT INT TERM HUP
+}
+ipv6_sync() {
+    local mode=$1 plan='[]'
+    if [[ -s $D/ipv6-deferred && ! -e $D/lan6.json ]]; then multi_dns ipv6-resume cleanup; fi
+    if [[ $mode == resume ]]; then
+        plan=$2
+    elif [[ $mode != disable ]]; then
+        plan=$(multi_dns ipv6-auto)
+    fi
+    [[ -n $plan ]] || die 'Missing IPv6 DNS plan'
+    if [[ $plan == '[]' && ! -e $D/lan6.json ]]; then
+        if [[ $mode == edit ]]; then systemctl start "$LAN"; wait_rules; fi
+        ipv6_finish
+        return
+    fi
+    if ! multi_dns ipv6-settings check "$plan"; then
+        [[ $mode == edit && ! -e $D/lan6.json ]] || die 'Check the AdGuard settings before applying IPv6'
+        systemctl start "$LAN"
+        wait_rules
+        log 'Custom settings detected. The IPv4 selection was saved. IPv6 stays with UniFi.'
+        ipv6_finish
+        return
+    fi
+    if [[ -s $D/lan6.json && $(<"$D/lan6.json") == "$plan" ]]; then
+        if [[ $mode == edit ]]; then systemctl start "$LAN"; wait_rules; fi
+        ipv6_wait
+        ipv6_finish
+        return
+    fi
+    # The independent startup condition must reject an incomplete profile
+    # after a power loss, but allow this transaction to start the candidate.
+    exec 7>/run/ucgf-ipv6.lock
+    flock -n 7 || die 'Another DNS change is in progress'
+    touch "$D/ipv6-changed"
+    DNS_RESTART=yes
+    systemctl stop "$LAN"
+    clear_rules
+    systemctl stop "$AG"
+    if [[ -e $D/lan6.json ]]; then multi_dns ipv6-clear; fi
+    multi_dns ipv6-settings stage "$plan"
+    "$C/AdGuardHome" --check-config -c "$D/agh/AdGuardHome.yaml" -w "$D/agh" >/dev/null 2>&1 ||
+        die 'AdGuard did not accept the DNS listener configuration'
+    systemctl start "$AG"
+    systemctl start "$LAN"
+    check_local_dns
+    ipv6_wait
+    ipv6_finish
+}
+ipv6_manage() {
+    local action=$1
+    boot_base >/dev/null
+    verify_files lan.py
+    [[ -s $D/lan.json && ! -L $D/lan.json && ! -L $D/lan6.json &&
+       ! -e $D/pending && ! -L $D/pending && ! -e $D/site-dns && ! -e $D/tsdns.json ]] ||
+        die 'Check the selected LANs first'
+    if [[ $action == ipv6-info ]]; then
+        ipv6_revision
+        if [[ ! -e $D/lan6.json ]]; then echo off
+        elif multi_dns ipv6-verify >/dev/null 2>&1; then echo yes
+        else echo no; fi
+        multi_dns ipv6-info
+        return
+    fi
+    check_units
+    verify_release "$C"
+    if [[ $action == ipv6-apply ]]; then
+        [[ $# == 2 && $2 =~ ^[a-f0-9]{64}$ && $2 == "$(ipv6_revision)" ]] ||
+            die 'DNS settings changed. Reopen the menu.'
+        multi_dns verify
+        trap 'ipv6_abort apply' EXIT
+        trap 'exit 1' INT TERM HUP
+        ipv6_sync apply
+    else
+        trap 'ipv6_abort disable' EXIT
+        trap 'exit 1' INT TERM HUP
+        ipv6_sync disable
+    fi
+}
+ipv6_strip() {
+    touch "$D/ipv6-changed"
+    multi_dns ipv6-settings stage '[]'
+    if ! "$C/AdGuardHome" --check-config -c "$D/agh/AdGuardHome.yaml" -w "$D/agh" >/dev/null 2>&1; then
+        multi_dns ipv6-settings rollback
+        die 'AdGuard could not validate the IPv4 fallback'
+    fi
+    multi_dns ipv6-settings commit
+    multi_dns save-config || log 'Check the AdGuard recovery snapshot'
+}
+ipv6_stopped() {
+    [[ -e $D/lan6.json || -e $D/ipv6-deferred ]] || return 0
+    ! systemctl is-active --quiet "$AG" || die 'Stop AdGuard before removing IPv6 protection'
+    verify_files lan.py
+    if [[ -e $D/lan6.json ]]; then
+        multi_dns ipv6-clear
+        if [[ $1 != purge ]]; then ipv6_strip; fi
+    elif [[ -s $D/ipv6-deferred ]]; then
+        multi_dns ipv6-resume cleanup
+    fi
+    rm -f -- "$D/ipv6-deferred" /run/ucgf-ipv6-tried
+}
+ipv6_startup() {
+    verify_files lan.py
+    if [[ -e $D/ipv6-pending || -L $D/ipv6-pending ]]; then
+        local rc=0
+        flock -n -E 73 /run/ucgf-ipv6.lock true || rc=$?
+        [[ $rc == 73 ]] || die 'Waiting for DNS recovery'
+    fi
+    if [[ -e $D/lan6.json || -L $D/lan6.json ]]; then
+        if ! multi_dns ipv6-settings verify || ! multi_dns ipv6-guard; then
+            # A delegated prefix may disappear while powered off. Start IPv4
+            # without a stale bind and leave the changed network on UniFi.
+            [[ ! -e $D/ipv6-pending && ! -e $D/pending ]] || die 'Cannot protect the IPv6 listener'
+            multi_dns ipv6-settings check '[]'
+            if [[ -s $D/lan.json ]]; then multi_dns ipv6-resume defer; fi
+            multi_dns ipv6-clear || log 'Review stale IPv6 rules. The previous network record was retained.'
+            ipv6_strip
+            log 'IPv6 unavailable at startup. Checking again at the next recovery.'
+        fi
+    fi
+}
+ipv6_resume() {
+    # Never expand a previous selection. A short-lived or unavailable prefix
+    # stays on native DNS. Limit retries to one per prefix and boot.
+    local plan next stamp previous=''
+    [[ -s $D/lan.json && ( -s $D/ipv6-deferred || -s $D/lan6.json ) && ! -e $D/pending ]] || return 0
+    ! dns_incomplete || return 0
+    systemctl is-active --quiet "$AG" && systemctl is-active --quiet "$LAN" || return 0
+    if [[ -s $D/ipv6-deferred && ! -e $D/lan6.json ]]; then multi_dns ipv6-resume cleanup; fi
+    plan=$(multi_dns ipv6-resume plan)
+    [[ -n $plan ]] || return 0
+    stamp=$(printf '%s' "$plan" | sha256sum | cut -d' ' -f1)
+    if [[ -f /run/ucgf-ipv6-tried ]]; then previous=$(cat /run/ucgf-ipv6-tried); fi
+    [[ $stamp != "$previous" ]] || return 0
+    sleep 2
+    next=$(multi_dns ipv6-resume plan)
+    [[ $plan == "$next" ]] || return 0
+    multi_dns verify
+    echo "$stamp" >/run/ucgf-ipv6-tried
+    trap 'ipv6_abort resume' EXIT
+    trap 'exit 1' INT TERM HUP
+    log 'IPv6 addressing restored. Checking the previously selected networks.'
+    ipv6_sync resume "$plan"
+    rm -f /run/ucgf-ipv6-tried
+}
+
 lan_on() {
     need python3 iptables
     check_local_dns
@@ -612,6 +871,10 @@ lan_on() {
     trap - ERR
     rm -f -- "$D/lan-paused.json"
     log 'DNS on port 53 active. DHCP and UniFi outbound rules are unchanged.'
+    # The IPv4 route has already passed. Keep it even if IPv6 is unsupported.
+    trap 'ipv6_abort initial' EXIT
+    trap 'exit 1' INT TERM HUP
+    ipv6_sync initial
 }
 wait_rules() {
     if [[ -f $D/lan.json ]]; then
@@ -909,6 +1172,9 @@ startup_check() {
         adguard)
             has_ag || die 'AdGuard is not selected'
             verify_files AdGuardHome adguard.service
+            if [[ -e $D/lan6.json || -L $D/lan6.json || -e $D/ipv6-pending || -L $D/ipv6-pending ]]; then
+                ipv6_startup
+            fi
             [[ -s $D/agh/AdGuardHome.yaml && ! -L $D/agh/AdGuardHome.yaml ]] || die 'Check AdGuard settings first'
             "$C/AdGuardHome" --check-config -c "$D/agh/AdGuardHome.yaml" -w "$D/agh" >/dev/null 2>&1 ||
                 die 'AdGuard configuration failed validation'
@@ -1183,7 +1449,7 @@ rollback_restarts() {
 
 restore_previous() {
     local prev backup=${1:-$D} failed staged='' fallback='' finished
-    local restart full_selection
+    local restart full_selection prior6='' restore_digest='' profile
     check_switch_slot
     if [[ $backup == "$D/pending" && -L $D/.next ]]; then
         staged=$(readlink "$D/.next")
@@ -1194,9 +1460,12 @@ restore_previous() {
     [[ ! -L $D/$prev ]] || die 'Incomplete backup'
     [[ $(load_apps "$D/$prev"; echo "$APPS") == "$(load_apps "$C"; echo "$APPS")" ]] || die 'No rollback for this app selection'
     update_scope "$backup"
-    if has_ag; then [[ -f $backup/before.yaml ]] || die 'AdGuard backup missing'; fi
     failed=$(readlink "$C")
     verify_release "$D/$prev"
+    if [[ -e $D/lan6.json || -L $D/lan6.json || -e $D/ipv6-deferred || -L $D/ipv6-deferred ]] &&
+            ! grep -Fq '    ipv6-info|ipv6-apply)' "$D/$prev/manage"; then
+        die 'Remove DNS rules from port 53 before rolling back to a manager without IPv6 support.'
+    fi
     restart=$(rollback_restarts "$backup" "$prev" "$failed")
     full_selection=$APPS
     if [[ "+$APPS+" == *+movistar+* ]]; then
@@ -1213,7 +1482,24 @@ restore_previous() {
         die 'Previous release allows only one source. Select one management IP or network in Dashboard access before rolling back.'
     fi
     if has_ag && [[ -f $D/lan.json && ! -f $D/$prev/lan.py ]]; then die 'Disable multi-network DNS first using dns-off'; fi
+    # Never make recovery of a failed deployment depend on its broken watcher.
+    if [[ $backup == "$D" && $TEST == 0 && -s $D/lan6.json && -s $D/lan.json ]] && has_ag &&
+       { [[ $restart == @all || $restart == both || "+$restart+" == *+adguard+* ]] ||
+         ! cmp -s "$C/lan.py" "$D/$prev/lan.py"; } && multi_dns ipv6-verify >/dev/null 2>&1; then
+        prior6=$(<"$D/lan6.json")
+    fi
     select_restarts "$restart"
+    # Check only the profile this restart will actually use, before stopping
+    # services or pausing updates. A later listener change owns the live YAML.
+    if [[ $restart != @none ]] && has_ag; then
+        profile=$D/agh/AdGuardHome.yaml
+        [[ -d $D/agh && ! -L $D/agh && ! -L $profile ]] || die 'Invalid AdGuard settings path'
+        if [[ $backup != "$D" || ! -e $D/ipv6-changed ]]; then profile=$backup/before.yaml; fi
+        [[ -f $profile && -s $profile && ! -L $profile ]] || die 'Missing or unsafe AdGuard settings'
+        if [[ $profile == "$backup/before.yaml" ]]; then restore_digest=$(sha256sum < "$profile"); fi
+        "$D/$prev/AdGuardHome" --check-config -c "$profile" -w "$D/agh" >/dev/null 2>&1 ||
+            die 'The previous app cannot use the saved DNS configuration.'
+    fi
     if [[ $backup == "$D" && ( -f $D/manager-auto || -f $D/autoupdate ) ]]; then
         # A manual rollback must not immediately reinstall the version just rejected.
         rm -f "$D/manager-auto" "$D/autoupdate"
@@ -1247,7 +1533,15 @@ restore_previous() {
     fi
     link_release "$prev"
     if [[ $restart != @none ]]; then
-        if has_ag; then cp -p "$backup/before.yaml" "$D/agh/AdGuardHome.yaml"; fi
+        if [[ -n $restore_digest ]]; then
+            (
+                candidate=$(mktemp "$D/agh/.restore.XXXXXXXX")
+                trap 'rm -f -- "$candidate"' EXIT
+                cat "$backup/before.yaml" > "$candidate"
+                [[ $(sha256sum < "$candidate") == "$restore_digest" ]] || die 'AdGuard backup changed during rollback'
+                mv -Tf "$candidate" "$D/agh/AdGuardHome.yaml"
+            )
+        fi
         if has_ts && [[ $backup == "$D/pending" && -f $backup/ts.state ]]; then
             cp -p "$backup/ts.state" "$D/ts/tailscaled.state"
         fi
@@ -1264,6 +1558,11 @@ restore_previous() {
     APPS=$full_selection
     parse_apps
     check
+    if [[ -n $prior6 ]]; then
+        [[ -s $D/lan6.json && ! -L $D/lan6.json && $(<"$D/lan6.json") == "$prior6" ]] ||
+            die 'IPv6 DNS selection changed during rollback'
+        ipv6_wait
+    fi
     # Older managers would not know to remove the shortcut during uninstall.
     if grep -Fxq 'install_menu_link() {' "$C/manage"; then install_menu_link
     else remove_menu_link; fi
@@ -1322,7 +1621,7 @@ check_local() {
 addition_paths() {
     case "$1" in
         adguard)
-            NEW_FILES=(agh ports.conf extra-lans allowed-dns lan-paused.json address panel.conf tls adguard.service adguard-memory.sha256 filter-recovery)
+            NEW_FILES=(agh ports.conf extra-lans allowed-dns lan-paused.json lan6.json ipv6-changed ipv6-deferred address panel.conf tls adguard.service adguard-memory.sha256 filter-recovery)
             NEW_UNITS=("$WEB.socket" "$WEB.service" "$LAN" "$AG") ;;
         stopliga)
             NEW_FILES=(apps/stopliga.json stopliga)
@@ -1519,7 +1818,7 @@ stage_binary() {
 
 deploy() {
     local key mode=$1 rel old='' seed snapshot baseline='' ts_before='' updated restart=@all
-    local vendor=${4:-} full_selection=$APPS save_ag=no
+    local vendor=${4:-} full_selection=$APPS save_ag=no prior6=''
     if [[ -n $vendor ]]; then
         [[ $mode == update && ( $vendor == adguard || $vendor == tailscale || $vendor == both ) && -n ${2:-} && -z ${3:-} ]] && marked ||
             die 'Invalid app update request'
@@ -1639,6 +1938,13 @@ deploy() {
     )
     verify_release "$rel"
     if [[ $mode == update ]]; then
+        # Preserve a working dual stack only when the resolver or watcher
+        # changes. An offline prefix or unrelated app must not block an update.
+        if [[ $save_ag == yes && $TEST == 0 && -s $D/lan6.json && -s $D/lan.json ]] &&
+           { [[ $restart != @none ]] && has_ag || ! cmp -s "$C/lan.py" "$rel/lan.py"; } &&
+           multi_dns ipv6-verify >/dev/null 2>&1; then
+            prior6=$(<"$D/lan6.json")
+        fi
         snapshot=$(mktemp -d "$D/snapshot.XXXXXXXX")
         # Keep a complete backup for older recovery programs. Only a restarted
         # service may restore its data, including on an explicit rollback.
@@ -1685,6 +1991,11 @@ deploy() {
     check
     if [[ $mode == install && $TEST == 0 ]]; then wait_lists; fi
     if [[ $mode == update ]]; then
+        if [[ -n $prior6 ]]; then
+            [[ -s $D/lan6.json && ! -L $D/lan6.json && $(<"$D/lan6.json") == "$prior6" ]] ||
+                die 'IPv6 DNS selection changed during update'
+            ipv6_wait
+        fi
         if [[ $ts_before == Running ]]; then wait_connected; fi
         updated=$(connectivity)
         local bcloud bweb broutes bdns newcloud newweb newroutes newdns
@@ -1695,6 +2006,7 @@ deploy() {
         if has_ag; then
             cp -p "$D/pending/before.yaml" "$D/.before.tmp"
             mv -f "$D/.before.tmp" "$D/before.yaml"
+            rm -f -- "$D/ipv6-changed"
         fi
         cp -p "$D/pending/previous" "$D/.previous.tmp"
         mv -f "$D/.previous.tmp" "$D/previous"
@@ -1733,24 +2045,13 @@ edit_dns() {
         $(sha256sum "$D/lan.json" | cut -d' ' -f1) == "$digest" ]] || die 'DNS settings changed. Reopen the menu.'
     verify_release "$C"
     multi_dns verify
-    # EXIT can run after function locals have gone out of scope.
-    DNS_BACKUP=$(mktemp "$D/.lan-old.XXXXXXXX")
-    cp -p "$D/lan.json" "$DNS_BACKUP"
-    trap 'if [[ $? != 0 ]]; then
-        systemctl stop "$LAN"
-        clear_rules
-        mv -f "$DNS_BACKUP" "$D/lan.json"
-        systemctl start "$LAN"
-        wait_rules
-        log "Previous DNS networks restored"
-    fi' EXIT
+    multi_dns dns-journal begin
+    trap 'ipv6_abort edit' EXIT
+    trap 'exit 1' INT TERM HUP
     systemctl stop "$LAN"
     clear_rules
     multi_dns replace "$@"
-    systemctl start "$LAN"
-    wait_rules
-    trap - EXIT
-    rm -- "$DNS_BACKUP"
+    ipv6_sync edit
 }
 finish_removal() {
     local app rel old unit path done_dir
@@ -1779,6 +2080,8 @@ finish_removal() {
             verify_movistar_stopped "$unit"
         fi
     done
+    # The new release intentionally omits the removed app and its rule tools.
+    if [[ $app == adguard && $(readlink "$C") == "$old" ]]; then ipv6_stopped purge; fi
     link_release "$rel"
     if ! updates_needed && owned "$UNITS/$UPD"; then systemctl --quiet disable --now "$UPD"; fi
     systemctl daemon-reload
@@ -1839,6 +2142,7 @@ uninstall() {
         dns_off
     fi
     remove_units
+    if has_ag; then ipv6_stopped "$1"; fi
     remove_menu_link
     if [[ $1 == purge ]]; then
         rm -r -- "$D"
@@ -1858,14 +2162,14 @@ case "${1:-}" in
             if [[ ${1:-} == rollback ]]; then update_scope "$D"; fi
             if [[ ${1:-} == repair ]]; then update_scope "$D/pending"; fi
             case "${1:-}" in
-                status|rollback|repair|lan-*|dns-*|edit-dns|watch|clear|panel-set|check-lan)
+                status|rollback|repair|lan-*|dns-*|ipv6-*|edit-dns|watch|clear|panel-set|check-lan)
                     if has_ag; then read_ports "$D/ports.conf"; fi ;;
             esac
         fi ;;
 esac
 case "${1:-}" in
     login|routes|ts-options|ts-info|ts-check|ts-pause|ts-resume|ts-policy) has_ts || die 'Tailscale is not installed' ;;
-    dns-on|dns-off|lan-on|lan-preview|watch|clear|edit-dns|panel-set|check-lan)
+    dns-on|dns-off|lan-on|lan-preview|watch|clear|edit-dns|panel-set|ipv6-info|ipv6-test|ipv6-apply|check-lan)
         has_ag || die 'AdGuard is not installed'
         APPS=adguard; parse_apps ;;
 esac
@@ -1924,8 +2228,21 @@ case "${1:-}" in
         flock -n 9 || exit 0
         boot_base
         verify_files on-boot
+        if has_ag && dns_incomplete; then read_ports "$D/ports.conf"; dns_recover_change boot; fi
         source "$C/on-boot"
         if [[ ! -e $D/pending && ! -L $D/pending ]]; then install_menu_link; fi
+        if has_ag && [[ ( -s $D/lan6.json || -s $D/ipv6-deferred ) &&
+            ! -e $D/pending && ! -L $D/pending && ! -e $D/site-dns && ! -e $D/tsdns.json ]]; then
+            # A different app can fail recovery while a delegated prefix is
+            # ready. Preserve the error without blocking the DNS repair.
+            set +e
+            ( set -e; recover )
+            recovery_rc=$?
+            set -e
+            read_ports "$D/ports.conf"
+            ipv6_resume
+            exit "$recovery_rc"
+        fi
         recover ;;
     check-lan) check_addresses "$D" ;;
     lan-preview) platform; multi_dns preview "${@:2}" ;;
@@ -1960,6 +2277,8 @@ case "${1:-}" in
     ts-policy)
         C=${0%/*}; SOCK=${RUNTIME_DIRECTORY:-/run/ucg-fiber}/ts.sock
         ts_policy ;;
+    ipv6-info|ipv6-apply) lock "$1"; ipv6_manage "$@" ;;
+    ipv6-test) lock; ipv6_test ;;
     edit-dns) lock; edit_dns "${@:2}" ;;
     remove-app) lock; remove_app "$2" "$3" ;;
     add) lock; add_application ;;
@@ -2019,7 +2338,8 @@ case "${1:-}" in
         log "Automatic updates on for the store and all apps every 24 hours (stable releases only)" ;;
     status) show ;;
     repair)
-        lock; preflight; marked || die 'No previous state'
+        lock repair; preflight; marked || die 'No previous state'
+        if has_ag && dns_incomplete; then dns_recover_change boot; fi
         check_switch_slot
         if [[ -s $D/pending/removal ]]; then finish_removal; exit 0; fi
         if [[ -s $D/pending/addition ]]; then undo_addition; exit 0; fi
@@ -2057,7 +2377,10 @@ case "${1:-}" in
         need python3
         python3 -IB "$C/ts_options.py" "$@" ;;
     dns-on) lock; platform; lan_on "$2=$3" ;;
-    dns-off) lock; dns_off ;;
+    dns-off)
+        lock
+        if [[ -e $D/lan6.json || -s $D/ipv6-deferred ]]; then ipv6_manage disable; fi
+        dns_off ;;
     watch) watch ;;
     clear) clear_rules ;;
     *) die 'Unknown operation' ;;

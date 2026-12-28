@@ -23,7 +23,7 @@ Use **↑ ↓** and **Enter**. Choose **Available** to install or **Installed** 
 ### AdGuard Home
 
 - **One device** — Type **a**, press **Enter** and choose **Test on this computer only**. Use your computer’s local IPv4 address for DNS and dashboard access.
-- **Whole networks** — All eligible networks start checked. Use **Space** to toggle a network or the first row to toggle all. Keep at least one selected.
+- **Whole networks** — All eligible networks start checked. Use **Space** to toggle a network or the first row to toggle all. Keep at least one selected. Setup checks both IPv4 and IPv6 on each selected LAN.
 
 **Dashboard access is separate.** By default, eligible LANs can reach the login screen wherever UniFi permits, including guests. Use **a** to restrict access or [change it later](maintenance.md#change-dashboard-access).
 
@@ -88,10 +88,23 @@ Expect `0.0.0.0` first, then a normal address. The health check stays out of log
 
 Check existing local DNS dependencies first. In **UniFi Network → Settings → Networks**, select the network and find **DNS Server**. If DHCP runs elsewhere, check that server instead. A second DNS server can bypass filtering.
 
-After any manual change, renew one device’s lease and test again. Manual, encrypted or IPv6 DNS may follow a different path. Check the AdGuard query log for `example.org`.
+After any manual change, renew one device’s lease and test again. Manual or encrypted DNS can bypass the gateway. Check the AdGuard query log for `example.org`.
 
 To repeat the DHCP check, open **AdGuard Home → Change DNS networks** and choose **Continue** without changing the selection.
 
 </details>
+
+### IPv6 DNS
+
+Select a whole LAN once. The installer configures IPv4 and adds IPv6 on supported LANs. It leaves DHCP, DHCPv6 and router advertisements unchanged. Upgrading preserves existing choices. Open **AdGuard Home → IPv6 DNS** to review each LAN and apply newly available addresses.
+
+From a client, replace the example with the **active router address** on that LAN.
+
+```sh
+nslookup -type=AAAA dns-healthcheck.test fd12:3456:789a::1
+nslookup -type=AAAA example.org fd12:3456:789a::1
+```
+
+Expect `::` for the first lookup and a normal IPv6 answer for the second. Repeat without specifying a server to test the client's usual DNS. If the results differ, check which DNS server UniFi advertises. Link-local, external and encrypted DNS can bypass filtering. **Test locally** checks an isolated copy of the app only.
 
 [Add another app](maintenance.md#add-another-app) · [Troubleshooting](recovery.md)

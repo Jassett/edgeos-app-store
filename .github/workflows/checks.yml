@@ -44,6 +44,14 @@ jobs:
       - name: Movistar · firewall, routing refresh and cleanup in an isolated network
         if: "!cancelled() && matrix.python != '3.9'"
         run: sudo -n unshare --net --pid --fork --mount-proc /usr/bin/python3 -IB ci/movistar_network.py
+      - name: Prepare IPv6 DNS recovery checks
+        if: "!cancelled() && matrix.python != '3.9'"
+        run: |
+          if ! command -v conntrack >/dev/null; then
+            sudo -n apt-get -qq update &&
+              sudo -n apt-get -qq install --no-install-recommends -y conntrack ||
+              echo '::warning::Could not install optional conntrack for the IPv6 namespace.'
+          fi
       - name: AdGuard and Tailscale · individually and together, offline without accounts
         if: "!cancelled() && matrix.python != '3.9'"
         run: python3 -IB ci/services.py

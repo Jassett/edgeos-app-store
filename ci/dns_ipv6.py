@@ -1,0 +1,115 @@
+"""Synthetic dual-stack fixture for dns_recovery.py, inside its disposable netns."""
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import socket
+import subprocess as sp
+import sys
+
+from gateway import lan
+
+GW='fd73:8:cc::1'
+PEER='fd73:8:cc::2'
+CLIENT=r"""
+import socket, sys
+gw,peer,mode=sys.argv[1:]
+q=bytes.fromhex('012301000001000000000000')+b'\x0fdns-healthcheck\x04test\x00\x00\x1c\x00\x01'
+for kind in (socket.SOCK_DGRAM,socket.SOCK_STREAM):
+    with socket.socket(socket.AF_INET6,kind) as s:
+        udp=kind==socket.SOCK_DGRAM
+        # Reuse the same UDP tuple before, during and after recovery.
+        s.bind((peer,53535 if udp else 0))
+        s.settimeout(.6 if mode=='private' else 3)
+        try:
+            s.connect((gw,1053 if mode=='private' else 53))
+            if udp:
+                s.sendall(q)
+                reply=s.recv(1024)
+            else:
+                s.sendall(len(q).to_bytes(2,'big')+q)
+                with s.makefile('rb') as f:
+                    reply=f.read(int.from_bytes(f.read(2),'big'))
+        except socket.timeout:
+            if mode=='private':continue
+            raise
+        assert mode!='private','Private DNS port was accessible'
+        assert reply[:2]==q[:2] and reply[2]&0x82==0x80 and not reply[3]&15
+        assert reply[4:8]==b'\0\1\0\1' and reply[12:38]==q[12:]
+        assert reply[38:44]==bytes.fromhex('c00c001c0001') and reply[48:50]==b'\0\x10'
+        assert socket.inet_ntop(socket.AF_INET6,reply[50:66])==('2001:db8::123' if mode=='native' else '::')
+"""
+
+
+def prepare(stack,ns,row,raw):
+    """Preflight optional kernel support before touching the namespace firewall."""
+    if os.getpid()!=1 or {name for _,name in socket.if_nameindex()}!={'lo','br8'}:
+        raise RuntimeError('Expected the isolated DNS fixture')
+    tools=('ip6tables-legacy','conntrack')
+    checks=[('ip6tables-legacy','-t',table,'-S') for table in ('filter','nat')]
+    checks.append(('conntrack','-L','-f','ipv6','-p','udp'))
+    if (not socket.has_ipv6 or not all(shutil.which(x) for x in tools) or
+            any(not p.is_file() or p.read_text().strip()!='0' for p in
+                (Path('/proc/sys/net/ipv6/conf')/dev/'disable_ipv6' for dev in ('lo','br8'))) or
+            any(sp.run(args,capture_output=True,timeout=5).returncode for args in checks)):
+        print('::warning::IPv6 DNS namespace unavailable. Check IPv6, ip6tables-legacy and conntrack.')
+        return None,raw
+    sp.run(['ip','-6','addr','add',GW+'/64','dev','br8','nodad'],check=True)
+    sp.run(['nsenter','-t',ns,'-n','ip','-6','addr','add',PEER+'/64','dev','guest','nodad'],check=True)
+    for table,chain,parent,match in (
+            ('nat','UBIOS_PREROUTING_JUMP','PREROUTING',[]),
+            ('filter',lan.HOOK,'INPUT',[]),('filter',row['zone'],lan.HOOK,['-i','br8'])):
+        lan.ip6t(table,'-N',chain)
+        lan.ip6t(table,'-A',parent,*match,'-j',chain)
+    lan.ip6t('filter','-A',row['zone'],'-j','ACCEPT')
+    native=[]
+    for kind in (socket.SOCK_DGRAM,socket.SOCK_STREAM):
+        sock=stack.enter_context(socket.socket(socket.AF_INET6,kind))
+        sock.setsockopt(socket.IPPROTO_IPV6,socket.IPV6_V6ONLY,1)
+        sock.settimeout(4)
+        sock.bind((GW,53))
+        native.append(sock)
+    native[1].listen(4)
+    (lan.D/'address').write_text(row['addr'])
+    out=io.StringIO()
+    with contextlib.redirect_stdout(out):lan.main('ipv6-auto')
+    plan=out.getvalue().strip().encode()
+    assert json.loads(plan)==[dict(dev='br8',address=GW+'/64')],plan
+    raw=lan._ag6_patch(raw.encode(),None,plan).decode()
+    (lan.D/'lan6.json').write_bytes(plan)
+    before=tables()
+    lan.main('ipv6-guard')
+    return (native,before),raw
+
+
+def tables():
+    return tuple(lan.ip6t(t,'-S') for t in ('nat','filter'))
+
+
+def answer(query):
+    return (query[:2]+bytes.fromhex('81800001000100000000')+query[12:]+
+            bytes.fromhex('c00c001c0001000000010010')+
+            socket.inet_pton(socket.AF_INET6,'2001:db8::123'))
+
+
+def check(fixture,ns,mode):
+    if not fixture:return
+    (udp,tcp),before=fixture
+    if mode=='cleanup':
+        lan.main('ipv6-clear')
+        assert tables()==before,'IPv6 firewall cleanup left rules behind'
+        print('AdGuard IPv6 · AAAA over UDP/TCP, protected port, fallback, recovery and cleanup passed')
+        return
+    if mode=='filtered':lan.main('ipv6-verify')
+    with sp.Popen(['nsenter','-t',ns,'-n',sys.executable,'-Ic',CLIENT,GW,PEER,mode]) as proc:
+        if mode=='native':
+            q,addr=udp.recvfrom(1024)
+            udp.sendto(answer(q),addr)
+            conn,_=tcp.accept()
+            with conn,conn.makefile('rb') as f:
+                conn.settimeout(4)
+                data=answer(f.read(int.from_bytes(f.read(2),'big')))
+                conn.sendall(len(data).to_bytes(2,'big')+data)
+        assert proc.wait(timeout=10)==0,mode

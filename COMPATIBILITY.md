@@ -49,7 +49,13 @@ AdGuard sizes its memory limit automatically. Open **Status and diagnostics → 
 ### When to stop
 
 - Resolve conflicting routes, unknown zones, duplicate addresses or port conflicts before continuing. Keep local console access.
-- If filtering must never be bypassed, review the [DNS fallback](https://github.com/jcastro/unifi-app-store/blob/main/docs/recovery.md#dns-fallback) first. Clients using encrypted DNS, IPv6 or an external resolver can take a different path.
+- If filtering must never be bypassed, review the [DNS fallback](https://github.com/jcastro/unifi-app-store/blob/main/docs/recovery.md#dns-fallback) first. External and encrypted resolvers can bypass filtering.
+
+### AdGuard IPv6
+
+- Setup adds IPv6 on selected, full IPv4 LANs with a verified UniFi firewall path, native UDP and TCP DNS, legacy ip6tables and IPv6 conntrack support. Select a whole LAN to cover both protocols.
+- Each eligible bridge uses one unambiguous router address on a /64. A local ULA takes priority over a global address. Link-local addresses, guest policies, partial IPv4 selections and IPv6-only networks are outside this scope. Check which address clients actually use.
+- The dashboard keeps its existing IPv4 access policy. [Test IPv6 from a client](docs/installation.md#ipv6-dns).
 - After changing firmware, verify [offline recovery](docs/recovery.md) and test DNS from a client. Keep a working native DNS path.
 
 [Quick start](README.md#quick-start) · [Automated checks](TESTING.md)

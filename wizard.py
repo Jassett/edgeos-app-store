@@ -544,14 +544,16 @@ def panel_prompt(facts, primary, current='', peer=''):
         option(i, f'{a.network} · {dev} · router {a.ip}', digits=len(str(len(available))))
     print()
     note('Enter network numbers or IP addresses separated by commas.')
-    if current:note('all  All eligible local networks, including guests where UniFi permits.',tone='gold')
+    if current:
+        note('all  All eligible local networks, including guests where UniFi permits.',tone='gold')
+        note('Press Enter to keep current access and go back.',tone='muted')
     if codes:
         note('?  Show detected devices and their codes E1, E2…', tone='accent')
     note('Access follows the device IP. Reserve it in UniFi.',tone='muted')
     default = 'keep' if current else peer
     while True:
         raw = ask('Dashboard access', default)
-        if current and raw == 'keep':
+        if current and raw in ('keep','\x1b'):
             return None
         if raw == '?' and codes:
             for code,addr in codes.items():
@@ -583,7 +585,7 @@ def change_panel(ssh,facts):
     primary = ucg.lan(address)
     sources = panel_prompt(facts,primary,current=old)
     if sources is None:
-        return
+        return resume_menu()
     policy = panel_access.encode(facts,primary,sources)
     if set(policy.split(',')) == set(old.split(',')):
         note('The dashboard already allows these sources.')
@@ -815,11 +817,12 @@ def enable_dns(ssh,host,scopes,before,doctor):
     ucg.execute(ssh,'lan-preview',scopes)
     ucg.execute(ssh,'lan-on',scopes)
     try:
-        selected=any(str(ucg.lan(s.split('=')[0]).ip)==host for s in scopes)
+        selected=any(str(ucg.lan(s.split('=')[0]).ip)==host for s in scopes if '=' in s)
         if selected:
             for tcp in (False,True):probe(host,53,tcp)
         for name in ('example.org','unifi.ui.com'):check_domain(host,name)
-        ensure_link(before,doctor())
+        after=doctor()
+        ensure_link(before,after)
     except BaseException:
         note('Cannot verify DNS from this computer. Removing the new rules.',tone='error')
         ucg.execute(ssh,'dns-off')
@@ -829,6 +832,7 @@ def enable_dns(ssh,host,scopes,before,doctor):
     if len(scopes)>1:
         print('Test each additional network from a device connected to it.')
     show_dhcp(ssh,scopes)
+    if getattr(after,'ipv6_dns',False):ipv6_summary(ssh)
 
 
 def yn(prompt,default=False):
@@ -1359,7 +1363,13 @@ class AdGuardStep:
             note('Includes guest and IoT if permitted, even when unchecked for DNS.',tone='gold')
         else:detail('Dashboard access',', '.join(n.removesuffix('/32') for n in panel.split(',')))
         if self.scopes:
-            note('DNS requests from these devices to port 53 on the gateway will be filtered.',tone='muted')
+            full=any(str(ip.IPv4Interface(address).network)==source
+                     for address,source in (scope.split('=',1) for scope in self.scopes))
+            if full:
+                note('Filter port 53 on the router. Full LANs include IPv6 automatically where supported.',tone='muted')
+                note('Router advertisements and DHCPv6 stay unchanged.',tone='muted')
+            else:
+                note('IPv4 only · Single devices and partial LANs keep their existing IPv6 DNS.',tone='muted')
         note('Save the admin password when setup finishes. It appears only once.',tone='gold')
 
 
@@ -1541,10 +1551,12 @@ def stopliga_key():
     from gateway.stopliga import key_value
     note('Create a local key in UniFi Network → Settings → Integrations.')
     note('Use a dedicated key with permission to manage policies. It stays on this gateway.',tone='muted')
+    note('Press Enter with no key to go back.',tone='muted')
     with warnings.catch_warnings():
         warnings.simplefilter('error', getpass.GetPassWarning)
         try:
-            return key_value(getpass.getpass('  Local API key (hidden) > ').strip())
+            raw=getpass.getpass('  Local API key (hidden) > ').strip()
+            return None if raw in ('','\x1b') else key_value(raw)
         except getpass.GetPassWarning:
             raise ValueError('Use a private terminal with hidden input for the API key.') from None
 
@@ -1616,6 +1628,7 @@ class StopLigaStep:
             data = stopliga_call(ssh,'options')
         else:
             key = stopliga_key()
+            if key is None:return None
             note('Checking UniFi and your VPN clients…')
             data = stopliga_call(ssh,'inspect',{'key':key})
         existing = old.get('existing') if previous else data['existing']
@@ -1721,6 +1734,7 @@ def stopliga_menu(act,ssh,facts,host):
             note('Settings changed. Reopen StopLiga to configure it.',tone='gold')
             return
         key=stopliga_key()
+        if key is None:return resume_menu()
         data=stopliga_call(ssh,'inspect',{'key':key,'reconnect':True})
         if data['site']!=old['site']:
             raise ValueError('Different site. Current settings kept.')
@@ -1918,6 +1932,176 @@ def choose_addition(facts):
     return apps[index-1] if index <= len(apps) else None
 
 
+IPV6_REASONS={
+    'partial':'Single device or partial network',
+    'missing':'No usable router IPv6 address',
+    'ambiguous':'Multiple possible IPv6 addresses',
+    'unsupported':'Unsupported IPv6 address or prefix',
+    'policy':'Check the network and firewall policy',
+    'dns':'UniFi IPv6 DNS unavailable',
+    'stale':'Network changed. Review the selection',
+    'unavailable':'Could not verify the IPv6 path',
+    'conflict':'Another IPv6 DNS rule is active',
+}
+
+
+def ipv6_info(ssh):
+    """Treat the gateway report as input. Never print an untrusted label or command."""
+    raw=sp.check_output(ucg.transport(ssh,[ucg.REMOTE,'ipv6-info']),stderr=sp.PIPE,timeout=45)
+    if len(raw)>32768:raise ValueError()
+    token,verified,body=raw.decode('ascii').split('\n',2)
+    if not re.fullmatch('[a-f0-9]{64}',token) or verified not in ('yes','no','off'):raise ValueError()
+    report=json.loads(body)
+    rows=report['networks']
+    if type(report['orphaned']) is not bool or not isinstance(rows,list) or len(rows)>32:raise ValueError()
+    for row in rows:
+        if (type(row['enabled']) is not bool or not isinstance(row['reason'],str)
+                or row['reason'] not in (*IPV6_REASONS,'ready')
+                or not re.fullmatch('[A-Za-z0-9_.-]{1,15}',row['dev'])):raise ValueError()
+        if row['network']!='' and str(ip.IPv4Network(row['network']))!=row['network']:raise ValueError()
+        if row['address']!='':
+            v6=ip.IPv6Interface(row['address'])
+            if str(v6)!=row['address'] or '%' in row['address'] or v6.network.prefixlen!=64:raise ValueError()
+        elif row['reason']=='ready' or row['enabled']:raise ValueError()
+    return token,verified,rows
+
+
+def ipv6_lines(rows,verified,*,compact=0):
+    short={'partial':'Partial LAN','missing':'No IPv6 address','ambiguous':'Multiple IPs',
+           'unsupported':'Unsupported IP','policy':'Check LAN policy','dns':'No UniFi IPv6 DNS',
+           'stale':'LAN changed','unavailable':'Check unavailable','conflict':'DNS rule conflict'}
+    for row in rows:
+        label=row['network'] or row['dev']
+        reason=row['reason']
+        if reason!='ready':
+            status=IPV6_REASONS[reason]
+            tone='gold' if row['enabled'] else 'muted'
+        else:
+            status='Active' if row['enabled'] and verified=='yes' else 'Check required' if row['enabled'] else 'Available'
+            tone='green' if status=='Active' else 'gold'
+        line=label+' · '+status
+        if reason=='ready':line+=' · '+str(ip.IPv6Interface(row['address']).ip)
+        if compact and len(line)>compact:
+            status=short.get(reason,status)
+            room=compact-len(status)-3
+            if len(label)>room:label=selector.fit(row['dev'],room)
+            line=label+' · '+status
+        yield line,tone
+
+
+def ipv6_summary(ssh):
+    """Keep the one-time dashboard password on screen, even for a long LAN list."""
+    try:_,verified,rows=ipv6_info(ssh)
+    except (OSError,ValueError,TypeError,KeyError,sp.SubprocessError,RecursionError):
+        return note('IPv6 status unavailable. Check AdGuard Home → IPv6 DNS.',tone='gold')
+    active=[row for row in rows if row['enabled'] and row['reason']=='ready']
+    if verified=='yes' and active and len(active)==sum(row['enabled'] for row in rows):
+        detail('IPv6 DNS',f'Active on {len(active)} of {len(rows)} networks on this router.','green')
+        if len(active)<=min(3,max(1,selector.viewport()[1]-20)):
+            for row in active:
+                detail(row['network'] or row['dev'],str(ip.IPv6Interface(row['address']).ip),'accent')
+        else:
+            note('Find each router address in AdGuard Home → IPv6 DNS.',tone='muted')
+        note('Clients using another IPv6 DNS server bypass AdGuard for those queries.',tone='muted')
+    elif verified=='no' or any(row['enabled'] or row['reason']=='ready' for row in rows):
+        note('IPv6 filtering unconfirmed. Open AdGuard Home → IPv6 DNS.',tone='gold')
+    elif rows and all(row['reason']=='partial' for row in rows):
+        note('IPv4 only · Single devices and partial LANs keep their existing IPv6 DNS.',tone='muted')
+    else:
+        note('IPv4 only · No eligible IPv6 network. See IPv6 DNS for details.',tone='muted')
+
+
+def ipv6_menu(ssh):
+    """Browse one inventory snapshot. Redrawing must never repeat an operation."""
+    try:
+        if selector.frame:
+            pair('  AdGuard Home','IPv6 DNS')
+            print(ink('  Checking IPv6 networks…','muted'),flush=True)
+        token,verified,rows=ipv6_info(ssh)
+        ready=any(row['reason']=='ready' for row in rows)
+        change=any((row['reason']=='ready')!=row['enabled'] for row in rows) or verified=='no'
+        if verified=='no' or any(row['enabled'] and row['reason']!='ready' for row in rows):state='IPv6 unconfirmed'
+        elif not ready:state='IPv4 only'
+        elif change:state='IPv6 available'
+        else:state='Active on router'
+        start,selected=0,None
+        with selector.keyboard() as fd:
+            while True:
+                next_page()
+                cols,height=selector.viewport()
+                limit=max(26,selector.content_width(cols)-2)
+                compact=limit<52 or height<14
+                if compact:
+                    hints=['AdGuard may restart.' if change else 'Private test. No changes.']
+                    if change:hints.insert(0,'Apply eligible LANs.' if ready else 'Refresh IPv6 rules.')
+                    elif ready:hints.insert(0,'Check DNS on each client.')
+                else:
+                    hints=['Clients must use the listed router address for IPv6 DNS. Check router advertisements and DHCPv6.'
+                           if ready else 'Only complete, supported LANs can use IPv6. Link-local addresses stay with UniFi.',
+                           ('Apply eligible LANs.' if ready else 'Refresh IPv6 rules.')+
+                           ' AdGuard may restart briefly. DHCP stays unchanged.' if change else
+                           'Test a private copy of AdGuard over IPv4 and IPv6. Your network stays unchanged.']
+                footer=[part for hint in hints for part in textwrap.wrap(hint,limit,break_on_hyphens=False)]
+                # Reserve the title, summary and two button rows. Keep a LAN together.
+                budget=max(1,height-4-len(footer))
+                lines=[]
+                end=start
+                for text,tone in ipv6_lines(rows[start:],verified,compact=limit if compact else 0):
+                    parts=textwrap.wrap(text,limit,break_on_hyphens=False)
+                    if lines and len(lines)+len(parts)>budget:break
+                    lines.extend((part,tone) for part in parts)
+                    end+=1
+                more=end<len(rows)
+                action='Continue' if more else 'Apply' if change else 'Test locally'
+                pair('  AdGuard Home','IPv6 DNS')
+                counter=''
+                if more or start:counter=f' · {end}/{len(rows)}' if compact else f' · {start+1}–{end}/{len(rows)}'
+                summary=state if ready or change else state+' · No eligible IPv6 network.'
+                if len(summary+counter)>limit:summary=state
+                note(summary+counter,tone='gold' if change else 'muted')
+                for text,tone in lines:note(text,tone=tone)
+                if len(lines)+len(footer)+5<=height:print()
+                for text in footer:note(text,tone='gold' if change else 'muted')
+                if fd is None:
+                    if not (actions('Continue','Back') if more else actions(action,'Back',safe_default=True)):
+                        return resume_menu()
+                else:
+                    # Reset focus to Back on every action screen, including after a resize.
+                    if selected is None:selected=more
+                    print('  '+'  '.join(ink(('› ' if focus else '  ')+label,'band' if focus else 'muted')
+                                          for label,focus in ((action,selected),('Back',not selected))))
+                    print(ink(selector.fit(action_hint('Back'),limit+2),'muted'),end='',flush=True)
+                    key=selector.read_command(fd,8)
+                    if key=='RESIZE':
+                        selected=None
+                        continue
+                    if key in ('UP','DOWN','TAB'):
+                        selected=not selected
+                        continue
+                    if key in ('q','quit','ESC') or (not key and not selected):return resume_menu()
+                    if key:continue
+                if not more:break
+                start,selected=end,None
+        if selector.frame:
+            next_page()
+            pair('  AdGuard Home','IPv6 DNS')
+            print(ink('  Applying changes…' if change else '  Running private test…','muted'),flush=True)
+        if change:
+            ucg.execute(ssh,'ipv6-apply',(token,))
+            return ipv6_summary(ssh)
+        sp.check_output(ucg.transport(ssh,[ucg.REMOTE,'ipv6-test']),stderr=sp.PIPE,timeout=60)
+        if selector.viewport()[1]<14:
+            note('Private test passed.',tone='green')
+            note('IPv4 + IPv6 · UDP + TCP')
+            note('Check DNS on each client.',tone='muted')
+        else:
+            note('Private test passed · IPv4 and IPv6 blocking over UDP and TCP.',tone='green')
+            note('This checks the app only. Test port 53 from a client on each selected network.',tone='muted')
+    except (OSError,ValueError,TypeError,KeyError,sp.SubprocessError,RecursionError) as exc:
+        if isinstance(exc,sp.CalledProcessError) and exc.returncode==255:raise
+        return note('Could not verify IPv6. Check Status and diagnostics before retrying.',tone='gold')
+
+
 def adguard_actions(facts,can_activate):
     items=[]
     if facts.panel_access:
@@ -1928,6 +2112,8 @@ def adguard_actions(facts,can_activate):
             items.append(('Change DNS networks','edit-dns',''))
         elif can_activate:
             items.append(('Enable DNS for configured networks','activate',''))
+        if getattr(facts,'ipv6_dns',False) and not facts.legacy_filter:
+            items.append(('IPv6 DNS','ipv6',''))
         if getattr(facts,'dns_rules',True) and (not can_activate or getattr(facts,'edit_dns',False)):
             items.append(('Remove DNS rules from port 53','dns-off','REMOVE'))
     return items
@@ -2094,7 +2280,7 @@ def maintenance_choice(facts,offline,can_activate):
                       facts.movistar_mode,'Configured · starts automatically after a reboot.'))
         sections={}
         groups={'stopliga-clear':'Removal','movistar-clear':'Removal','dashboard':'Dashboard','panel-access':'Dashboard','edit-dns':'DNS filtering',
-                'activate':'DNS filtering','dns-off':'DNS filtering','ts-info':'Connection',
+                'ipv6':'DNS filtering','activate':'DNS filtering','dns-off':'DNS filtering','ts-info':'Connection',
                 'ts':'Connection','app-update':'Updates','remove-app':'Removal',
                 'purge':'Removal','uninstall':'Removal'}
         for i,(_,code,_) in enumerate(items,1):
@@ -2279,6 +2465,7 @@ def maintenance(ssh,run,facts,host,offline=False,dns_setup=None):
                 note('Could not apply settings. Check the last message and Movistar status.',tone='error')
             else:note('Movistar settings applied.',tone='green')
         return
+    if act=='ipv6':return ipv6_menu(ssh)
     if act=='dashboard':
         if ssh==[]:return run('panel-info')
         def read(name):

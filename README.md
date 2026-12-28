@@ -42,7 +42,7 @@ The Fiber passed a reboot test with AdGuard Home and Tailscale. The Express 7 pa
 
 Select an installed app to manage its settings or remove it.
 
-**AdGuard defaults** to all eligible networks. Guests can reach the login screen if UniFi allows it. Save the dashboard URL and password during setup.
+**AdGuard** selects all eligible networks by default and adds [IPv6 DNS](docs/installation.md#ipv6-dns) automatically where supported. Guests can reach the login screen if UniFi allows it. Save the dashboard URL and password during setup.
 
 [Suggest another app](https://github.com/jcastro/unifi-app-store/issues/new?title=App+suggestion+%C2%B7+) · [Add an app](ADVANCED.md#add-an-app)
 

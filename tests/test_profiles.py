@@ -1,14 +1,15 @@
 """Import, rejection and alternate networks. Never connects to a gateway."""
-from contextlib import redirect_stdout
 import io
 import json
 from pathlib import Path
+import shutil
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
 import ucg
-from profile_import import load_profile, merge, enabled_ids
+from profile_import import decode, load_profile, merge, enabled_ids
 
 
 def example():
@@ -30,6 +31,32 @@ class Profile(unittest.TestCase):
             src = Path(d)/"config.yaml"
             src.write_text(json.dumps(obj))
             return load_profile(src)
+
+    @unittest.skipUnless(Path("/usr/bin/ruby").is_file() or shutil.which("ruby"), "Ruby not installed")
+    def test_ruby_fallback_is_strict_with_plain_ipv6_scalars(self):
+        source=b"""schema_version: 35
+dns:
+  bind_hosts:
+    - ::1
+  trusted_proxies:
+    - ::1/128
+filters: []
+user_rules:
+  - |
+    - ::1
+filtering:
+  rewrites:
+    - domain: test.example
+      answer: ::ffff:192.0.2.1
+"""
+        with patch.dict(sys.modules,{"yaml":None}):
+            obj=decode(source)
+            self.assertEqual(obj["dns"],{"bind_hosts":["::1"],"trusted_proxies":["::1/128"]})
+            self.assertEqual(obj["user_rules"],["- ::1\n"])
+            self.assertEqual(obj["filtering"]["rewrites"][0]["answer"],"::ffff:192.0.2.1")
+            for value in (b":symbol",b"::invalid",b"::1/129",b"!ruby/object:Object {}",b"[&a 1, *a]"):
+                with self.subTest(value=value),self.assertRaises(ValueError):
+                    decode(source+b"unrelated: "+value+b"\n")
 
     def test_selective_import(self):
         obj = self.load(example())
