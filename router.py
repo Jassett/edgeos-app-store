@@ -11,7 +11,6 @@ from pathlib import Path
 import secrets
 import shutil
 import signal
-import ssl
 import subprocess as sp
 import sys
 import tempfile
@@ -19,7 +18,7 @@ import warnings
 
 import wizard as w
 import ucg
-from gateway.lan import probe
+from wizard import probe
 
 D=Path('/data/ucg-fiber')
 OFFLINE=D/'current'/'open'
@@ -57,6 +56,7 @@ def local_host(facts):
 
 def panel_details(new_password=None):
     if not (D/'panel.conf').is_file():return
+    import ssl
     address,src=(D/'panel.conf').read_text().split()
     port=ucg.port((D/'ports.conf').read_text().split()[2])
     url=f'https://{ucg.lan(address).ip}:{port}/'
@@ -217,6 +217,7 @@ def maintenance(run,facts,host,installed):
     # A downloaded menu still calls the installed manager for DNS changes.
     facts.legacy_dns_pair=facts.legacy_filter and 'check_local_dns()' not in commands
     facts.edit_dns=('edit-dns) lock;' in commands and (D/'lan.json').is_file() and (D/'enabled').is_file())
+    del commands
     if facts.edit_dns:
         ipv6=getattr(facts,'ipv6_dns',False) is True and not facts.legacy_filter
         dns_setup=lambda:edit_dns(ipv6=ipv6)

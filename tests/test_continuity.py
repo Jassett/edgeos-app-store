@@ -440,6 +440,52 @@ class ManagerUpdates(unittest.TestCase):
             with self.assertRaises(ValueError):up.manager('manager-apply')
             get.assert_not_called()
 
+    def test_update_blocks_symlinks_even_if_destination_is_missing(self):
+        with patch.object(up,'get') as download:
+            for name in ('pending','site-dns','enabled'):
+                marker=self.data/name
+                marker.unlink(missing_ok=True)
+                marker.symlink_to(self.old/('versions' if name=='enabled' else 'missing'))
+                with self.subTest(name=name),self.assertRaises(ValueError):
+                    up.manager('manager-apply')
+                with self.assertRaises(ValueError):up.check('apply')
+                marker.unlink()
+            download.assert_not_called()
+
+    def test_activation_rechecks_state_after_download(self):
+        original=up.stage_manager
+        def concurrent_change(*args):
+            original(*args)
+            (self.data/'pending').mkdir()
+        with patch.object(up,'get',side_effect=self.fetch),patch.object(up.sp,'run') as activate, \
+             patch.object(up,'stage_manager',side_effect=concurrent_change),contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(ValueError,'Installation changed'):
+                up.manager('manager-daily')
+            activate.assert_not_called()
+        self.assertEqual(self.current.resolve(),self.old)
+        self.assertFalse(up.last(up.MANAGER_LOG))
+
+    def test_damaged_components_keep_the_watcher_alive(self):
+        path=self.current/'components'
+        for data in (b'x'*4097+b'+tailscale',b'\xff'):
+            path.write_bytes(data)
+            self.assertEqual(up.schedule(),'manager')
+        path.unlink()
+        path.symlink_to(self.data/'manager-auto')
+        self.assertEqual(up.schedule(),'manager')
+
+    def test_failed_receipt_is_atomic_and_leaves_no_temporary_file(self):
+        other=self.root/'other'
+        other.write_text('unchanged')
+        (self.data/'.last-update.json.tmp').symlink_to(other)
+        up.record(True,'old')
+        before=set(self.data.iterdir())
+        with patch.object(up.json,'dump',side_effect=OSError('full')),self.assertRaises(OSError):
+            up.record(False,'new')
+        self.assertEqual(up.last()['summary'],'old')
+        self.assertEqual(set(self.data.iterdir()),before)
+        self.assertEqual(other.read_text(),'unchanged')
+
     def test_reject_modified_assets_and_external_locations(self):
         with patch.object(up,'get',self.fetch),patch.object(up.sp,'run') as run:
             for field,value in [('browser_download_url','https://example.invalid/installer.zip'),

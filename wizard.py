@@ -8,7 +8,6 @@ import hashlib
 import io
 from contextlib import redirect_stdout
 import panel_access
-import http.client
 import ipaddress as ip
 import json
 import os
@@ -17,16 +16,31 @@ import secrets
 import select
 import shutil
 import socket
-import ssl
 import subprocess as sp
 import sys
 import tempfile
 import textwrap
 import ucg
-from gateway.lan import dhcp_records, probe, validate as validate_dns
 
 from compat import OS_VERSION, NETWORK_VERSION, NETWORK_APPS, BUNDLED_VERSIONS, VENDORS, REGISTRY, Registry, LocalService, SAMPLE_SERVICE, BUILTINS, beta_apps
 import selector
+
+
+# The catalog and VPN menus do not need the DNS supervisor or the HTTP client.
+# Import the relevant checks on first use, including on an offline gateway.
+def dhcp_records(networks):
+    from gateway import lan
+    return lan.dhcp_records(networks)
+
+
+def validate_dns(rows):
+    from gateway import lan
+    return lan.validate(rows)
+
+
+def probe(host, port, tcp):
+    from gateway import lan
+    return lan.probe(host, port, tcp)
 
 # Dark and light 256-colour palettes, then the terminal's own basic colours.
 # Keep the default foreground for ordinary text and never change the TTY theme.
@@ -674,6 +688,8 @@ def dns_settings(a,peer,src,answer,chosen,panel):
     return opts,scopes
 
 def verify_https(ssh,host):
+    import http.client
+    import ssl
     cert=sp.check_output([*ssh,'cat /data/ucg-fiber/tls/cert.pem'],timeout=12,text=True)
     port=ucg.port(sp.check_output([*ssh,'cat /data/ucg-fiber/ports.conf'],timeout=12,text=True).split()[2])
     context=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
@@ -683,6 +699,8 @@ def verify_https(ssh,host):
         c.request('GET','/control/status')
         if c.getresponse().status!=401:
             raise ValueError('Dashboard access check returned an unexpected response')
+    except http.client.HTTPException as exc:
+        raise ValueError('Could not verify the HTTPS dashboard response.') from exc
     finally:
         c.close()
     detail('Dashboard verified',f'https://{host}:{port}/ · user admin','green')
@@ -3416,5 +3434,5 @@ if __name__=='__main__':
     except sp.CalledProcessError as e:
         if e.returncode==255:sys.exit('SSH connection failed. Check the IP, port, host fingerprint and console access.')
         sys.exit('Setup stopped. Check the last message. If installation started, reopen the wizard and choose Status or Repair.')
-    except (OSError,ValueError,RuntimeError,sp.SubprocessError,ucg.tarfile.TarError,http.client.HTTPException) as e:
+    except (OSError,ValueError,RuntimeError,sp.SubprocessError,ucg.tarfile.TarError) as e:
         sys.exit(ink(f'Setup stopped · {e}','error',stream=sys.stderr))

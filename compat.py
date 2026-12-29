@@ -305,11 +305,12 @@ def artifacts(arch):
 
 
 def sha256_file(path):
-    """Hash a local file with bounded temporary storage, also on Python 3.9."""
+    """Reuse a single small buffer for large vendor binaries on Python 3.9+."""
     digest = hashlib.sha256()
     with path.open("rb") as stream:
-        for block in iter(lambda: stream.read(128 * 1024), b""):
-            digest.update(block)
+        buffer = memoryview(bytearray(64 * 1024))
+        while (used := stream.readinto(buffer)):
+            digest.update(buffer[:used])
     return digest.hexdigest()
 
 

@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.8.4](https://github.com/jcastro/unifi-app-store/releases/tag/v1.8.4) · 2026-12-29
+
+**Faster menu startup and safer updates**
+
+- The gateway reads menu capabilities in one pass and loads DNS and dashboard checks only when needed.
+- Store updates reuse verified checksums and check the staged files against their original sources. Adding or removing an app also checks the files that stay installed.
+- Update checks read long release histories in smaller chunks. The store checks again for pending changes before it installs a download.
+- Upgrade from **Maintenance → Check for store updates → Update**. Your selected apps, beta preference and automatic update schedule stay in place.
+
 ## [1.8.3](https://github.com/jcastro/unifi-app-store/releases/tag/v1.8.3) · 2026-12-29
 
 **Opt-in Technitium DNS beta for UCG Fiber**

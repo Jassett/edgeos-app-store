@@ -1,9 +1,11 @@
 """One public update setting, independent deadlines and exact installed app scope."""
 import hashlib
+import io
 import itertools
 import json
 from pathlib import Path
 import subprocess as sp
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -86,6 +88,68 @@ class StoreUpdates(unittest.TestCase):
         self.assertTrue(up.available('1.7.9','1.7.10'))
         self.assertFalse(up.available('1.7.10','1.7.9'))
         self.assertFalse(up.available('1.7.10','1.7.10'))
+
+    def test_hash_original_and_staged_vendor_once_each(self):
+        self.archive()
+        installed=self.installation('tailscale',('tailscale',))
+        with patch.object(up,'sha',wraps=up.sha) as digest:
+            up.stage_manager(installed,self.target,'1.7.10',self.base)
+        paths=[c.args[0] for c in digest.call_args_list]
+        for root in (installed,self.base):
+            for name in up.NAMES['tailscale']:
+                self.assertEqual(paths.count(root/name),1)
+
+    def test_changed_staged_binary_cannot_become_its_own_reference(self):
+        self.archive()
+        installed=self.installation('both',('adguard','tailscale'))
+        stage_file=up.stage_app_file
+        def intercept(source,name,target,**kwargs):
+            stage_file(source,name,target,**kwargs)
+            if name=='tailscale':
+                (target/name).unlink()
+                (target/name).write_bytes(b'changed during staging')
+        with patch.object(up,'stage_app_file',side_effect=intercept):
+            for op in ('upgrade','remove'):
+                dest=self.root/op
+                dest.mkdir()
+                with self.subTest(op=op),self.assertRaisesRegex(ValueError,'Local file modified'):
+                    if op=='upgrade':up.stage_manager(installed,self.target,'1.7.10',dest)
+                    else:up.without_app(installed,'adguard',dest)
+                self.assertEqual((installed/'tailscale').read_bytes(),b'original binary')
+                up.inventory(installed)
+
+    def test_generated_manifest_rejects_duplicate_entries(self):
+        installed=self.installation('tailscale',('tailscale',))
+        with self.assertRaises(ValueError):
+            up.refresh_manifest(installed,['versions','versions'])
+        up.inventory(installed)
+
+    def test_vendor_update_checks_extracted_and_retained_files(self):
+        installed=self.installation('tailscale',('tailscale',))
+        archive=self.root/'vendor.tgz'
+        binary=b'\x7fELF\x02\x01'+b'\0'*12+b'\xb7\0'+b'x'*131117
+        with tarfile.open(archive,'w:gz') as package:
+            for name in up.NAMES['tailscale']:
+                entry=tarfile.TarInfo(name)
+                entry.size=len(binary)
+                package.addfile(entry,io.BytesIO(binary))
+        artifact=up.Artifact('tailscale','1.2.0','',up.sha(archive),
+                             {k:k for k in up.NAMES['tailscale']})
+        def download(url,path,limit):path.write_bytes(archive.read_bytes())
+        for change in (None,'tailscaled','manage'):
+            dest=self.root/('new-'+str(change))
+            dest.mkdir()
+            def version(*args,**kw):
+                if change:(dest/change).write_bytes(b'changed')
+                return '1.2.0'
+            with self.subTest(change=change),patch.object(up,'get',download),patch.object(up.sp,'check_output',version):
+                if change:
+                    with self.assertRaisesRegex(ValueError,'Local file modified'):
+                        up.stage(installed,[artifact],'arm64',dest)
+                else:
+                    up.stage(installed,[artifact],'arm64',dest)
+                    self.assertEqual(up.verified_entries(dest)['tailscale'],hashlib.sha256(binary).hexdigest())
+                up.inventory(installed)
 
     def test_release_updates_all_and_only_installed_apps(self):
         self.archive()

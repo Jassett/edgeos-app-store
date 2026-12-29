@@ -352,11 +352,42 @@ preflight() {
         log 'Offline recovery · checks installed services after startup'
     fi
 }
+# Detect the installed commands once per visit. A downloaded installer can
+# be newer than the running manager. Match dispatch lines, never execute them.
+menu_features() {
+    local files=() file
+    for file in "$C/manage" "$C/updates.py"; do
+        if [[ -f $file && ! -L $file ]]; then files+=("$file"); fi
+    done
+    (( ${#files[@]} )) || return 0
+    LC_ALL=C awk '
+        FILENAME ~ /\/manage$/ {
+            if (index($0,"UCG_UNIFIED_UPDATES=1")) unified=1
+            if (index($0,"    ") != 1) next
+            if ($1=="beta-on|beta-off)") print "betas"
+            if ($1=="beta-technitium)") print "technitium"
+            if ($1=="beta-zerotier)") print "zerotier"
+            if ($1=="ipv6-info|ipv6-apply)") print "ipv6"
+            if ($1=="movistar-info|movistar-edit|movistar-check|movistar-clear)") print "movistar"
+            if (index($0,"    remove-app) lock;")==1) print "remove"
+            next
+        }
+        /^def manager\(action/ {print "manager"}
+        /^def check\(action, selected=None\)/ {print "app"}
+        END {if (unified) print "unified"}
+    ' "${files[@]}"
+}
 doctor() {
-    local exists=0 used
+    local exists=0 used features=''
     if marked; then load_apps "$C"; exists=1; fi
     SSH_CONNECTION=${SSH_CONNECTION:-}
-    if [[ $exists == 1 ]]; then preflight installed; else preflight; fi
+    if [[ $exists == 1 ]]; then
+        preflight installed
+        features=$(menu_features) || die 'Cannot read installed menu features'
+        features=" ${features//$'\n'/ } "
+    else
+        preflight
+    fi
     printf 'UCG_APPS=%s\n' "$APPS"
     if [[ $exists == 1 ]] && has_nb; then
         local nb=invalid
@@ -379,7 +410,7 @@ doctor() {
     fi
     if [[ $exists == 1 && "+$APPS+" == *+movistar+* ]]; then
         local mode=legacy
-        if grep -q '^    movistar-info|movistar-edit|movistar-check|movistar-clear)' "$C/manage"; then
+        if [[ $features == *" movistar "* ]]; then
             mode=invalid
             if [[ -s $D/apps/movistar.json && ! -L $D/apps/movistar.json ]]; then
                 if [[ $(<"$D/apps/movistar.json") == null ]]; then mode=empty
@@ -389,47 +420,46 @@ doctor() {
         fi
         printf 'UCG_MOVISTAR=%s\n' "$mode"
     fi
-    if [[ $exists == 1 && ! -e $D/enabled && ! -e $D/pending ]]; then
+    if [[ $exists == 1 && ! -e $D/enabled && ! -L $D/enabled && ! -e $D/pending && ! -L $D/pending ]]; then
         printf 'UCG_SAVED_ONLY=1\n'
     fi
-    if command -v python3 >/dev/null && python3 -IBc 'import sys; sys.exit(sys.version_info < (3,9))'; then
-        printf 'UCG_PYTHON=1\n'
-        if [[ -f $C/ts_options.py ]]; then printf 'UCG_TS_OPTIONS=1\n'; fi
-        if [[ -f $D/enabled && ! -e $D/pending && -f $C/updates.py ]] && grep -q '^def manager(action' "$C/updates.py"; then
+    # preflight already checked the interpreter and byte order.
+    printf 'UCG_PYTHON=1\n'
+    if [[ -f $C/ts_options.py ]]; then printf 'UCG_TS_OPTIONS=1\n'; fi
+    if [[ -f $D/enabled && ! -L $D/enabled && ! -e $D/pending && ! -L $D/pending ]]; then
+        if [[ $features == *" manager "* ]]; then
             printf 'UCG_MANAGER_UPDATES=1\n'
-            if grep -Fq 'UCG_UNIFIED_UPDATES=1' "$C/manage"; then printf 'UCG_UNIFIED_UPDATES=1\n'; fi
-            if [[ ! -L $D/pending && ${SYSTEMD_VERSION:-0} -ge 247 ]] && grep -Fq '    beta-on|beta-off)' "$C/manage"; then
+            if [[ $features == *" unified "* ]]; then printf 'UCG_UNIFIED_UPDATES=1\n'; fi
+            if [[ ${SYSTEMD_VERSION:-0} -ge 247 && $features == *" betas "* ]]; then
                 if [[ -f $D/beta-releases && ! -L $D/beta-releases ]]; then echo UCG_BETA_RELEASES=1
                 else echo UCG_BETA_RELEASES=0; fi
-                # Include paused identities in the warning before deleting all
-                # apps. The separate beta preference still gates every menu.
-                if grep -Fq '    beta-technitium)' "$C/manage"; then
+                # Warn about paused identities before deleting all apps.
+                if [[ $features == *" technitium "* ]]; then
                     if [[ -e $D/beta-technitium || -L $D/beta-technitium ]]; then echo UCG_TECHNITIUM_BETA=1
                     else echo UCG_TECHNITIUM_BETA=0; fi
                 fi
-                if grep -Fq '    beta-zerotier)' "$C/manage"; then
+                if [[ $features == *" zerotier "* ]]; then
                     if [[ -e $D/beta-zerotier || -L $D/beta-zerotier ]]; then echo UCG_ZEROTIER_BETA=1
                     else echo UCG_ZEROTIER_BETA=0; fi
                 fi
             fi
-            if [[ -f $D/manager-auto ]]; then printf 'UCG_MANAGER_AUTO=1\n'; fi
+            if [[ -f $D/manager-auto && ! -L $D/manager-auto ]]; then printf 'UCG_MANAGER_AUTO=1\n'; fi
         fi
-        if [[ -f $C/updates.py ]]; then
-            printf 'UCG_UPDATES=1\n'
-            if [[ -f $D/autoupdate ]]; then printf 'UCG_APP_AUTO=1\n'; fi
+        if [[ -s $D/lan.json && ! -L $D/lan.json && ! -e $D/site-dns && ! -L $D/site-dns &&
+              ! -e $D/tsdns.json && ! -L $D/tsdns.json && $features == *" ipv6 "* ]]; then
+            echo UCG_IPV6_DNS=1
         fi
-        if [[ $exists == 1 && -f $D/enabled && -s $D/lan.json && ! -e $D/pending &&
-              ! -e $D/site-dns && ! -e $D/tsdns.json && -f $C/manage ]] &&
-              grep -Fq '    ipv6-info|ipv6-apply)' "$C/manage"; then echo UCG_IPV6_DNS=1; fi
-        if [[ $exists == 1 && -f $D/tsdns.json ]]; then printf 'UCG_LEGACY_FILTER=1\n'; fi
-    else
-        printf 'UCG_PYTHON=0\n'
+        if [[ -f $C/ui/install.sh ]]; then
+            printf 'UCG_CAN_ADD=1\n'
+            if [[ $features == *" remove "* ]]; then printf 'UCG_REMOVE_ONE=1\n'; fi
+            if [[ $features == *" app "* ]]; then printf 'UCG_APP_UPDATE=1\n'; fi
+        fi
     fi
-    if [[ -f $D/enabled && -f $C/ui/install.sh && ! -e $D/pending && ! -L $D/pending ]]; then
-        printf 'UCG_CAN_ADD=1\n'
-        if grep -q '^    remove-app) lock;' "$C/manage"; then printf 'UCG_REMOVE_ONE=1\n'; fi
-        if grep -q '^def check(action, selected=None)' "$C/updates.py"; then printf 'UCG_APP_UPDATE=1\n'; fi
+    if [[ -f $C/updates.py && ! -L $C/updates.py ]]; then
+        printf 'UCG_UPDATES=1\n'
+        if [[ -f $D/autoupdate && ! -L $D/autoupdate ]]; then printf 'UCG_APP_AUTO=1\n'; fi
     fi
+    if [[ $exists == 1 && -f $D/tsdns.json ]]; then printf 'UCG_LEGACY_FILTER=1\n'; fi
     if [[ -d $D/site-dns ]]; then printf 'UCG_CUSTOM=1\n'; fi
     printf 'UCG_PEER=%s\n' "${SSH_CONNECTION%% *}"
     if [[ -s $D/panel.conf && -f $C/ui/panel_access.py ]]; then printf 'UCG_PANEL_ACCESS=1\n'; fi

@@ -16,6 +16,8 @@ Confirm that [Site Manager](https://unifi.ui.com/) shows the gateway online. If 
 
 ## Checking an upgrade
 
+Check the app list, update preference and running services before and after the upgrade. A menu-only update should keep unchanged services running. The local suite also checks interrupted downloads, damaged schedule files, large release notes, altered staged files and older menus.
+
 Compare the same settings, routes and selected networks before and after the upgrade. Check DNS over UDP and TCP from a client throughout the change. Verify that StopLiga still uses the selected VPN. When measuring resource use, compare equal time windows under similar traffic and record filter refreshes separately.
 
 ## NetBird lab

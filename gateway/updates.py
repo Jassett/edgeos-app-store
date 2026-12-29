@@ -39,10 +39,14 @@ def schedule():
     if not automatic():return 900
     jobs={'manager':MANAGER_LOG}
     components=D/'current/components'
-    if components.is_file() and not components.is_symlink():
-        ids=components.read_text().strip().split('+')
-        if {'adguard','tailscale','netbird','both'}.intersection(ids):
-            jobs['apps']='last-update.json'
+    try:
+        if not components.is_symlink() and components.is_file() and components.stat().st_size<=4096:
+            ids=components.read_text(encoding='ascii').strip().split('+')
+            if {'adguard','tailscale','netbird','both'}.intersection(ids):
+                jobs['apps']='last-update.json'
+    except (OSError, UnicodeError):
+        # A concurrent switch or damaged profile must not kill the idle watcher.
+        pass
     now=time.time()
     delays={job:remaining(now,last(name)) for job,name in jobs.items()}
     ready=[job for job,delay in delays.items() if not delay]
@@ -181,6 +185,7 @@ def unpack(artifact,arch,archive,out):
     wanted={name:key for key,name in artifact.members.items()}
     require(len(wanted)==len(artifact.members),'Duplicate executable path')
     created=[]
+    pins={}
     try:
         with tarfile.open(archive,mode='r:gz') as package:
             for index,entry in enumerate(package,1):
@@ -196,10 +201,15 @@ def unpack(artifact,arch,archive,out):
                     with dest.open('xb') as f:
                         created.append(dest)
                         f.write(header)
-                        shutil.copyfileobj(member,f,128*1024)
+                        digest=hashlib.sha256(header)
+                        while block:=member.read(64*1024):
+                            digest.update(block)
+                            f.write(block)
+                        pins[key]=digest.hexdigest()
                 require(dest.stat().st_size==entry.size,'Incomplete executable')
         require(len(created)==len(wanted),'Missing executable in the official package')
         for path in created:path.chmod(0o755 if path.name=='netbird' else 0o700)
+        return pins
     except BaseException:
         for path in created:path.unlink(missing_ok=True)
         raise
@@ -232,11 +242,34 @@ def verified_entries(base):
 def inventory(base):
     return list(verified_entries(base))
 
-def refresh_manifest(base,names):
-    body=''.join(f'{sha(base/k)}  {k}\n' for k in names)
+def write_manifest(base,pins):
+    body=''.join(f'{digest}  {name}\n' for name,digest in pins.items())
     tmp=base/'.SHA256SUMS.new'
     with tmp.open('x') as out:out.write(body)
     tmp.replace(base/'SHA256SUMS')
+
+def refresh_manifest(base,names):
+    pins={}
+    for name in names:
+        require(name not in pins,'Duplicate file reference')
+        pins[name]=sha(base/name)
+    write_manifest(base,pins)
+
+def seal_stage(target,pins):
+    """Verify the staged bytes against the original pins, including hard links.
+
+    Never learn the expected hashes by rereading the destination. A modified
+    copy or a write through a link must fail before the live release changes.
+    """
+    write_manifest(target,pins)
+    require(verified_entries(target)==pins,'Staged manifest changed')
+
+def write_profile(target,pins,components,versions_line):
+    for name,value in (('components',components),('versions',versions_line)):
+        body=(value+'\n').encode()
+        (target/name).write_bytes(body)
+        pins[name]=hashlib.sha256(body).hexdigest()
+    seal_stage(target,pins)
 
 def stage_app_file(installed, name, target, *, live_panel=True):
     """Stage an unchanged, verified file. Only immutable executables can share storage."""
@@ -262,7 +295,7 @@ def stage_app_file(installed, name, target, *, live_panel=True):
 
 def without_app(installed, app, target):
     """Stage a verified release for the remaining apps, without copying user data."""
-    files=inventory(installed)
+    files=verified_entries(installed)
     members=REGISTRY.members((installed/'components').read_text().strip())
     require(len(members)>1 and app in members, 'Installed apps changed. Reopen the menu.')
     keep=REGISTRY.encode([k for k in members if k!=app])
@@ -272,7 +305,7 @@ def without_app(installed, app, target):
     if app=='netbird':omitted.add('netbird')
     require(omitted.issubset(files),'Incomplete app installation')
     omitted.update(RETIRED_FILES)
-    retained=[name for name in files if name not in omitted]
+    retained={name:digest for name,digest in files.items() if name not in omitted}
     require(target.is_dir() and not target.is_symlink() and not any(target.iterdir()),'Invalid staging directory')
     old=(installed/'versions').read_text().strip()
     prefix=KEYS.get(app,'Local '+app+' ')
@@ -282,15 +315,12 @@ def without_app(installed, app, target):
     for name in retained:
         if name in ('versions','components'):continue
         stage_app_file(installed,name,target)
-    (target/'components').write_text(keep+'\n')
-    (target/'versions').write_text(new+'\n')
-    refresh_manifest(target,retained)
-    inventory(target)
+    write_profile(target,retained,keep,new)
 
 
 def extend(installed, incoming, target):
     """Build a combined release without replacing a running app or its data."""
-    before, extra = inventory(installed), inventory(incoming)
+    before, extra = verified_entries(installed), verified_entries(incoming)
     def read(base,name):
         return (base/name).read_text().strip()
     current, addition = read(installed,'components'), read(incoming,'components')
@@ -314,21 +344,19 @@ def extend(installed, incoming, target):
         require({'components','open','ui/install.sh','updates.py'}.issubset(names),'Update the manager before adding an app.')
     check_parts(installed,old,before)
     check_parts(incoming,new,extra)
-    names = before + [k for k in extra if k not in before]
+    names = before | extra
     require(not RETIRED_FILES.intersection(names),'Update the manager before adding an app.')
     require(target.is_dir() and not target.is_symlink() and not any(target.iterdir()),'Invalid staging directory')
     for name in names:
         if name in ('versions','components'):continue
         if name in before and name in extra:
-            require(sha(installed/name)==sha(incoming/name),'Manager files differ. Update the manager first.')
+            require(before[name]==extra[name],'Manager files differ. Update the manager first.')
         if name in before:
             stage_app_file(installed,name,target)
         else:
             (target/name).parent.mkdir(exist_ok=True,parents=True)
             shutil.copy2(incoming/name,target/name)
-    (target/'components').write_text(combined+'\n')
-    (target/'versions').write_text(' · '.join(first + second[2:])+'\n')
-    refresh_manifest(target,names)
+    write_profile(target,names,combined,' · '.join(first + second[2:]))
     return combined
 
 
@@ -431,12 +459,12 @@ def drop_retired_files(target):
     """Old updaters stage every filename from the previous manifest, including two obsolete files."""
     if not any((target/name).exists() or (target/name).is_symlink() for name in RETIRED_FILES):
         return
-    names=inventory(target)
+    names=verified_entries(target)
     require(RETIRED_FILES.issubset(names) and all(
             (target/name).read_bytes()==b'# Retired in 1.4.26. Compatibility marker only.\n'
             for name in RETIRED_FILES),'Unexpected legacy files in update')
     for name in RETIRED_FILES:(target/name).unlink()
-    refresh_manifest(target,[name for name in names if name not in RETIRED_FILES])
+    seal_stage(target,{k:v for k,v in names.items() if k not in RETIRED_FILES})
 
 
 def retain_newer(installed,target):
@@ -455,8 +483,8 @@ def retain_newer(installed,target):
     keep=[app for app in new if version(old[app])>version(new[app])]
     require(all(app in KEYS for app in keep),'Update cannot downgrade a local service')
     if not keep:return
-    names=inventory(target)
-    prior=inventory(installed)
+    names=verified_entries(target)
+    prior=verified_entries(installed)
     for app in keep:
         for name in NAMES[app]:
             require(name in prior and name in names,'Missing verified binary')
@@ -465,26 +493,28 @@ def retain_newer(installed,target):
                 replacement=Path(folder)/name
                 shutil.copy2(installed/name,replacement)
                 replacement.replace(target/name)
+                names[name]=prior[name]
         b=b.replace(KEYS[app]+new[app],KEYS[app]+old[app])
-    (target/'versions').write_text(b)
-    refresh_manifest(target,names)
+    (target/'versions').write_bytes(b.encode())
+    names['versions']=hashlib.sha256(b.encode()).hexdigest()
+    seal_stage(target,names)
     print('Newer installed versions were kept.')
 
 def stage(current,changes,arch,target):
-    names=inventory(current)
+    pins=verified_entries(current)
     excluded={name for artifact in changes for name in artifact.members}
-    require(excluded.issubset(names),'This app is not part of this installation')
-    for name in names:
-        if name in excluded:continue
+    require(excluded.issubset(pins),'This app is not part of this installation')
+    for name in pins:
+        if name in excluded or name=='versions':continue
         stage_app_file(current,name,target,live_panel=False)
-    body=(target/'versions').read_text()
+    body=(current/'versions').read_text()
     old=versions(body)
     for artifact in changes:
         key=KEYS[artifact.app]
         require(available(old[artifact.app],artifact.release),'Update is not newer')
         path=target/'incoming.tar.gz'
         get(artifact.url,path,96*1024**2)
-        unpack(artifact,arch,path,target)
+        pins.update(unpack(artifact,arch,path,target))
         path.unlink()
         body=body.replace(key+old[artifact.app],key+artifact.release)
         binary=NAMES[artifact.app][0]
@@ -492,8 +522,9 @@ def stage(current,changes,arch,target):
                             stderr=sp.STDOUT,timeout=12,text=True)
         require(re.search(r'(?<![0-9.])'+re.escape(artifact.release)+r'(?![0-9.-])',out),
                 'The binary does not match the published version')
-    (target/'versions').write_text(body)
-    refresh_manifest(target,names)
+    (target/'versions').write_bytes(body.encode())
+    pins['versions']=hashlib.sha256(body.encode()).hexdigest()
+    seal_stage(target,pins)
     if 'AdGuardHome' in excluded:
         with tempfile.TemporaryDirectory(dir=target) as test:
             yaml=Path(test)/'AdGuardHome.yaml'
@@ -504,32 +535,73 @@ def stage(current,changes,arch,target):
 def record(ok,message,name='last-update.json'):
     now=int(time.time())
     status={'time':now,'ok':ok,'summary':message}
-    tmp=D/('.'+name+'.tmp')
-    tmp.write_text(json.dumps(status))
-    tmp.replace(D/name)
+    fd,path=tempfile.mkstemp(dir=D,prefix='.'+name+'.')
+    tmp=Path(path)
+    try:
+        with os.fdopen(fd,'w') as out:
+            json.dump(status,out)
+        tmp.replace(D/name)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 REPOSITORY='jcastro/unifi-app-store'
 RELEASES='https://api.github.com/repos/'+REPOSITORY+'/releases?per_page=100'
 
 
 def release_rows(body):
-    """Scan a bounded release page without retaining the entire decoded list."""
-    if isinstance(body,bytes):body=body.decode('utf-8')
+    """Keep only a window of decoded text even when release notes contain emoji."""
+    import io
+    if isinstance(body,bytes):
+        source=io.TextIOWrapper(io.BytesIO(body),encoding='utf-8',newline='')
+    else:
+        source=io.StringIO(body)
+    with source:
+        yield from read_releases(source)
+
+
+def read_releases(source):
+    """Read one JSON array. Reject incomplete entries, extra commas and trailers."""
     decoder=json.JSONDecoder()
     whitespace=re.compile(r'[ \t\r\n]*').match
     error='Invalid GitHub release list'
-    pos=whitespace(body).end()
-    require(body.startswith('[',pos),error)
-    pos=whitespace(body,pos+1).end()
-    if not body.startswith(']',pos):
+    text=''
+    pos=0
+    def more():
+        nonlocal text,pos
+        # Grow geometrically for a single long entry, not for the whole page.
+        chunk=source.read(max(32768,len(text)-pos))
+        if not chunk:return False
+        text=text[pos:]+chunk
+        pos=0
+        return True
+    def token():
+        nonlocal pos
         while True:
-            row,pos=decoder.raw_decode(body,pos)
+            pos=whitespace(text,pos).end()
+            if pos<len(text):return text[pos]
+            if not more():return ''
+    require(token()=='[',error)
+    pos+=1
+    if token()!=']':
+        while True:
+            try:
+                row,end=decoder.raw_decode(text,pos)
+            except json.JSONDecodeError:
+                if more():continue
+                raise ValueError(error) from None
+            # A number can look complete at the end of a read.
+            if type(row) in (float,int) and (end==len(text) or text[end] in '.eE') and more():
+                continue
+            pos=end
+            delimiter=token()
+            require(delimiter in (',',']'),error)
             yield row
-            pos=whitespace(body,pos).end()
-            if body.startswith(']',pos):break
-            require(body.startswith(',',pos),error)
-            pos=whitespace(body,pos+1).end()
-    require(whitespace(body,pos+1).end()==len(body),error)
+            if delimiter==']':break
+            pos+=1
+            require(token() not in ('',']'),error)
+    pos+=1
+    require(not token(),error)
 
 
 def release_info():
@@ -614,10 +686,14 @@ def beta_info(app):
     return number,validate_pin(digest[7:]),name,row
 
 
+def update_ready():
+    return ((D/'enabled').is_file() and not (D/'enabled').is_symlink()
+            and not os.path.lexists(D/'pending') and not os.path.lexists(D/'site-dns'))
+
+
 def beta_enabled():
     flag=D/'beta-releases'
-    return (flag.is_file() and not flag.is_symlink() and (D/'enabled').is_file() and not (D/'enabled').is_symlink()
-            and not os.path.lexists(D/'pending') and not os.path.lexists(D/'site-dns'))
+    return flag.is_file() and not flag.is_symlink() and update_ready()
 
 
 # Installable betas are privileged adapters, unlike the sandboxed store
@@ -930,7 +1006,8 @@ def bundled_versions(catalog):
 def stage_manager(current,archive,number,target):
     """Use only the installed component set. Keep vendor executables byte-for-byte."""
     version(number)
-    files=[name for name in inventory(current) if name not in RETIRED_FILES]
+    installed_pins=verified_entries(current)
+    files=[name for name in installed_pins if name not in RETIRED_FILES]
     required={'versions','components','architecture','manage','updates.py','ui/install.sh','ui/ucg.py','ui/router.py','open'}
     require(required.issubset(files),'Incomplete installed manager')
     arch=(current/'architecture').read_text().strip()
@@ -988,38 +1065,40 @@ def stage_manager(current,archive,number,target):
                 member='gateway/'+template
                 if member in pins and 'ui/'+member not in files:
                     files.append('ui/'+member)
+        expected_pins={}
         for name in files:
             dest=target/name
             if name in vendor or name in ('architecture','components'):
                 stage_app_file(current,name,target)
+                expected_pins[name]=installed_pins[name]
                 continue
             dest.parent.mkdir(parents=True,exist_ok=True)
             if name=='versions':
                 body=(' · '.join(['UniFi Gateway '+number,*before[1:]])+'\n').encode()
+                expected_pins[name]=hashlib.sha256(body).hexdigest()
             elif name=='ucg-helper':
                 member='helper/ucg-'+arch
                 stage_helper(release,prefix+member,dest,arch,pins[member])
+                expected_pins[name]=pins[member]
                 dest.chmod(stat.S_IMODE((current/name).stat().st_mode))
                 continue
-            elif name in local_files:
-                body=read(local_files[name])
-            elif name.startswith('ui/'):
-                body=read(name[3:])
             else:
-                body=read('gateway/'+('open' if name=='abrir' else name))
+                if name in local_files:member=local_files[name]
+                elif name.startswith('ui/'):member=name[3:]
+                else:member='gateway/'+('open' if name=='abrir' else name)
+                body=read(member)
+                expected_pins[name]=pins[member]
             dest.write_bytes(body)
             mode=stat.S_IMODE((current/name).stat().st_mode) if (current/name).exists() else 0o600
             dest.chmod(mode)
-    refresh_manifest(target,files)
-    inventory(target)
+    seal_stage(target,expected_pins)
 
 
 def manager(action,expected=None):
     daily=action=='manager-daily'
     if daily and (not automatic() or not due(time.time(),last(MANAGER_LOG))):return
     require(action in ('manager-check','manager-apply','manager-daily'),'Unknown manager action')
-    require((D/'enabled').is_file() and not (D/'pending').exists() and not (D/'site-dns').exists(),
-            'Review the current installation before updating')
+    require(update_ready(),'Review the current installation before updating')
     old=os.readlink(C)
     require(re.fullmatch(r'rel\.[A-Za-z0-9]+',old) and not (D/old).is_symlink(),'Invalid current release')
     here=D/old
@@ -1051,7 +1130,7 @@ def manager(action,expected=None):
                 target=folder/'payload'
                 target.mkdir()
                 stage_manager(here,archive,number,target)
-                require(os.readlink(C)==old and (D/'enabled').is_file(),'Installation changed during download')
+                require(update_ready() and os.readlink(C)==old,'Installation changed during download')
                 if daily:require(automatic(),'Automatic manager updates disabled')
                 sp.run(['./manage','update',old],cwd=target,check=True)
             require((C/'versions').read_text().startswith('UniFi Gateway '+number+' · '),'Manager update not confirmed')
@@ -1064,8 +1143,7 @@ def check(action, selected=None):
     require(action in ('check','apply','daily'),'Unknown action')
     require(selected is None or (selected in NAMES and action != 'daily'), 'Unknown update target')
     if action=='daily' and (not automatic() or not due(time.time(),last())):return
-    require((D/'enabled').is_file() and not (D/'pending').exists() and not (D/'site-dns').exists(),
-            'Pending operation or unmigrated local integration')
+    require(update_ready(),'Pending operation or unmigrated local integration')
     old=os.readlink(C)
     require(re.fullmatch(r'rel\.[A-Za-z0-9]+',old) and not (D/old).is_symlink(),'Incorrect active version')
     here=D/old
@@ -1100,7 +1178,7 @@ def check(action, selected=None):
         require(shutil.disk_usage(D).free>560*1024**2,'Not enough space for a recovery copy')
         with tempfile.TemporaryDirectory(prefix='.ucgf-update.',dir=D.parent) as tmp:
             stage(here,changes,arch,Path(tmp))
-            require(os.readlink(C)==old,'The installation changed during download')
+            require(update_ready() and os.readlink(C)==old,'The installation changed during download')
             if action=='daily':require(automatic(),'Daily updates disabled')
             scope=REGISTRY.encode([item.app for item in changes])
             sp.run(['./manage','update',old,'',scope],cwd=tmp,check=True)
