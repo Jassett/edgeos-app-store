@@ -23,6 +23,7 @@ Compare the same settings, routes and selected networks before and after the upg
 ### Service continuity
 
 - For a compatible change to the AdGuard dashboard alone, verify that its HTTPS service picks up the new code. Check that the socket, DNS process and filtering stay up during the switch and rollback. Changes to the resolver, service files or probe migration require the normal restart.
+- Start a linked Tailscale node with the control server unreachable for at least 20 seconds. Confirm its process survives and its original profile reconnects. A new node, interrupted sign-in or unprotected profile must still pass normal startup checks.
 - Test Tailscale with and without saved routes behind a second router. When the route monitor code changes, an opted-in installation must refresh its running worker. Confirm the original LAN and exit node still work after route withdrawal and recovery.
 - Compare StopLiga policy hashes against the previous journal format, including large destination lists. Reject stale feed data after download.
 

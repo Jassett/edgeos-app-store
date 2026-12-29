@@ -270,7 +270,7 @@ def watch_once():
         if SWITCH.exists():return 3
         cur=info()
         if cur['state']=='Running':refresh_routes(cur,plan)
-        return 3 if cur['state']=='Starting' else 60
+        return 3 if cur['state'] in ('Starting','NoState') else 60
 
 def watch_routes():
     """Subscribe only while this node has opted in. Poll on older kernels."""
@@ -458,6 +458,21 @@ def selected_profile():
     require(len(ids)==1 and isinstance(ids[0],str) and re.fullmatch(PROFILE_ID,ids[0]),
             'Cannot identify the active Tailscale profile. No changes made.')
     return ids[0]
+
+def offline_ready():
+    """Recognize a linked node waiting for its controller during gateway boot."""
+    if SWITCH.exists():return False
+    prefs=json.loads(ts('debug','prefs',timeout=3))
+    current=public('NoState',prefs)
+    updates=prefs.get('AutoUpdate')
+    if not (current['protected'] and prefs.get('WantRunning') is True and
+            prefs.get('LoggedOut') is False and isinstance(updates,dict) and
+            updates.get('Apply') is False):
+        return False
+    # Fresh installations can have a socket and default preferences without
+    # an identity. They still need the regular NeedsLogin restrictions.
+    selected_profile()
+    return not SWITCH.exists()
 
 def sign_in_link(line,server):
     # Never relay arbitrary CLI output, terminal escapes or cross-origin links.
@@ -823,6 +838,8 @@ if __name__=='__main__':
         elif sys.argv[1:]==['stop-echo']:stop_echo()
         elif sys.argv[1:]==['serve-echo']:serve_echo()
         elif sys.argv[1:]==['watch-routes']:watch_routes()
+        elif sys.argv[1:]==['offline-ready']:
+            if not offline_ready():sys.exit(1)
         elif sys.argv[1:]==['start-routes']:
             # Never keep a stale advertisement while waiting for the LAN inventory at boot.
             current=info()

@@ -63,6 +63,60 @@ class AppBoundaries(unittest.TestCase):
                 ucg.main([action])
             execute.assert_not_called()
 
+    def test_offline_start_requires_a_protected_linked_profile(self):
+        import json
+        good=prefs(LoggedOut=False,WantRunning=True,AutoUpdate={'Apply':False})
+        def check(**changes):
+            with patch.object(ts,'ts',return_value=json.dumps(dict(good,**changes))):
+                return ts.offline_ready()
+        with patch.object(ts,'SWITCH',ts.ROUTED.with_name('pending')), \
+                patch.object(ts,'selected_profile',return_value='feed') as selected:
+            self.assertTrue(check())
+            selected.assert_called_once_with()
+            selected.reset_mock()
+            for change in (dict(LoggedOut=True),dict(WantRunning=False),dict(RunSSH=True),
+                           dict(NetfilterMode=1),dict(RouteAll=True),dict(ExitNodeID='other'),
+                           dict(AutoUpdate={'Apply':True}),dict(AutoUpdate={}),dict(AutoUpdate=None)):
+                with self.subTest(change=change):
+                    self.assertFalse(check(**change))
+            selected.assert_not_called()
+            selected.side_effect=ValueError('No identity')
+            with self.assertRaisesRegex(ValueError,'No identity'):
+                check()
+            ts.SWITCH.touch()
+            self.assertFalse(check())
+
+    def test_late_wan_only_skips_restarts_for_verified_profiles(self):
+        source=ucg.manager_source().decode().split('\ncase "${1:-}" in\n    trial|exercise|',1)[0]
+        script=source+r"""
+D=$1
+C=$D
+allowed=$2
+state(){ echo NoState; }
+sleep(){ :; }
+ts(){ echo "unexpected write"; exit 91; }
+python3(){
+    case $3 in
+        offline-ready) echo checked; [[ $allowed = yes ]] ;;
+        start-routes) echo withdrew ;;
+        *) exit 92 ;;
+    esac
+}
+ts_policy
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            directory=Path(tmp)/'ts'
+            directory.mkdir()
+            for routed in (False,True):
+                if routed:(directory/'routed.json').touch()
+                for valid in ('yes','no'):
+                    result=sp.run(['bash','-c',script,'test',tmp,valid],text=True,
+                                  capture_output=True,timeout=5)
+                    self.assertEqual(result.returncode,0 if valid=='yes' else 1,result.stderr)
+                    self.assertIn('checked',result.stdout)
+                    self.assertNotIn('unexpected write',result.stdout)
+                    self.assertEqual('withdrew' in result.stdout,routed and valid=='yes')
+
     def test_boot_policy_leaves_dns_alone(self):
         source=ucg.manager_source().decode().split('\ncase "${1:-}" in\n    trial|exercise|',1)[0]
         script=source+'\nfixture=$1\nstate(){ echo "$fixture"; }\nts(){ echo "$@"; }\nts_policy\n'

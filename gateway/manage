@@ -538,10 +538,10 @@ state() {
 ts_policy() {
     # Before registration the daemon discards prefs on restart. After login,
     # preserve the operator's explicit announcements and inbound policy.
-    local backend
+    local backend attempt
     # Only the project updater may replace the paired binaries and their manifest.
     local -a prefs=(--accept-routes=false --netfilter-mode=off --ssh=false --auto-update=false)
-    for _ in {1..15}; do
+    for attempt in {1..15}; do
         backend=$(state || true)
         if [[ -n $backend && $backend != NoState && -f $D/ts/pending-profile ]]; then
             if ! python3 -IB "$C/ts_options.py" recover-profile; then
@@ -552,10 +552,18 @@ ts_policy() {
             backend=$(state || true)
         fi
         case "$backend" in
-            ""|NoState) sleep 1; continue ;;
+            "") sleep 1; continue ;;
+            NoState)
+                # With no WAN, a linked daemon can wait here indefinitely.
+                # Keep it alive only if the existing profile is already safe.
+                if [[ $attempt != 4 && $attempt != 12 ]] ||
+                   ! python3 -IBS "$C/ts_options.py" offline-ready 2>/dev/null; then
+                    sleep 1; continue
+                fi
+                log 'Tailscale profile verified. Waiting for the control server.' ;;
             NeedsLogin) prefs+=(--shields-up=true --hostname=ucg-fiber) ;;
         esac
-        ts set "${prefs[@]}"
+        if [[ $backend != NoState ]]; then ts set "${prefs[@]}"; fi
         if [[ -f $D/ts/routed.json ]]; then
             python3 -IBS "$C/ts_options.py" start-routes
         fi
@@ -1579,7 +1587,7 @@ refresh_panel() {
     local scope=$1 other=$2
     [[ $scope != @all && $scope != both && "+$scope+" != *+adguard+* ]] || return 0
     [[ -s $D/panel.conf && -f $C/AdGuardHome && -f $C/ui/panel_access.py ]] || return 0
-    if [[ $other =~ ^rel.[A-Za-z0-9]+$ && ! -L $D/$other && ! -L $D/$other/ui/panel_access.py ]] &&
+    if [[ $other =~ ^rel\.[A-Za-z0-9]+$ && ! -L $D/$other && ! -L $D/$other/ui/panel_access.py ]] &&
        cmp -s "$D/$other/ui/panel_access.py" "$C/ui/panel_access.py"; then return 0; fi
     log 'Refreshing the AdGuard dashboard. DNS filtering stays online.'
     systemctl restart "$WEB.service"
