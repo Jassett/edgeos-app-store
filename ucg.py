@@ -28,7 +28,7 @@ from profile_import import load_profile, merge, enabled_ids
 ROOT = Path(__file__).resolve().parent
 CACHE = ROOT / ".cache"
 GATEWAY = ROOT / "gateway"
-VERSION = "1.8.1"
+VERSION = "1.8.2"
 generated_password = None
 HELPER_SHA = PLATFORMS["arm64"].helper_digest
 FILTERS = [
@@ -704,6 +704,8 @@ sha256sum --quiet -c SHA256SUMS
 
 
 def main(argv=None, connection=None):
+    from compat import restore_child_status
+    restore_child_status()
     p = argparse.ArgumentParser(description="UniFi App Store for supported gateways with local Network")
     p.add_argument("--host", default="192.168.1.1", help="private LAN IP of the gateway (default 192.168.1.1)")
     p.add_argument("--ssh-port", type=int, default=22, help="console SSH port")

@@ -3193,6 +3193,8 @@ def wizard(host,port,apps,ssh):
 
 @navigation()
 def main(argv=None):
+    from compat import restore_child_status
+    restore_child_status()
     args = sys.argv[1:] if argv is None else argv
     if args:
         if args in (['--demo-wizard'],['--demo-wizard','3']):

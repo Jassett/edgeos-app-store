@@ -1020,6 +1020,8 @@ def check(action, selected=None):
         record(True,','.join(f'{x.app} {x.release}' for x in changes) or 'up to date')
 
 if __name__=='__main__':
+    from compat import restore_child_status
+    restore_child_status()
     os.umask(0o077)
     try:
         if sys.argv[1]=='retain':retain_newer(C,Path.cwd())

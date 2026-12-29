@@ -11,6 +11,14 @@ if [[ ${0##*/} == ping ]]; then
     [[ $reply == 1 ]] || exit 1
     exit 0
 fi
+# Direct calls from UniFi Debug can inherit an ignored SIGCHLD even after
+# Bash's "trap -". Reset it before launching any child that checks the network.
+if [[ ${BASH_SOURCE[0]:-} == "$0" && $(trap -p CHLD) == "trap -- '' SIGCHLD" ]]; then
+    exec python3 -IBS -c '
+import os, signal, sys
+signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+os.execv("/bin/bash", ["bash", "--", *sys.argv[1:]])' "$0" "$@"
+fi
 D=/data/ucg-fiber
 C=$D/current
 UNITS=/etc/systemd/system

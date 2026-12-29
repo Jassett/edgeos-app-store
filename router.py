@@ -425,6 +425,8 @@ def session(installed,add,new=None):
 
 
 def main():
+    from compat import restore_child_status
+    restore_child_status()
     parser=argparse.ArgumentParser(description='UniFi App Store on the gateway')
     mode=parser.add_mutually_exclusive_group()
     mode.add_argument('--installed',action='store_true')

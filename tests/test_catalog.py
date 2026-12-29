@@ -336,7 +336,9 @@ class Catalog(unittest.TestCase):
         state=selector.Selection(MANY,BUNDLES)
         for width in (38,60,78,80,92,120):
             for height in (18,24,32):
-                rows,size=selector.draw(state,w.ink,True,width,height,'')
+                # Check the plain output even on a color-capable developer terminal.
+                with redirect_stdout(io.StringIO()):
+                    rows,size=selector.draw(state,w.ink,True,width,height,'')
                 with self.subTest(width=width,height=height):
                     self.assertLessEqual(max(map(len,rows)),min(84,width-2))
                     self.assertGreaterEqual(size,2)
@@ -496,6 +498,7 @@ class InstalledCatalog(unittest.TestCase):
             for index in range(22):
                 state.focus=index
                 rows,_=selector.draw(state,w.ink,True,cols,lines,'')
+                rows=[re.sub(r'\x1b\[[0-9;]*m','',row) for row in rows]
                 self.assertLess(len(rows)+1,lines)
                 self.assertTrue(all(len(row)<=cols-2 for row in rows))
                 current=next(row for row in rows if '›' in row)

@@ -53,6 +53,15 @@ BETA_APPS = {
 }
 
 
+def restore_child_status():
+    """Keep subprocess return codes reliable when launched by UniFi Debug."""
+    import signal
+    # Inheriting SIG_IGN makes waitpid lose the exit status. Leave real
+    # handlers alone and never change the process on a library import.
+    if hasattr(signal, 'SIGCHLD') and signal.getsignal(signal.SIGCHLD) == signal.SIG_IGN:
+        signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+
+
 def beta_apps(arch, model):
     if arch == 'arm64' and model in ('UCGFIBER', 'CLOUDGATEWAYFIBER'):
         return BETA_APPS

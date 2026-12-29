@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.8.2](https://github.com/jcastro/unifi-app-store/releases/tag/v1.8.2) · 2026-12-29
+
+**AdGuard Home in the UniFi Debug Terminal**
+
+- Fix a false “A direct rule already exists for this source” error when the Debug Terminal hides command failures. The store now reads the actual firewall check results. Real conflicts and firewall errors still stop setup.
+- If filtering stayed off after installation, update the store, reopen `unifistore` and choose **AdGuard Home → Enable DNS for configured networks**. Keep the existing installation and settings.
+- Update from **Maintenance → Check for store updates → Update**. Thanks to the reporters of [#16](https://github.com/jcastro/unifi-app-store/issues/16) and [#17](https://github.com/jcastro/unifi-app-store/issues/17).
+
 ## [1.8.1](https://github.com/jcastro/unifi-app-store/releases/tag/v1.8.1) · 2026-12-28
 
 **Opt-in ZeroTier beta on UCG Fiber**
