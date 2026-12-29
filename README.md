@@ -22,12 +22,6 @@ Back up UniFi and [check compatibility](COMPATIBILITY.md) first. UniFi Network m
 
 Use **↑ ↓** to move, **Space** to toggle, **Tab** to jump to Continue and **Enter** to select.
 
-## YouTube videos
-
-▶ **[Install AdGuard Home and Tailscale on a UniFi gateway](https://www.youtube.com/watch?v=pc4fJRRQOwQ)** · Jonatan Castro · Spanish
-
-[04:05 Open the store](https://www.youtube.com/watch?v=pc4fJRRQOwQ&t=245s) · [05:26 Install AdGuard Home](https://www.youtube.com/watch?v=pc4fJRRQOwQ&t=326s) · [09:18 Set up Tailscale](https://www.youtube.com/watch?v=pc4fJRRQOwQ&t=558s)
-
 ## Tested gateways
 
 | Gateway | UniFi OS | UniFi Network |
@@ -84,3 +78,13 @@ If the shortcut is unavailable, run `/data/ucg-fiber/current/open`.
 Your apps and settings stay in place. Services may restart briefly. [See the update menu](https://github.com/jcastro/unifi-app-store/blob/main/docs/maintenance.md#update-the-manager).
 
 [Visual guide](https://github.com/jcastro/unifi-app-store/blob/main/docs/README.md) · [Recovery](https://github.com/jcastro/unifi-app-store/blob/main/docs/recovery.md) · [Test results](TESTING.md#gateway-results) · [Report a result](https://github.com/jcastro/unifi-app-store/issues/new?template=gateway-test.yml) · [Changelog](https://github.com/jcastro/unifi-app-store/blob/main/CHANGELOG.md)
+
+## YouTube videos
+
+<a href="https://www.youtube.com/watch?v=pc4fJRRQOwQ">
+  <img src="https://i.ytimg.com/vi/pc4fJRRQOwQ/maxresdefault.jpg" width="640" alt="Watch Jonatan Castro install AdGuard Home and Tailscale on a UniFi gateway on YouTube (Spanish)">
+</a>
+
+▶ **[Install AdGuard Home and Tailscale on a UniFi gateway](https://www.youtube.com/watch?v=pc4fJRRQOwQ)** · Jonatan Castro · Spanish
+
+[04:05 Open the store](https://www.youtube.com/watch?v=pc4fJRRQOwQ&t=245s) · [05:26 Install AdGuard Home](https://www.youtube.com/watch?v=pc4fJRRQOwQ&t=326s) · [09:18 Set up Tailscale](https://www.youtube.com/watch?v=pc4fJRRQOwQ&t=558s)
