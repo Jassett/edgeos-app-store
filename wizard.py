@@ -22,6 +22,7 @@ import tempfile
 import textwrap
 import ucg
 
+from compat import unique_interfaces, valid_choice
 from compat import OS_VERSION, NETWORK_VERSION, NETWORK_APPS, BUNDLED_VERSIONS, VENDORS, REGISTRY, Registry, LocalService, SAMPLE_SERVICE, BUILTINS, beta_apps, STORE_ONLY
 import selector
 
@@ -518,15 +519,8 @@ def session(host,port):
             sp.run([*common,'-O','exit',dst],stdout=sp.DEVNULL,stderr=sp.DEVNULL,timeout=8)
 
 def eligible_lans(facts):
-    permitted=[]
-    for addr,devs in facts.addresses.items():
-        if len(devs)!=1 or not facts.zones.get(devs[0]):
-            continue
-        a=ucg.lan(addr)
-        if sum(1 for items in facts.addresses.values() if devs[0] in items)>1:
-            continue
-        permitted.append(a)
-    return permitted
+    return [ucg.lan(addr) for addr,dev in unique_interfaces(facts.addresses).items()
+            if facts.zones.get(dev)]
 
 def networks(facts,host):
     main=facts.resolve('auto',ip.IPv4Address(host))
@@ -537,7 +531,7 @@ def networks(facts,host):
 
 def selection(text,available):
     numbers=text.split(',')
-    if len(numbers)>16 or any(x.strip() not in {str(n+1) for n in range(len(available))} for x in numbers):
+    if len(numbers)>16 or any(not valid_choice(x.strip(),len(available)) for x in numbers):
         raise ValueError('Enter up to 16 network numbers separated by commas')
     selected=[available[int(x)-1] for x in numbers]
     if available[0] not in selected:

@@ -14,7 +14,7 @@ import sys
 import tempfile
 import time
 
-from compat import lan, source
+from compat import lan, source, unique_interfaces, valid_choice
 
 D = Path('/data/ucg-fiber')
 UNIT = 'ucgf-panel.service'
@@ -23,18 +23,24 @@ GUEST = 'UBIOS_GUEST_LOCAL_USER'
 
 def available(facts, *, include_guest=False):
     """Only unique, non-overlapping local LAN interfaces."""
+    # Even untrusted or ambiguous interfaces must invalidate an overlapping
+    # management network. Preserve discovery order for the numbered menu.
+    parsed = {addr: lan(addr) for addr in facts.addresses}
+    unique = unique_interfaces(facts.addresses)
+    longest, end = None, -1
+    for addr in sorted(parsed, key=lambda k: int(parsed[k].network.network_address)):
+        net = parsed[addr].network
+        # The furthest-reaching preceding range also covers nested subnets.
+        if int(net.network_address) <= end:
+            unique.pop(longest, None)
+            unique.pop(addr, None)
+        if int(net.broadcast_address) > end:
+            longest, end = addr, int(net.broadcast_address)
     result = []
-    for address, devices in facts.addresses.items():
-        a = lan(address)
-        if len(devices) != 1:
-            continue
-        dev = devices[0]
-        if not (include_guest and facts.zones.get(dev) == GUEST) and not re.fullmatch(r'UBIOS_(?:LAN|CUSTOM[0-9]+)_LOCAL_USER', facts.zones.get(dev) or ''):
-            continue
-        if any(other != address and (dev in ds or lan(other).network.overlaps(a.network))
-               for other, ds in facts.addresses.items()):
-            continue
-        result.append(a)
+    for addr, dev in unique.items():
+        zone = facts.zones.get(dev) or ''
+        if (include_guest and zone == GUEST) or re.fullmatch(r'UBIOS_(?:LAN|CUSTOM[0-9]+)_LOCAL_USER', zone):
+            result.append(parsed[addr])
     return result
 
 
@@ -47,7 +53,7 @@ def selection(raw, networks):
     for item in entries:
         item = item.strip()
         if item.isascii() and item.isdecimal():
-            if item not in {str(i + 1) for i in range(len(networks))}:
+            if not valid_choice(item, len(networks)):
                 raise ValueError('This network number is not in the list')
             item = str(networks[int(item) - 1].network)
         try:
@@ -70,13 +76,13 @@ def local_networks(facts):
 
 
 def encode(facts, primary, values):
-    networks = available(facts)
-    if primary not in networks:
+    local = values == 'local'
+    networks = local_networks(facts) if local else available(facts)
+    if primary not in networks or facts.zones.get(facts.addresses[str(primary)][0]) == GUEST:
         raise ValueError('The management LAN is unavailable or overlaps another network')
-    if values == 'local':
+    if local:
         # Pin the interface, LAN and source together. Never bind a wildcard.
-        networks = local_networks(facts)
-        if not networks or primary not in networks or len(networks) > 16:
+        if len(networks) > 16:
             raise ValueError('Choose advanced access for a large or ambiguous network.')
         return 'local,' + ','.join(f'{facts.addresses[str(a)][0]}@{a}@{a.network}' for a in networks)
     rows = []

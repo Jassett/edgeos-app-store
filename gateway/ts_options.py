@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Node settings. Never transmit the full preferences over SSH."""
 from __future__ import annotations
+from bisect import bisect_left
 import ipaddress as ip
 import json
 from pathlib import Path
@@ -87,6 +88,17 @@ def via_paths(paths):
                 any(ip.IPv4Address(hop) in block for block in PRIVATE),'Invalid next hop.')
     return paths
 
+def direct_route(row):
+    """Apply the same checks to discovery and to the final kernel lookup."""
+    return (row.get('table','main') in ('main',254)
+            and row.get('type','unicast')=='unicast'
+            and row.get('protocol','boot') in ('boot','static',3,4)
+            and bool(row.get('gateway')) and not row.get('flags')
+            and not any(k in row for k in ('nexthops','nhid','multipath','encap','via')))
+
+def prefix_key(net):
+    return int(net.network_address),net.prefixlen
+
 def route_choices(rows,addresses,zones):
     """Offer explicit, unique IPv4 paths through one trusted on-link router."""
     require(isinstance(rows,list) and len(rows)<=16384,'Cannot verify the route table.')
@@ -99,16 +111,14 @@ def route_choices(rows,addresses,zones):
         # Check the effective rule and next hop separately before advertising.
         if row.get('dst') in (None,'default','0.0.0.0/0'):continue
         net=ip.IPv4Network(row['dst'])
+        # Broader prefixes cannot be exceptions to a /16 or smaller network.
+        if net.prefixlen<16:continue
         if row.get('table','main') not in ('main',254):
-            if row.get('type')=='local':seen.append(net)
+            if row.get('type')=='local':seen.append(prefix_key(net))
             continue
-        seen.append(net)
+        seen.append(prefix_key(net))
         dev=row.get('dev','')
-        if (row.get('type','unicast')!='unicast'
-            or row.get('protocol','boot') not in ('boot','static',3,4)
-            or not row.get('gateway') or row.get('flags')
-            or any(k in row for k in ('nexthops','nhid','multipath','encap','via'))
-            or net.prefixlen<16 or not any(net.subnet_of(n) for n in PRIVATE)
+        if (not direct_route(row) or not any(net.subnet_of(n) for n in PRIVATE)
             or any(net.overlaps(a.network) for _,a in lans)):continue
         if not re.fullmatch(r'UBIOS_(?:LAN|CUSTOM[0-9]+)_LOCAL_USER',zones.get(dev) or ''):continue
         hop=ip.IPv4Address(row['gateway'])
@@ -119,10 +129,18 @@ def route_choices(rows,addresses,zones):
             or not any(addr.network.subnet_of(n) for n in PRIVATE)
             or sum(hop in a.network for _,a in lans)!=1):continue
         options[net]=f'{hop}@{dev}'
-    # A specific exception or duplicate can send part of the prefix elsewhere.
-    # Bound work even on a router with a very large dynamic table.
-    require(len(options)<=256,'Too many routed networks to verify.')
-    return {str(n):path for n,path in options.items() if sum(x.subnet_of(n) for x in seen)==1}
+        require(len(options)<=256,'Too many routed networks to verify.')
+    if not options:return {}
+    # Sort by address, then shorter prefixes first. After the first exact
+    # match, a duplicate or any more-specific route must precede the next
+    # address outside this prefix. Keep every row, including excluded paths.
+    seen.sort()
+    result={}
+    for net,path in options.items():
+        next_index=bisect_left(seen,prefix_key(net))+1
+        if next_index==len(seen) or seen[next_index][0]>int(net.broadcast_address):
+            result[str(net)]=path
+    return result
 
 def read_lans():
     records=run(str(C/'manage'),'lan-records').splitlines()
@@ -153,11 +171,10 @@ def available(paths):
         target=net.network_address+int(net.prefixlen<31)
         try:
             actual=json.loads(run('ip','-4','-j','route','get','fibmatch',str(target)))
-            if len(actual)!=1:continue
+            if not isinstance(actual,list) or len(actual)!=1:continue
             row=actual[0]
-            if (str(ip.IPv4Network(row['dst']))==subnet and
-                row.get('table','main') in (254,'main') and not row.get('flags') and
-                row.get('type','unicast')=='unicast' and
+            if (isinstance(row,dict) and direct_route(row) and
+                str(ip.IPv4Network(row['dst']))==subnet and
                 f"{row['gateway']}@{row['dev']}"==path):ready.add(subnet)
         except ROUTE_ERRORS:
             continue

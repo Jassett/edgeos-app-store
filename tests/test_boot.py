@@ -130,7 +130,7 @@ class Recovery(unittest.TestCase):
         fake_ip=r'''
 ip() {
     [[ $* == '-4 -o -batch -' ]] || return 2
-    [[ $(cat) == $'route show table all\naddr show scope global' ]] || return 3
+    [[ $(cat) == $'route show table all exact 0.0.0.0/0\naddr show scope global' ]] || return 3
     printf '%s\n' 'default proto static\ nexthop via 10.1.0.1 dev eth0 weight 1\ nexthop via 10.2.0.1 dev eth1 weight 2' \
         '0.0.0.0/0 dev br5 table 8' '10.77.0.0/16 dev br0' '1: eth0 inet 10.1.0.2/24' \
         '2: eth1 inet 10.2.0.2/24' '3: br0 inet 10.77.0.1/16' '4: br4@eth2 inet 172.16.0.1/24' \

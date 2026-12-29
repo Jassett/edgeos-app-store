@@ -1,6 +1,7 @@
 """Compatibility rules and pinned artifacts. No remote operations."""
 from __future__ import annotations
 
+from collections import Counter
 from typing import Callable
 from dataclasses import dataclass, field
 import hashlib
@@ -329,6 +330,19 @@ def check_binary(body, arch, name):
         raise ValueError(f"{name} is not a compatible Linux {arch} executable")
 
 
+def valid_choice(item, count):
+    """Match the displayed one-based decimal labels without expanding a menu."""
+    return (0 < len(item) <= len(str(count)) and item[0] != '0'
+            and item.isascii() and item.isdecimal() and int(item) <= count)
+
+
+def unique_interfaces(addresses):
+    """Match one address to one device, including aliases in unknown zones."""
+    counts = Counter(dev for devices in addresses.values() for dev in devices)
+    return {addr: devices[0] for addr, devices in addresses.items()
+            if len(devices) == 1 and counts[devices[0]] == 1}
+
+
 def lan(value):
     a = ipaddress.IPv4Interface(value)
     if not any(a.network.subnet_of(n) for n in PRIVATE) or a.network.prefixlen > 30:
@@ -509,7 +523,7 @@ class Facts:
 
     def resolve(self, value, host):
         if value == "auto":
-            found = [lan(k) for k in self.addresses if lan(k).ip == host]
+            found = [a for a in map(lan, self.addresses) if a.ip == host]
             if len(found) != 1:
                 raise ValueError("No unique LAN prefix for the management IP. Specify --lan IP/prefix")
             value = found[0]

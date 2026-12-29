@@ -837,31 +837,34 @@ def technitium_beta(arch, model, action, *args):
     require(action not in ('check','install'), 'Technitium is already installed.')
     instance = beta_owner(root,'Technitium')
 
-    def reviewed(path):
-        return (not path.is_symlink() and path.is_file() and not path.stat().st_uid
-                and not (path.stat().st_mode & 0o022) and path.stat().st_nlink==1
-                and path.stat().st_size<=256*1024 and sha(path) in TECHNITIUM_BETAS.values())
+    def reviewed_digest(path):
+        if path.is_symlink() or not path.is_file():
+            return None
+        info = path.stat()
+        if info.st_uid or info.st_mode & 0o022 or info.st_nlink!=1 or info.st_size>256*1024:
+            return None
+        checksum = sha(path)
+        return checksum if checksum in TECHNITIUM_BETAS.values() else None
 
     # If the application copy is damaged, a second pinned copy remains
     # available offline to stop the service and withdraw the exact DNS rules.
     archive = root / 'adapter.zip'
     rescue = root / 'recovery.zip'
-    valid = reviewed(archive)
-    if action=='info' and not (valid and reviewed(rescue) and sha(archive)==sha(rescue)):
-        print(json.dumps(dict(installed=True,damaged=True,instance=instance)))
-        return
+    # Revalidate on every command, but never reread either ZIP just to
+    # compare its hash. Both pins must identify the same reviewed build.
+    active_digest = reviewed_digest(archive)
     if action in ('suspend','discard','remove','pause'):
         if action=='discard':
             require(args==(instance,), 'Reopen Technitium before deleting its data.')
-        if not valid:
+        if not active_digest:
             archive = rescue
-            if not reviewed(archive):
+            if not reviewed_digest(archive):
                 # If both on-disk files were damaged while running, the verified
                 # supervisor has its own protected copy until the next reboot.
                 volatile = Path('/run')/('uas-td-safety-'+instance)
                 archive = volatile/'adapter.zip'
                 require(not volatile.is_symlink() and volatile.is_dir() and not volatile.stat().st_uid
-                        and stat.S_IMODE(volatile.stat().st_mode)==0o700 and reviewed(archive),
+                        and stat.S_IMODE(volatile.stat().st_mode)==0o700 and reviewed_digest(archive),
                         'Check the Technitium recovery copy.')
                 # Stopping the service removes its runtime directory. Preserve
                 # one verified copy so a paused beta can still be removed.
@@ -872,11 +875,15 @@ def technitium_beta(arch, model, action, *args):
                         out.write(archive.read_bytes())
                         out.flush()
                         os.fsync(out.fileno())
-                    require(reviewed(saved), 'Could not verify the Technitium recovery archive.')
+                    require(reviewed_digest(saved), 'Could not verify the Technitium recovery archive.')
                     os.replace(saved,rescue)
                 archive = rescue
     else:
-        require(valid and reviewed(rescue) and sha(archive)==sha(rescue), 'Check the Technitium beta files.')
+        matching = active_digest is not None and reviewed_digest(rescue)==active_digest
+        if action=='info' and not matching:
+            print(json.dumps(dict(installed=True,damaged=True,instance=instance)))
+            return
+        require(matching, 'Check the Technitium beta files.')
     run_adapter(archive,action,args,marker)
 
 

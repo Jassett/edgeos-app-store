@@ -333,6 +333,10 @@ def download(isp, cached=None, *, preview=False):
         stream = gzip.GzipFile(fileobj=response) if encoding == 'gzip' else response
         result = parse_feed(stream, now, isp, preview=preview)
         require(response.length in (None, 0), 'Incomplete feed download')
+        # A long response or clock correction can invalidate a previously
+        # fresh feed between receiving its headers and using its routes.
+        require(-300 <= int(time.time()) - result['updated'] <= MAX_AGE,
+                'Feed expired or gateway clock is incorrect')
         etag = response.getheader('ETag', '')
         if ETAG.fullmatch(etag):
             result['etag'] = etag

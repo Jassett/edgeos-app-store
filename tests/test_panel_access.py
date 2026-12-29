@@ -52,6 +52,45 @@ class Access(unittest.TestCase):
         self.assertEqual(panel.encode(self.f,A,"10.73.0.0/24,10.73.10.7"),NEW)
         self.assertEqual(panel.describe(NEW),"10.73.0.0/24, 10.73.10.7")
 
+    def test_nested_lans_and_untrusted_addresses_block_overlap(self):
+        for entries in (['10.74.0.1/16','10.74.0.2/24','10.74.130.2/24'],
+                        ['10.74.130.2/24','10.74.0.2/24','10.74.0.1/16'],
+                        ['10.74.1.1/24','10.74.1.2/24']):
+            facts = Facts.parse(REPORT)
+            for i, addr in enumerate(entries):
+                facts.addresses[addr] = [f'br{40+i}']
+                facts.zones[f'br{40+i}'] = 'UBIOS_LAN_LOCAL_USER'
+            self.assertEqual(panel.available(facts),[A,B])
+        self.f.addresses['10.73.10.1/26'] = ['wan0','wan1']
+        self.assertEqual(panel.available(self.f),[A])
+
+    def test_alias_across_zones_and_menu_order(self):
+        self.f.addresses['10.73.1.1/24'] = ['br30']
+        self.f.zones['br30'] = 'UBIOS_LAN_LOCAL_USER'
+        self.f.addresses['10.73.2.1/24'] = ['wan0','br10']
+        self.assertEqual(panel.available(self.f),[A,lan('10.73.1.1/24')])
+        self.assertNotIn(B,w.eligible_lans(self.f))
+        self.assertIn(lan('10.73.20.1/24'),w.eligible_lans(self.f))
+        with self.assertRaises(ValueError):
+            panel.encode(self.f,lan('10.73.20.1/24'),'local')
+
+    def test_large_inventory_is_parsed_once(self):
+        for i in range(100):
+            self.f.addresses[f'10.74.{i}.1/24'] = [f'br{100+i}']
+            self.f.zones[f'br{100+i}'] = 'UBIOS_LAN_LOCAL_USER'
+        with patch.object(panel,'lan',wraps=lan) as parse:
+            self.assertEqual(len(panel.available(self.f)),102)
+            self.assertEqual(parse.call_count,len(self.f.addresses))
+
+    def test_only_displayed_numbers_select_networks(self):
+        for raw in ('01','+1','1_0','１','9'*5000,'0','3',''):
+            with self.assertRaises(ValueError):
+                panel.selection(raw,[A,B])
+            with self.assertRaises(ValueError):
+                w.selection(raw,[A,B])
+        self.assertEqual(w.selection(' 2, 1 ',[A,B]),[A,B])
+        self.assertEqual(panel.selection('2, 1',[A,B]),[B.network,A.network])
+
     def test_exclude_alias_or_overlap(self):
         for extra in ("UCG_LAN=br10 10.74.0.1/24","UCG_LAN=br70 10.73.10.129/25",
                       "UCG_ZONE=br10 UBIOS_CUSTOM2_LOCAL_USER"):

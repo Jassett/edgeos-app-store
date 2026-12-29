@@ -54,6 +54,36 @@ class RouteTable(unittest.TestCase):
         with patch.object(ts,'run',side_effect=data),patch.object(ts,'read_lans',return_value=(ADDR,ZONES)):
             return ts.available(PATHS)
 
+    def test_route_changed_since_discovery(self):
+        for change in (dict(protocol='bgp'), dict(protocol='dhcp'), dict(nexthops=[ROW]),
+                       dict(nhid=5), dict(encap='mpls'), dict(via={}), dict(multipath=[])):
+            with self.subTest(change=change):
+                self.assertFalse(self.check_path([dict(ROW,**change)]))
+        for actual in (None, {}, [None], [ROW, ROW], [{}], [dict(ROW, dst=1)]):
+            self.assertFalse(self.check_path(actual))
+        self.assertEqual(self.check_path([dict(ROW,protocol=4,table=254)]),{DEST})
+
+    def test_prefix_boundaries_and_same_start(self):
+        wider = dict(ROW,dst='192.168.50.0/23')
+        after = dict(dst='192.168.51.0/32')
+        before = dict(dst='192.168.49.255/32')
+        for rows in ([wider, ROW, after, before], [after, before, ROW, wider]):
+            self.assertEqual(self.choices(*rows),PATHS)
+        for exception in ('192.168.50.0/25','192.168.50.0','192.168.50.255','192.168.50.0/24'):
+            self.assertFalse(self.choices(ROW,dict(dst=exception,table='local',type='local')))
+            self.assertFalse(self.choices(dict(dst=exception,type='blackhole'),ROW))
+            self.assertEqual(self.choices(ROW,dict(dst=exception,table=205)),PATHS)
+
+    def test_large_route_table_limits(self):
+        rows = [dict(ROW,dst=f'10.24.{i}.0/24') for i in reversed(range(256))]
+        result = self.choices(*rows)
+        self.assertEqual(list(result),[r['dst'] for r in rows])
+        self.assertEqual(self.choices(*rows,rows[0]),dict(list(result.items())[1:]))
+        with self.assertRaisesRegex(ValueError,'Too many routed'):
+            self.choices(*rows,ROW)
+        with self.assertRaisesRegex(ValueError,'Cannot verify'):
+            ts.route_choices([ROW]*16385,ADDR,ZONES)
+
     def test_policy_override_and_inactive_table(self):
         self.assertEqual(self.check_path([ROW]),{DEST})
         for row in [dict(ROW,table=201),dict(ROW,gateway='192.168.10.3'),dict(ROW,dev='br1'),

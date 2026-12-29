@@ -75,6 +75,24 @@ class Feed(unittest.TestCase):
             conn.return_value.getresponse.return_value.status=304
             with self.assertRaises(sl.Problem):sl.download('',old)
 
+    def test_expiry_checked_after_downloading_a_full_response(self):
+        for start,end,valid in ((NOW,NOW+sl.MAX_AGE,True),
+                                (NOW+sl.MAX_AGE-1,NOW+sl.MAX_AGE+1,False),
+                                (NOW,NOW-301,False)):
+            response=feed([row()],blocked=True)
+            response.status=200
+            response.length=None
+            response.getheader=lambda name, default: default
+            with self.subTest(end=end), patch.object(sl.http.client,'HTTPSConnection') as conn, \
+                    patch.object(sl.time,'time',side_effect=[start,end]):
+                conn.return_value.getresponse.return_value=response
+                if valid:
+                    self.assertTrue(sl.download('')['blocked'])
+                else:
+                    with self.assertRaisesRegex(sl.Problem,'expired'):
+                        sl.download('')
+                conn.return_value.close.assert_called_once()
+
     def test_same_batch_does_not_share_per_address_changes(self):
         rows=[row(a) for a in HOSTS]
         # A newer observation changes only one of two identical reports.

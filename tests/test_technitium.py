@@ -205,6 +205,25 @@ class Channel(unittest.TestCase):
                 with self.assertRaises(ValueError):self.gateway(*op)
             command.assert_not_called()
 
+    def test_check_pinned_copies_once_and_detect_mismatched_valid_versions(self):
+        self.adapter.mkdir()
+        archive=self.adapter/'adapter.zip'
+        rescue=self.adapter/'recovery.zip'
+        archive.write_bytes(b'current')
+        rescue.write_bytes(b'previous')
+        pins={TAG:up.sha(archive),'previous':up.sha(rescue)}
+        with patch.object(up,'beta_owner',return_value=REV),patch.object(up,'run_adapter') as run, \
+                patch.object(Path,'stat',autospec=True,side_effect=self.root_stat), \
+                patch.dict(up.TECHNITIUM_BETAS,pins,clear=True),patch.object(up,'sha',wraps=up.sha) as digest:
+            with redirect_stdout(io.StringIO()) as out:self.gateway('info')
+            self.assertTrue(json.loads(out.getvalue())['damaged'])
+            run.assert_not_called()
+            rescue.write_bytes(b'current')
+            digest.reset_mock()
+            self.gateway('info')
+            run.assert_called_once()
+            self.assertEqual([c.args[0] for c in digest.call_args_list],[archive,rescue])
+
     def test_only_reviewed_recovery_copy_may_suspend_after_damage(self):
         self.adapter.mkdir()
         (self.adapter/'adapter.zip').write_bytes(b'broken')
@@ -225,7 +244,7 @@ class Channel(unittest.TestCase):
     def root_stat(p,*a,**kw):
         import os
         st=Channel._stat(p,*a,**kw)
-        return os.stat_result((*st[:4],0,*st[5:])) if p.name=='recovery.zip' else st
+        return os.stat_result((*st[:4],0,*st[5:])) if p.name in ('recovery.zip','adapter.zip') else st
 
 
 if __name__ == '__main__':

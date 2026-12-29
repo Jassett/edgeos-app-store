@@ -165,7 +165,9 @@ lan_records() {
     # One-line routes include every next hop. Address rows start with an index.
     {
         if [[ ${1:-} == --batch ]]; then
-            ip -4 -o -batch - <<< $'route show table all\naddr show scope global'
+            # The watcher only needs default routes, including policy tables
+            # and all ECMP hops. Keep the full dump for the portable fallback.
+            ip -4 -o -batch - <<< $'route show table all exact 0.0.0.0/0\naddr show scope global'
         else
             ip -4 -o route show table all || return 1
             ip -o -4 addr show scope global
