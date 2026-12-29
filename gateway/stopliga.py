@@ -436,8 +436,35 @@ MAC = re.compile(r'[0-9a-f]{2}(?::[0-9a-f]{2}){5}')
 COLLECTIONS = ('/v2/api/site/{}/trafficroutes', '/api/s/{}/rest/trafficroute')
 
 
+def canonical(value):
+    return json.dumps(value, sort_keys=True, separators=(',', ':')).encode()
+
+
 def digest(obj):
-    return hashlib.sha256(json.dumps(obj, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+    """Match existing journal hashes without buffering a whole large policy."""
+    entries = obj.get('ip_addresses') if isinstance(obj, dict) else None
+    if not isinstance(entries, list) or len(entries) <= 256:
+        return hashlib.sha256(canonical(obj)).hexdigest()
+
+    # Keep the canonical JSON encoder for keys, values and each array batch.
+    # Only the outer separators and brackets cross batch boundaries.
+    result = hashlib.sha256(b'{')
+    for index, key in enumerate(sorted(obj)):
+        if index:
+            result.update(b',')
+        result.update(canonical(key))
+        result.update(b':')
+        if key != 'ip_addresses':
+            result.update(canonical(obj[key]))
+            continue
+        result.update(b'[')
+        for start in range(0, len(entries), 256):
+            if start:
+                result.update(b',')
+            result.update(memoryview(canonical(entries[start:start + 256]))[1:-1])
+        result.update(b']')
+    result.update(b'}')
+    return result.hexdigest()
 
 
 def key_value(text):

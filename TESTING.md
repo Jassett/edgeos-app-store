@@ -20,6 +20,12 @@ Check the app list, update preference and running services before and after the 
 
 Compare the same settings, routes and selected networks before and after the upgrade. Check DNS over UDP and TCP from a client throughout the change. Verify that StopLiga still uses the selected VPN. When measuring resource use, compare equal time windows under similar traffic and record filter refreshes separately.
 
+### Service continuity
+
+- For a compatible change to the AdGuard dashboard alone, verify that its HTTPS service picks up the new code. Check that the socket, DNS process and filtering stay up during the switch and rollback. Changes to the resolver, service files or probe migration require the normal restart.
+- Test Tailscale with and without saved routes behind a second router. When the route monitor code changes, an opted-in installation must refresh its running worker. Confirm the original LAN and exit node still work after route withdrawal and recovery.
+- Compare StopLiga policy hashes against the previous journal format, including large destination lists. Reject stale feed data after download.
+
 ## NetBird lab
 
 On isolated Linux ARM64, two clients used a real self-hosted controller. Checks covered the local TCP proxy, IPv4 and IPv6 routing and exit access, denied destinations, policy removal, loss of the controller, restart, upgrade and removal. The lab used a private test group. NetBird Cloud account approval and existing customer policies need separate verification.

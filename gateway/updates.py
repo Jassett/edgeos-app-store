@@ -446,6 +446,12 @@ def restart_scope(installed, target, *, separate_dns=False):
     panel = 'ui/panel_access.py'
     if 'adguard' not in apps:
         changes.discard(panel)
+    # The optional route watcher keeps ts_options.py loaded between checks.
+    # BindsTo ties its lifecycle to tailscaled. Reload only an opted-in node
+    # when that program changes, even if the vendor binaries are identical.
+    if (installed==C and 'tailscale' in apps and prior.get('ts_options.py') != incoming.get('ts_options.py')
+            and os.path.lexists(D/'ts/routed.json')):
+        changes.add('ts_options.py')
     restart = []
     for app in apps:
         if app in NAMES:
@@ -462,11 +468,11 @@ def restart_scope(installed, target, *, separate_dns=False):
         if not runtime <= old:
             return '@all'
         affected = changes & runtime
-        # The manager can restart the LAN watcher independently on the current
-        # DNS layout. Older installations still need the probe migration and
-        # service rendering. Keep menu-only queries conservative.
-        if (separate_dns and app == 'adguard' and affected == {'lan.py'} and v1[key]==v2[key]):
-            if previous >= (1,7,3) and candidate[:2] == (1,7):
+        # Reload a single helper only on a compatible layout. A migration,
+        # changed unit, proxy binary or simultaneous worker change still
+        # requires the full AdGuard sequence. Keep offline checks conservative.
+        if (separate_dns and app == 'adguard' and affected in ({'lan.py'}, {panel}) and v1[key]==v2[key]):
+            if affected == {'lan.py'} and previous >= (1,7,3) and candidate[:2] == (1,7):
                 affected.clear()
             elif previous[:2] == candidate[:2] == (1,8) and probe_unchanged(installed,target):
                 affected.clear()

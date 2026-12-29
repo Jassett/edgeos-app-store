@@ -39,6 +39,30 @@ def feed(rows, **kwargs):
 
 
 class Feed(unittest.TestCase):
+    def test_large_policy_hash_matches_legacy_json_at_every_batch_edge(self):
+        for size in (0,1,255,256,257,511,512,513,1024,1025,sl.MAX_HOSTS):
+            entries = [sl.destination(f'93.1.{i//256}.{i%256}') for i in range(size)]
+            obj = sl.policy(dict(vpn='vpn1', clients=[]), entries, True)
+            # Exercise unsorted keys, escaping, non-ASCII and non-policy metadata.
+            obj.update({'a':'quōte " } ] ,', 'z': [None,True,False,{}, 'é']})
+            for value in (obj,{'ip_addresses':entries}):
+                expected=sl.hashlib.sha256(json.dumps(value,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+                self.assertEqual(sl.digest(value),expected,size)
+        entries[-1]['ports']=[53]
+        self.assertNotEqual(sl.digest({'ip_addresses':entries}),expected)
+
+    def test_policy_hash_bounds_each_serialized_list(self):
+        obj={'ip_addresses':[sl.destination('93.0.0.1')]*1025}
+        sizes=[]
+        dumps=json.dumps
+        def observed(v,*args,**kwargs):
+            if isinstance(v,dict):sizes.append(len(v.get('ip_addresses',())))
+            if isinstance(v,list):sizes.append(len(v))
+            return dumps(v,*args,**kwargs)
+        with patch.object(sl.json,'dumps',side_effect=observed):
+            sl.digest(obj)
+        self.assertLessEqual(max(sizes),256)
+
     def test_record_separators_and_whitespace_across_read_boundaries(self):
         obj=json.dumps(row()).encode()
         head=b'{"lastUpdate":"'+stamp(NOW).encode()+b'","data":['

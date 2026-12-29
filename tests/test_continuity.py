@@ -120,6 +120,23 @@ class SafeRelease(unittest.TestCase):
                 ' · Local movistar 0.2.1 · Local stopliga 0.1.1\n')
             up.refresh_manifest(root,self.names)
 
+    def test_running_routed_worker_must_pick_up_new_tailscale_code(self):
+        self.network_installation()
+        root=self.old.parent
+        with patch.object(up,'D',root),patch.object(up,'C',self.old):
+            self.replace('ts_options.py','updated route decisions')
+            self.assertEqual(up.restart_scope(self.old,self.new),'@none')
+            (root/'ts').mkdir()
+            (root/'ts/routed.json').write_text('{}')
+            self.assertEqual(up.restart_scope(self.old,self.new),'tailscale')
+            self.replace('ts_options.py','ts_options.py')
+            self.replace('ui/router.py','new menu')
+            self.assertEqual(up.restart_scope(self.old,self.new),'@none')
+            self.replace('local/stopliga.py','updated policy')
+            self.assertEqual(up.restart_scope(self.old,self.new),'stopliga')
+            self.replace('ts_options.py','updated route decisions')
+            self.assertEqual(up.restart_scope(self.old,self.new),'stopliga+tailscale')
+
     def test_dashboard_code_belongs_only_to_adguard(self):
         self.network_installation()
         self.names.append('ui/panel_access.py')
@@ -174,6 +191,31 @@ class SafeRelease(unittest.TestCase):
             self.replace(name,(self.old/name).read_text())
         self.replace('versions',(self.new/'versions').read_text().replace('v1.0.3','v1.0.4'))
         self.assertEqual(scope(),'adguard+stopliga')
+
+    def test_isolated_panel_reload_requires_staged_verified_runtime(self):
+        self.network_installation()
+        self.names.append('ui/panel_access.py')
+        for root,number in ((self.old,'1.8.7'),(self.new,'1.8.8')):
+            (root/'ui/panel_access.py').write_text(root.name)
+            file=root/'versions'
+            file.write_text('UniFi Gateway '+number+' · '+file.read_text().split(' · ',1)[1])
+            up.refresh_manifest(root,self.names)
+        def scope():
+            return up.restart_scope(self.old,self.new,separate_dns=True)
+        self.assertEqual(scope(),'adguard')
+        with patch.object(up,'C',self.old),patch.object(up,'__file__',str(self.new/'updates.py')), \
+                patch.object(up.sp,'check_output',return_value=b'keep\n') as probe:
+            self.assertEqual(scope(),'@none')
+            self.assertFalse(up.menu_only(self.old,self.new))
+            probe.return_value=b'migrate\n'
+            self.assertEqual(scope(),'adguard')
+            probe.return_value=b'keep\n'
+            for name in ('panel.service','ucg-helper','panel.socket','lan.py','AdGuardHome','dns.service'):
+                self.replace(name,'component change')
+                self.assertEqual(scope(),'adguard',name)
+                self.replace(name,(self.old/name).read_text())
+            self.replace('local/stopliga.py','worker change')
+            self.assertEqual(scope(),'stopliga')
 
     def test_modern_watcher_update_requires_an_unchanged_probe_and_identical_runtime(self):
         for root,number in ((self.old,'1.8.4'),(self.new,'1.8.6')):

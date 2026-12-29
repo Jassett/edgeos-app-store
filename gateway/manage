@@ -1573,6 +1573,18 @@ select_restarts() {
     done
 }
 
+# Reload changed panel code on upgrade and rollback. Its existing socket
+# stays open, and the post-switch health check verifies the new listener.
+refresh_panel() {
+    local scope=$1 other=$2
+    [[ $scope != @all && $scope != both && "+$scope+" != *+adguard+* ]] || return 0
+    [[ -s $D/panel.conf && -f $C/AdGuardHome && -f $C/ui/panel_access.py ]] || return 0
+    if [[ $other =~ ^rel.[A-Za-z0-9]+$ && ! -L $D/$other && ! -L $D/$other/ui/panel_access.py ]] &&
+       cmp -s "$D/$other/ui/panel_access.py" "$C/ui/panel_access.py"; then return 0; fi
+    log 'Refreshing the AdGuard dashboard. DNS filtering stays online.'
+    systemctl restart "$WEB.service"
+}
+
 # A change to lan.py alone does not require stopping a healthy resolver
 # or its HTTPS proxy. Compare the two verified releases in either direction.
 refresh_dns_watcher() {
@@ -1721,6 +1733,7 @@ restore_previous() {
         restore_units
     fi
     refresh_dns_watcher "$restart" "$failed"
+    refresh_panel "$restart" "$failed"
     APPS=$full_selection
     parse_apps
     check
@@ -2178,6 +2191,7 @@ deploy() {
     fi
     if [[ $restart != @all ]]; then
         refresh_dns_watcher "$restart" "$old"
+        refresh_panel "$restart" "$old"
         APPS=$full_selection
         parse_apps
     fi

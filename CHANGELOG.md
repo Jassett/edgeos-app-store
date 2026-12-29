@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.8.8](https://github.com/jcastro/unifi-app-store/releases/tag/v1.8.8) · 2026-12-29
+
+**Faster network discovery and fewer DNS interruptions**
+
+- AdGuard Home lists large networks faster. The DNS supervisor reads fewer route entries while still checking every uplink. Compatible dashboard-only changes now reload the web service while DNS filtering stays online.
+- Tailscale checks large route tables more efficiently and rejects routes that become ambiguous during the final lookup. If you share networks behind another router, Tailscale may restart briefly to load the new route checks.
+- StopLiga 0.1.7 uses less temporary memory to verify large policies and rejects data that expires during download. Existing policy records remain compatible.
+- Technitium verifies both recovery files once per check and detects mismatched builds.
+- Update from **Maintenance → Check for store updates → Update**. Your installed apps and settings stay in place.
+
 ## [1.8.7](https://github.com/jcastro/unifi-app-store/releases/tag/v1.8.7) · 2026-12-29
 
 **Open the store with UniFi Teleport enabled**
