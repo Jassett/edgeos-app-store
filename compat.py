@@ -480,7 +480,12 @@ class Facts:
         zones={}
         for record in values("ZONE"):
             dev,_,zone=record.partition(" ")
-            if not re.fullmatch(r"[a-zA-Z0-9_.-]{1,15}",dev) or not re.fullmatch(r"UBIOS_(?:LAN|GUEST|CUSTOM[0-9]+)_LOCAL_USER",zone):
+            if not re.fullmatch(r"UBIOS_(?:LAN|GUEST|CUSTOM[0-9]+)_LOCAL_USER",zone):
+                raise ValueError("Unknown local zone")
+            # Older gateway managers emitted iptables prefix patterns as devices.
+            if re.fullmatch(r"[a-zA-Z0-9_.-]{0,14}\+",dev):
+                continue
+            if not re.fullmatch(r"[a-zA-Z0-9_.-]{1,15}",dev):
                 raise ValueError("Unknown local zone")
             zones[dev]=zone if dev not in zones else None
         return cls(arch[0], interfaces, set(map(int,busy)), values("EXISTS") == ["1"],

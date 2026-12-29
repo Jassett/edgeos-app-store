@@ -132,7 +132,7 @@ def read_lans():
         r=shlex.split(line)
         if r[:3]!=['-A','UBIOS_INPUT_USER_HOOK','-i'] or len(r)<6:continue
         if r[4:7]==['-m','comment','--comment']:r=r[:4]+r[8:]
-        if len(r)==6 and r[-2]=='-j':
+        if len(r)==6 and r[-2]=='-j' and re.fullmatch(r'[A-Za-z0-9_.-]{1,15}',r[3]):
             zones[r[3]]=r[-1] if r[3] not in zones else None
     return addresses,zones
 

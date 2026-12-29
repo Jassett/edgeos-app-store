@@ -54,6 +54,20 @@ class Compatibility(unittest.TestCase):
             with self.assertRaises(ValueError):
                 compat.Facts.parse(output)
 
+    def test_legacy_zone_patterns_cannot_grant_access_to_a_lan(self):
+        for pattern in ('tlprt+', 'br+', 'br20+', 'wg+', '+', 'a'*14+'+'):
+            with self.subTest(pattern=pattern):
+                facts=compat.Facts.parse(REPORT+f'UCG_ZONE={pattern} UBIOS_LAN_LOCAL_USER\n')
+                self.assertEqual(facts.zones,{'br0':'UBIOS_LAN_LOCAL_USER'})
+                self.assertNotIn('br20',facts.zones)
+        for record in ('br+1', 'br++', 'br@x+', 'a'*15+'+', 'a'*16, 'br/2', ''):
+            with self.subTest(record=record), self.assertRaisesRegex(ValueError,'Unknown local zone'):
+                compat.Facts.parse(REPORT+f'UCG_ZONE={record} UBIOS_LAN_LOCAL_USER\n')
+        with self.assertRaisesRegex(ValueError,'Unknown local zone'):
+            compat.Facts.parse(REPORT+'UCG_ZONE=tlprt+ UBIOS_WAN_LOCAL_USER\n')
+        with self.assertRaisesRegex(ValueError,'Invalid interface'):
+            compat.Facts.parse(REPORT+'UCG_LAN=br+ 10.77.1.1/24\n')
+
     def test_lan_matching(self):
         f = compat.Facts.parse(REPORT)
         self.assertEqual(str(f.resolve("auto", HOST)), "10.77.0.1/23")

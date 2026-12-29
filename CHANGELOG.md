@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.8.7](https://github.com/jcastro/unifi-app-store/releases/tag/v1.8.7) · 2026-12-29
+
+**Open the store with UniFi Teleport enabled**
+
+- Fixed [#20](https://github.com/jcastro/unifi-app-store/issues/20). A firewall pattern such as `tlprt+` could stop setup for every app with `Unknown local zone` on a UniFi Express 7.
+- If an older AdGuard dashboard failed to start because of this error, the update retries it after validating the saved access policy, without restarting AdGuard.
+- Network discovery skips tunnel interfaces and checks for a single direct firewall zone before offering a LAN for DNS filtering. VLANs and bridges keep their actual interface names.
+- Update from **Maintenance → Check for store updates → Update**. If the old menu cannot open, run [Quick start](https://github.com/jcastro/unifi-app-store#quick-start) again. Leave your UniFi firewall rules in place.
+
 ## [1.8.6](https://github.com/jcastro/unifi-app-store/releases/tag/v1.8.6) · 2026-12-29
 
 **Tailscale routed networks and AdGuard Home Sync recovery**

@@ -1,6 +1,8 @@
 """Wizard and rule selection tests. No network or privileges."""
 import contextlib
 import io
+import os
+import subprocess as sp
 import unittest
 from pathlib import Path
 from unittest.mock import patch, call, Mock
@@ -32,6 +34,63 @@ class Wizard(unittest.TestCase):
         self.out=contextlib.redirect_stdout(io.StringIO())
         self.out.__enter__()
         self.addCleanup(self.out.__exit__,None,None,None)
+
+    def inventory(self, rules, failed=False):
+        source=ucg.manager_source().decode()
+        # Run the actual discovery functions with an isolated iproute2 and firewall inventory.
+        def function(name):
+            start=source.index(name+'() {')
+            return source[start:source.index('\n}',start)+2]+'\n'
+        script=function('lan_records')+function('panel_networks')
+        script+=r'''
+ip() {
+    if [[ $1 == -4 ]]; then
+        echo 'default via 10.21.1.254 dev eth4.2@if1 table 42'
+    else
+        printf '%s\n' '1: br0 inet 10.30.0.1/23' '2: br22@if12 inet 172.21.9.33/27' \
+            '3: bond0.30@bond0 inet 10.30.3.1/24' '4: eth4.2 inet 10.21.1.1/24' \
+            '5: tlprt0 inet 10.30.5.1/24' '6: wt0 inet 10.30.6.1/24' \
+            '7: abc-012345678_9 inet 10.30.7.1/24' '8: abc-012345678_90 inet 10.30.8.1/24'
+    fi
+}
+iptables() {
+    [[ $* == '-w 3 -S UBIOS_INPUT_USER_HOOK' ]] || return 2
+    printf '%s\n' "$RULES"
+    return "$RESULT"
+}
+panel_networks
+'''
+        report='\n'.join(line for line in BASE.splitlines() if not line.startswith(('UCG_ZONE=','UCG_LAN=')))
+        output=sp.run(['bash','-euo','pipefail','-c',script],check=True,capture_output=True,
+                      env=dict(os.environ,RULES=rules,RESULT=str(int(failed))),text=True,timeout=10)
+        return facts(report+'\n'+output.stdout)
+
+    def test_express_7_teleport_keeps_real_networks_available(self):
+        rules="""-A UBIOS_INPUT_USER_HOOK -i tlprt+ -m comment --comment 00000001095216670481 -j UBIOS_LAN_LOCAL_USER
+-A UBIOS_INPUT_USER_HOOK -i br+ -j UBIOS_LAN_LOCAL_USER
+-A UBIOS_INPUT_USER_HOOK -i + -j UBIOS_GUEST_LOCAL_USER
+-A UBIOS_INPUT_USER_HOOK -i wg+ -j UBIOS_CUSTOM3_LOCAL_USER
+-A UBIOS_INPUT_USER_HOOK -i br0 -m comment --comment "Home LAN" -j UBIOS_LAN_LOCAL_USER
+-A UBIOS_INPUT_USER_HOOK -i br22 -j UBIOS_GUEST_LOCAL_USER
+-A UBIOS_INPUT_USER_HOOK -i bond0.30 -m comment --comment 00123 -j UBIOS_CUSTOM20_LOCAL_USER
+-A UBIOS_INPUT_USER_HOOK -i abc-012345678_9 -j UBIOS_LAN_LOCAL_USER
+-A UBIOS_INPUT_USER_HOOK -i abc-012345678_90 -j UBIOS_LAN_LOCAL_USER"""
+        result=self.inventory(rules)
+        self.assertEqual(result.zones,dict(br0='UBIOS_LAN_LOCAL_USER',br22='UBIOS_GUEST_LOCAL_USER',
+            **{'bond0.30':'UBIOS_CUSTOM20_LOCAL_USER','abc-012345678_9':'UBIOS_LAN_LOCAL_USER'}))
+        self.assertEqual(set(result.addresses),{'10.30.0.1/23','172.21.9.33/27','10.30.3.1/24','10.30.7.1/24'})
+        self.assertEqual(len(w.eligible_lans(result)),4)
+
+    def test_untrusted_or_incomplete_inventory_never_grants_a_zone(self):
+        direct='-A UBIOS_INPUT_USER_HOOK -i br0 -j UBIOS_LAN_LOCAL_USER'
+        for rules in [direct.replace('br0','br+'),direct.replace('br0','br0+'),
+                      direct.replace(' -i ',' ! -i '),direct.replace('HOOK','OTHER'),
+                      direct.replace(' -j ',' -m comment --comment "test" -s 10.30.0.1 -j '),
+                      direct.replace('br0','br0@if42'),direct.replace('LAN','WAN'),
+                      direct+'\n'+direct,direct+'\n'+direct.replace('LAN','WAN')]:
+            with self.subTest(rule=rules):
+                self.assertFalse(w.eligible_lans(self.inventory(rules)))
+        self.assertFalse(self.inventory(direct,failed=True).zones)
 
     def test_update_menu_has_one_fail_closed_switch(self):
         state=BASE.replace('EXISTS=0','EXISTS=1')+'UCG_UPDATES=1\nUCG_MANAGER_UPDATES=1\nUCG_UNIFIED_UPDATES=1\n'

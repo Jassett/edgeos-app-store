@@ -110,6 +110,16 @@ class Settings(unittest.TestCase):
                                  (record,rule.replace('_LAN','_WAN')),('',rule)]:
             with patch.object(ts,'run',side_effect=[inventory,policy]),self.assertRaises(ValueError):
                 ts.connected(nets)
+    def test_subnet_sharing_requires_a_concrete_zone(self):
+        nets=ts.checked_networks(['10.24.0.0/23'])
+        record='br0 10.24.0.1/23\n'
+        template='-A UBIOS_INPUT_USER_HOOK -i {} -j UBIOS_LAN_LOCAL_USER\n'
+        patterns=''.join(template.format(dev) for dev in ('tlprt+','br+','+'))
+        with patch.object(ts,'run',side_effect=[record,patterns]),self.assertRaises(ValueError):
+            ts.connected(nets)
+        with patch.object(ts,'run',side_effect=[record,patterns+template.format('br0')]):
+            self.assertEqual(ts.read_lans()[1],{'br0':'UBIOS_LAN_LOCAL_USER'})
+
     def test_no_route_on_simple_choice(self):
         run=Mock()
         with patch('builtins.input',side_effect=['2','edge']):

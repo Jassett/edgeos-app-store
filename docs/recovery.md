@@ -40,6 +40,7 @@ Choose **Maintenance → Repair after a reboot or update → Repair**. Recovery 
 
 | Problem | Next step |
 | --- | --- |
+| `Unknown local zone` at startup | Run [Quick start](../README.md#quick-start) again to load the latest installer. Keep Teleport enabled. The store ignores wildcard interface rules. |
 | Download failed | Check gateway DNS and HTTPS access to GitHub. Stop on a checksum mismatch. |
 | Adding an app failed | Run Repair and verify the original app. Keep any `failed-add.*` folders private. |
 | Dashboard unavailable | Check its IP, port, certificate and [allowed clients](maintenance.md#change-dashboard-access). |

@@ -172,13 +172,15 @@ lan_records() {
         fi
     } | awk '
         $1=="default" || $1=="0.0.0.0/0" {
-            for(i=1;i<NF;i++) if($i=="dev") wan[$(i+1)]=1
+            for(i=1;i<NF;i++) if($i=="dev"){
+                dev=$(i+1); sub(/@.*/,"",dev); wan[dev]=1
+            }
             next
         }
         $1 !~ /^[0-9]+:$/ || $3!="inet" {next}
         { dev=$2;sub(/@.*/,"",dev) }
-        dev ~ /^(lo$|tun|tap|tailscale|wg|vtun|vti|ipsec|ppp|wan|docker|veth|zt)/ || wan[dev] {next}
-        dev !~ /^[A-Za-z0-9_.-]+$/ || $4 !~ /^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)/ {next}
+        dev ~ /^(lo$|tun|tap|tailscale|wg|tlprt|teleport|wt[0-9]+$|vtun|vti|ipsec|ppp|wan|docker|veth|zt)/ || wan[dev] {next}
+        length(dev)>15 || dev !~ /^[A-Za-z0-9_.-]+$/ || $4 !~ /^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)/ {next}
         {print dev,$4}'
 }
 # This read-only operation runs on every DNS watch cycle and on Tailscale
@@ -479,8 +481,24 @@ doctor() {
     fi
 }
 panel_networks() {
-    if command -v iptables >/dev/null; then
-        iptables -w 3 -S UBIOS_INPUT_USER_HOOK 2>/dev/null | awk '$1=="-A" && $3=="-i" && $(NF-1)=="-j" && $NF~/^UBIOS_(LAN|GUEST|CUSTOM[0-9]+)_LOCAL_USER$/ {print "UCG_ZONE="$4" "$NF}' || true
+    # A trailing "+" in iptables is a prefix match, never a concrete LAN.
+    # Only use a complete inventory and a single unconditional jump per device.
+    local rules
+    if rules=$(iptables -w 3 -S UBIOS_INPUT_USER_HOOK 2>/dev/null); then
+        awk '
+            $1=="-A" && $2=="UBIOS_INPUT_USER_HOOK" && $3=="-i" &&
+            length($4)<=15 && $4~/^[A-Za-z0-9_.-]+$/ {
+                sub(/[[:space:]]+-m comment --comment ("[^"]*"|[^"[:space:]]+)/, "")
+                if (NF==6 && $5=="-j") {
+                    count[$4]++
+                    zone[$4]=$6
+                }
+            }
+            END {
+                for (dev in zone)
+                    if (count[dev]==1 && zone[dev]~/^UBIOS_(LAN|GUEST|CUSTOM[0-9]+)_LOCAL_USER$/)
+                        print "UCG_ZONE=" dev " " zone[dev]
+            }' <<< "$rules"
     fi
     lan_records | sed 's/^/UCG_LAN=/'
 }
@@ -585,7 +603,7 @@ check() {
             for u in "${ACTIVE[@]}"; do systemctl is-active --quiet "$u" || detail+=" · $u inactive"; done
         fi
         if [[ -z $detail ]]; then
-            if has_ag && [[ $C == "$D/current" && -f $D/panel.conf ]]; then
+            if has_ag && [[ $C == "$D/current" && -f $D/panel.conf && ${1:-} != retry-panel ]]; then
                 panel_ready || { echo 'HTTPS dashboard failed to start' >&2; return 1; }
             fi
             if has_ag; then log "AdGuard Home · DNS blocking verified over UDP and TCP · private dashboard HTTP 401"; fi
@@ -1088,6 +1106,22 @@ trial() {
     fi
     [[ -z $(ip route show) ]] || die 'Routes detected in temporary network'
     log 'Test complete without registration or LAN rules'
+}
+
+# An old dashboard may be in a restart loop after Teleport was enabled.
+# Retry only that service, only if the same access policy passes with the
+# incoming parser. The post-switch check always requires a working dashboard.
+panel_zone_retry() {
+    local error
+    [[ -s $D/panel.conf && -f $C/ui/panel_access.py && -f ./ui/panel_access.py ]] || return 1
+    systemctl is-active --quiet "$WEB.service" && return 1
+    systemctl is-active --quiet "$WEB.socket" || return 1
+    [[ $(systemctl show -p Result --value "$WEB.service") == exit-code ]] || return 1
+    cmp -s "$D/tls/panel.service" "$UNITS/$WEB.service" || return 1
+    cmp -s "$D/tls/panel.socket" "$UNITS/$WEB.socket" || return 1
+    error=$(python3 -EsB "$C/ui/panel_access.py" validate 2>&1) && return 1
+    [[ $error == 'HTTPS dashboard · Unknown local zone' ]] || return 1
+    python3 -EsB ./ui/panel_access.py validate
 }
 
 panel_ready() {
@@ -1962,7 +1996,7 @@ stage_binary() {
 
 deploy() {
     local key mode=$1 rel old='' seed snapshot baseline='' ts_before='' updated restart=@all
-    local vendor=${4:-} full_selection=$APPS save_ag=no prior6=''
+    local vendor=${4:-} full_selection=$APPS save_ag=no prior6='' panel_plan=''
     if [[ -n $vendor ]]; then
         [[ $mode == update && ( $vendor =~ ^(adguard|tailscale|both|netbird|adguard\+netbird|netbird\+tailscale|adguard\+netbird\+tailscale)$ ) && -n ${2:-} && -z ${3:-} ]] && marked ||
             die 'Invalid app update request'
@@ -2038,7 +2072,8 @@ deploy() {
         if [[ -z $vendor && $TEST = 0 && -f $C/updates.py ]] && command -v python3 >/dev/null; then
             restart=$(python3 -IB ./updates.py restart-scope)
             if [[ $restart == @none ]]; then
-                check
+                if has_ag && panel_zone_retry; then panel_plan=retry-panel; fi
+                check "$panel_plan"
                 log 'No app restart needed.'
             elif [[ $restart != @all ]]; then
                 log "Only these apps need a restart · $restart"
@@ -2143,6 +2178,10 @@ deploy() {
         refresh_dns_watcher "$restart" "$old"
         APPS=$full_selection
         parse_apps
+    fi
+    if [[ $panel_plan == retry-panel ]]; then
+        log 'Recovering the AdGuard dashboard after a firewall zone detection error.'
+        systemctl start "$WEB.service"
     fi
     check
     if [[ $mode == install && $TEST == 0 ]]; then wait_lists; fi

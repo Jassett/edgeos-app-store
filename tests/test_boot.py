@@ -134,7 +134,8 @@ ip() {
     printf '%s\n' 'default proto static\ nexthop via 10.1.0.1 dev eth0 weight 1\ nexthop via 10.2.0.1 dev eth1 weight 2' \
         '0.0.0.0/0 dev br5 table 8' '10.77.0.0/16 dev br0' '1: eth0 inet 10.1.0.2/24' \
         '2: eth1 inet 10.2.0.2/24' '3: br0 inet 10.77.0.1/16' '4: br4@eth2 inet 172.16.0.1/24' \
-        '5: br5 inet 10.4.0.1/24' '6: tun3 inet 10.5.0.1/24' '7: eth3 inet 203.0.113.1/28'
+        '5: br5 inet 10.4.0.1/24' '6: tun3 inet 10.5.0.1/24' '7: eth3 inet 203.0.113.1/28' \
+        '8: tlprt0 inet 10.6.0.1/24' '9: wt0 inet 10.7.0.1/24' '10: teleport0 inet 10.8.0.1/24'
     [[ $FAIL != yes ]]
 }
 '''
