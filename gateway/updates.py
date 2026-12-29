@@ -628,17 +628,106 @@ ZEROTIER_BETAS = {
 }
 
 
-def zerotier_owner(root):
+def beta_owner(root, label):
     """Keep the stop path independent of the beta archive and mutable settings."""
     token = root / 'instance'
     require(root.is_dir() and not root.is_symlink() and not root.stat().st_uid
             and stat.S_IMODE(root.stat().st_mode) == 0o700 and not token.is_symlink()
             and token.is_file() and not token.stat().st_uid and token.stat().st_nlink == 1
             and not (token.stat().st_mode & 0o077) and token.stat().st_size == 16,
-            'Cannot confirm ownership of the ZeroTier installation.')
+            f'Cannot confirm ownership of the {label} installation.')
     instance = token.read_text()
-    require(re.fullmatch('[0-9a-f]{16}', instance), 'Invalid ZeroTier service identifier.')
+    require(re.fullmatch('[0-9a-f]{16}', instance), f'Invalid {label} service identifier.')
     return instance
+
+
+TECHNITIUM_BETAS = {
+    '0.1.0-beta.1': '8869b5e6dc23ee0aa0a9d8a0ac78fe290581e3172a5a8ca92e6249b7c8e84d7b',
+}
+
+
+def technitium_beta(arch, model, action, *args):
+    from compat import beta_apps
+    app = beta_apps(arch, model).get('technitium')
+    root = D / 'beta-technitium'
+    suspend = action == 'suspend' and not args
+    require(suspend or (app and not REGISTRY.local and beta_enabled()),
+            'Enable beta releases on a supported UCG Fiber first.')
+    require((action in ('check','info','recover','suspend') and not args)
+            or (action in ('pause','resume','remove','discard') and len(args)==1
+                and re.fullmatch('[a-f0-9]{16}',args[0]))
+            or (action=='install' and 3<=len(args)<=18 and len(set(args[2:]))==len(args)-2
+                and all(re.fullmatch(r'[0-9.]{7,15}/[0-9]{2}',a) for a in args[2:])),
+            'Unknown Technitium operation or network selection.')
+    if not os.path.lexists(root):
+        occupied = any(os.path.lexists(D / k) for k in ('lan.json','scope','lan6.json','tsdns.json',
+                                                       'dns-previous','dns-accepted','ipv6-pending'))
+        if action == 'info':
+            print(json.dumps(dict(installed=False,occupied=occupied)))
+            return
+        require(action in ('check','install'), 'Choose Install in the Technitium beta menu.')
+        require(not occupied, 'AdGuard is managing port 53. Leave it active or pause its DNS rules first.')
+        info = beta_info(app)
+        if action == 'check' and not info:
+            print('{}')
+            return
+        require(info and TECHNITIUM_BETAS.get(info[0]) == info[1],
+                'No reviewed build matches this store. Check for a store update.')
+        version, digest, name, release = info
+        if action == 'check':
+            print(json.dumps(dict(version=version, digest=digest)))
+            return
+        require(args[:2] == (version,digest), 'The beta changed. Check again before installing.')
+        with tempfile.TemporaryDirectory(prefix='.uas-td.',dir=D) as tmp:
+            package = download_release(release,Path(tmp),name,maximum=256*1024)
+            require(beta_enabled() and not os.path.lexists(root) and sha(package)==digest,
+                    'Beta disabled or changed during download.')
+            sp.run([sys.executable,'-ISB',package,'install',*args[2:]],check=True)
+        return
+    require(action not in ('check','install'), 'Technitium is already installed.')
+    instance = beta_owner(root,'Technitium')
+
+    def reviewed(path):
+        return (not path.is_symlink() and path.is_file() and not path.stat().st_uid
+                and not (path.stat().st_mode & 0o022) and path.stat().st_nlink==1
+                and path.stat().st_size<=256*1024 and sha(path) in TECHNITIUM_BETAS.values())
+
+    # If the application copy is damaged, a second pinned copy remains
+    # available offline to stop the service and withdraw the exact DNS rules.
+    archive = root / 'adapter.zip'
+    rescue = root / 'recovery.zip'
+    valid = reviewed(archive)
+    if action=='info' and not (valid and reviewed(rescue) and sha(archive)==sha(rescue)):
+        print(json.dumps(dict(installed=True,damaged=True,instance=instance)))
+        return
+    if action in ('suspend','discard','remove','pause'):
+        if action=='discard':
+            require(args==(instance,), 'Reopen Technitium before deleting its data.')
+        if not valid:
+            archive = rescue
+            if not reviewed(archive):
+                # If both on-disk files were damaged while running, the verified
+                # supervisor has its own protected copy until the next reboot.
+                volatile = Path('/run')/('uas-td-safety-'+instance)
+                archive = volatile/'adapter.zip'
+                require(not volatile.is_symlink() and volatile.is_dir() and not volatile.stat().st_uid
+                        and stat.S_IMODE(volatile.stat().st_mode)==0o700 and reviewed(archive),
+                        'Check the Technitium recovery copy.')
+                # Stopping the service removes its runtime directory. Preserve
+                # one verified copy so a paused beta can still be removed.
+                with tempfile.TemporaryDirectory(dir=root) as temp:
+                    saved = Path(temp)/'recovery.zip'
+                    with saved.open('xb') as out:
+                        os.fchmod(out.fileno(),0o600)
+                        out.write(archive.read_bytes())
+                        out.flush()
+                        os.fsync(out.fileno())
+                    require(reviewed(saved), 'Could not verify the Technitium recovery archive.')
+                    os.replace(saved,rescue)
+                archive = rescue
+    else:
+        require(valid and reviewed(rescue) and sha(archive)==sha(rescue), 'Check the Technitium beta files.')
+    sp.run([sys.executable,'-ISB',archive,action,*args],check=True)
 
 
 def zerotier_suspend(root, instance):
@@ -704,7 +793,7 @@ def zerotier_beta(arch, model, action, *args):
             sp.run([sys.executable, '-ISB', package, 'install', args[2]], check=True)
         return
     require(action not in ('check','install'), 'ZeroTier is already installed.')
-    instance = zerotier_owner(root)
+    instance = beta_owner(root,'ZeroTier')
     if suspend or action == 'discard':
         require(suspend or args == (instance,), 'Reopen the ZeroTier menu before removing the beta.')
         zerotier_suspend(root, instance)
@@ -1038,6 +1127,8 @@ if __name__=='__main__':
             if entry:
                 print('Last manager check ·',time.strftime('%Y-%m-%d %H:%M:%S',time.localtime(entry['time'])),
                       '·',entry.get('summary','no details'))
+        elif sys.argv[1]=='beta-technitium':
+            technitium_beta(*sys.argv[2:])
         elif sys.argv[1]=='beta-zerotier':
             zerotier_beta(*sys.argv[2:])
         elif sys.argv[1] in ('beta-check','beta-run'):
@@ -1051,9 +1142,9 @@ if __name__=='__main__':
                       '·',entry.get('summary','no details'))
         else:check(*sys.argv[1:])
     except (OSError,ValueError,TypeError,KeyError,IndexError,AttributeError,RecursionError,sp.SubprocessError,tarfile.TarError,zipfile.BadZipFile) as err:
-        if sys.argv[1]=='beta-zerotier' and isinstance(err,sp.CalledProcessError):
+        if sys.argv[1] in ('beta-zerotier','beta-technitium') and isinstance(err,sp.CalledProcessError):
             sys.exit(1)
-        if sys.argv[1] in ('beta-check','beta-run','beta-zerotier'):
+        if sys.argv[1] in ('beta-check','beta-run','beta-zerotier','beta-technitium'):
             if isinstance(err,ValueError) and not isinstance(err,json.JSONDecodeError):
                 sys.exit('Beta stopped · '+str(err))
             sys.exit('Beta stopped. Check connectivity, available memory and service status.')

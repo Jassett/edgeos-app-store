@@ -59,6 +59,7 @@ Keep a management device on the list. Reserve its IP and test from both allowed 
 
 Run `unifistore` on a UCG Fiber. Choose **Preferences → Beta releases → Enable**. The beta store is off by default. Opening it installs nothing.
 
+- **[Technitium DNS](technitium.md)** filters selected LANs. Only one filter can manage port 53. Disabling betas restores native UniFi DNS and keeps the Technitium settings.
 - **[ZeroTier](zerotier.md)** joins a private network after you choose **Install beta**. LAN sharing starts off. Disabling betas pauses this member and keeps its identity. Enable betas again and choose **Resume** to reconnect.
 - **Store and installer → Run beta** opens a sample wizard with no network access for up to 15 minutes. It cannot change your gateway. This temporary session can finish after you disable betas.
 

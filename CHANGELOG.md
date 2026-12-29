@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.8.3](https://github.com/jcastro/unifi-app-store/releases/tag/v1.8.3) · 2026-12-29
+
+**Opt-in Technitium DNS beta for UCG Fiber**
+
+- Open **Preferences → Beta releases → Enable** to find Technitium DNS. Only an explicit install downloads the server. Existing AdGuard Home settings stay in place.
+- Choose trusted LANs for IPv4 and eligible IPv6 filtering. The supervisor checks blocked and allowed answers on UDP and TCP. It withdraws the affected redirects on failure and restores them after recovery.
+- Pause the resolver or turn off betas to return to native UniFi DNS while keeping the settings. Removal deletes the Technitium data.
+- Upgrade from **Maintenance → Check for store updates → Update**. [Requirements and limitations](https://github.com/jcastro/unifi-app-store/blob/v1.8.3/docs/technitium.md).
+
 ## [1.8.2](https://github.com/jcastro/unifi-app-store/releases/tag/v1.8.2) · 2026-12-29
 
 **AdGuard Home in the UniFi Debug Terminal**

@@ -38,6 +38,8 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: Wizard, catalog, settings, updates and recovery
         run: python3 -EB -m unittest discover -s tests -v
+      - name: Opt-in Technitium DNS adapter identity and isolation
+        run: python3 -IB ci/technitium_beta.py
       - name: Opt-in ZeroTier adapter identity and isolation
         run: python3 -IB ci/zerotier_beta.py
       - name: HTTPS dashboard · six clients on three isolated networks
@@ -82,7 +84,7 @@ jobs:
       - name: Changelog, version, links and screenshots
         run: |
           tag=""
-          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != zerotier-v* ]]; then tag="$GITHUB_REF_NAME"; fi
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != zerotier-v* && "$GITHUB_REF_NAME" != technitium-v* ]]; then tag="$GITHUB_REF_NAME"; fi
           python3 -IB ci/verify.py source --tag "$tag"
       - name: Reject incorrect versions, notes and assets
         run: |
@@ -96,7 +98,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if [[ "$GITHUB_REF_NAME" == zerotier-v* ]]; then
+          if [[ "$GITHUB_REF_NAME" == technitium-v* ]]; then
+            python3 -IB ci/technitium_beta.py --published "$GITHUB_REF_NAME"
+          elif [[ "$GITHUB_REF_NAME" == zerotier-v* ]]; then
             python3 -IB ci/zerotier_beta.py --published "$GITHUB_REF_NAME"
           else
             python3 -IB ci/verify.py release --tag "$GITHUB_REF_NAME"

@@ -15,7 +15,7 @@ Back up UniFi and [check compatibility](COMPATIBILITY.md) first. UniFi Network m
 **2.** Paste this command and press **Enter**.
 
 ```sh
-( installer=$(curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 https://raw.githubusercontent.com/jcastro/unifi-app-store/v1.8.2/install.sh) && bash -c "$installer" )
+( installer=$(curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 https://raw.githubusercontent.com/jcastro/unifi-app-store/v1.8.3/install.sh) && bash -c "$installer" )
 ```
 
 **3.** Choose an app, review its options and select **Continue → Install**.
@@ -59,7 +59,7 @@ Select an installed app to manage its settings or remove it.
 
 ## Update UniFi App Store
 
-The store and every installed app check for stable updates every 24 hours and install them automatically by default.
+By default, the store and installed stable apps check for updates every 24 hours and install them automatically.
 
 Reopen the menu from **Debug** or SSH on your gateway.
 
@@ -70,7 +70,7 @@ unifistore
 If the shortcut is unavailable, run `/data/ucg-fiber/current/open`.
 
 - **Turn updates on or off** — Choose **Preferences → Automatic updates → Enable** or **Disable**. One switch covers the store and all installed apps.
-- **Try a beta** on a UCG Fiber. Choose **Preferences → Beta releases → Enable**. The [beta store](docs/maintenance.md#try-a-beta) is separate. Automatic updates stay on stable releases.
+- **Try a beta** on a UCG Fiber. Choose **Preferences → Beta releases → Enable**. The [beta store](docs/maintenance.md#try-a-beta) includes [Technitium DNS](docs/technitium.md) and [ZeroTier](docs/zerotier.md). Betas are separate from automatic updates.
 - **Update now** — Choose **Maintenance → Check for store updates → Update**. StopLiga and Movistar update with the store. To update AdGuard Home, Tailscale or NetBird now, open the app and choose **Check for updates**.
 - **Coming from 1.7.7 or earlier with StopLiga or Movistar?** Run [Quick start](#quick-start) once and choose **Updates → Update and keep selected apps and data**. If the two old settings differed, enable automatic updates after upgrading.
 

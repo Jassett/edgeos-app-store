@@ -770,7 +770,7 @@ def dhcp_advice(ssh,scopes):
     return result
 
 
-def show_dhcp(ssh,scopes,*,review=False):
+def show_dhcp(ssh,scopes,*,review=False,app='AdGuard Home'):
     """An advisory only. Never interrupt setup when DHCP cannot be inspected."""
     if not scopes or ssh is None:return
     rows=dhcp_advice(ssh,scopes)
@@ -804,7 +804,7 @@ def show_dhcp(ssh,scopes,*,review=False):
         size=max(1,height-8)
         for start in range(0,len(lines),size):
             next_page()
-            heading('AdGuard Home','DHCP DNS')
+            heading(app,'DHCP DNS')
             note('Read-only check. Test DNS before changing any network.',tone='muted')
             for line,tone in lines[start:start+size]:note(line,tone=tone)
             if selector.menu_picker(['Continue'],1,{},ink) is None:break
@@ -2531,9 +2531,11 @@ def store_actions(facts,offline):
             items=[]
             for key,app in beta_apps(facts.arch,facts.model).items():
                 label=app.name
-                if key=='zerotier':
-                    if facts.zerotier_beta not in ('installed','available'):continue
-                    label+=' · '+facts.zerotier_beta.title()
+                if key in ('zerotier','technitium'):
+                    state=facts.technitium_beta if key=='technitium' else facts.zerotier_beta
+                    if state not in ('installed','available'):continue
+                    if key=='technitium':label+=' DNS'
+                    label+=' · '+state.title()
                 items.append((label,'beta-'+key,key))
             items.append(('Disable beta releases','betas',''))
         tools[':betas']=('Beta releases · '+('On' if items else 'Off'),items)
@@ -2832,13 +2834,169 @@ def zerotier_menu(ssh):
                 return
 
 
-def beta_menu(ssh,facts,action,key):
+def technitium_call(ssh,op,*args):
+    cmd=ucg.transport(ssh,[ucg.REMOTE,'beta-technitium',op,*args])
+    raw=sp.check_output(cmd,text=True,timeout=1400 if op=='install' else 180)
+    if len(raw)>8192:raise ValueError('Unexpected Technitium response.')
+    row=json.loads(raw)
+    if not isinstance(row,dict):raise ValueError('Invalid beta status.')
+    if op=='info' and row.get('installed') is False and type(row.get('occupied')) is bool:return row
+    if op in ('remove','discard') and row=={'installed':False}:return row
+    if (op=='info' and row.get('installed') is True and row.get('damaged') is True
+            and re.fullmatch('[a-f0-9]{16}',row['instance'])):return row
+    if op=='check' and not row:return row
+    if not re.fullmatch(r'0\.1\.[0-9]{1,4}-beta\.[1-9][0-9]{0,3}',row['version']):
+        raise ValueError('Unexpected Technitium beta version.')
+    if op=='check':
+        if not re.fullmatch('[a-f0-9]{64}',row['digest']):raise ValueError('Invalid package digest.')
+        return row
+    if (row.get('installed') is not True or row['state'] not in ('filtering','paused','offline','degraded')
+            or not re.fullmatch('[a-f0-9]{16}',row['revision'])
+            or not re.fullmatch('[a-f0-9]{64}',row['certificate'])
+            or row['ipv4State'] not in ('filtering','fallback','unknown')
+            or row['ipv6State'] not in ('filtering','fallback','unknown','partial','off')
+            or not isinstance(row['networks'],list) or not 1<=len(row['networks'])<=16
+            or not isinstance(row['ipv6'],list) or len(row['ipv6'])>len(row['networks'])
+            or (op=='install' and not re.fullmatch(r'[a-zA-Z0-9_-]{28}',row['password']))):
+        raise ValueError('Invalid Technitium settings.')
+    memory=row.get('memory')
+    if memory is not None and (not isinstance(memory,dict) or set(memory)!={'used','limit'}
+            or any(type(v) is not int or not 0<=v<=4096 for v in memory.values())
+            or not 0<memory['limit']<=384):
+        raise ValueError('Invalid Technitium memory reading.')
+    nets=[ucg.lan(a) for a in row['networks']]
+    ucg.validate_lans(nets)
+    row['networks']=[str(a) for a in nets]
+    if any(not isinstance(a,str) or '%' in a or str(ip.IPv6Interface(a))!=a
+           or ip.IPv6Interface(a).network.prefixlen!=64 for a in row['ipv6']):
+        raise ValueError('Invalid Technitium IPv6 network.')
+    return row
+
+
+def technitium_menu(ssh,facts,host):
+    status=technitium_call(ssh,'info')
+    if not status['installed']:
+        if status['occupied']:
+            note('AdGuard is managing DNS on port 53. Only one filter can control that port.',tone='gold')
+            note('To switch, open AdGuard Home → Remove DNS rules from port 53. Its settings are kept.')
+            note('Leave AdGuard active if you want to keep using it. Nothing changed.',tone='muted')
+            return
+        eligible=[a for a in panel_access.available(facts)
+                  if re.fullmatch(r'br(?:0|[1-9][0-9]{0,3})',facts.addresses[str(a)][0])]
+        primary=facts.resolve('auto',ip.IPv4Address(host))
+        if primary not in eligible:
+            note('Open the store from a directly connected, private UniFi LAN.',tone='gold')
+            return
+        note('Checking for a reviewed beta…',tone='muted')
+        info=technitium_call(ssh,'check')
+        if not info:
+            note('No compatible Technitium beta is available right now.',tone='gold')
+            return
+        choices=[primary,*[a for a in eligible if a!=primary]]
+        labels=[f'{a.network}  ·  {facts.addresses[str(a)][0]}' for a in choices]
+        labels[0]+='  ·  Dashboard'
+        while True:
+            next_page()
+            heading('Technitium DNS','NETWORKS')
+            note('Choose LANs to filter. Keep the dashboard LAN selected. Guest networks are excluded.')
+            picks=selector.network_picker(labels,ink,initial=[0])
+            if picks is None:return resume_menu()
+            if 0 in picks:break
+            note('Include network 1 to keep the dashboard accessible.',tone='gold')
+            actions('Back',None)
+        chosen=[choices[i] for i in sorted(picks)]
+        scopes=[f'{a}={a.network}' for a in chosen]
+        next_page()
+        heading('Technitium DNS','BETA · '+info['version'])
+        detail('Filter',', '.join(str(a.network) for a in chosen))
+        detail('HTTPS dashboard',f'https://{primary.ip}:15443/')
+        note('Download Technitium, its private .NET runtime and the network helper. Start with the StevenBlack hosts list.')
+        note('Only the first LAN can access the dashboard. Filtering covers IPv4 and eligible IPv6 LANs.')
+        note('UniFi keeps port 53. A failed check returns DNS to UniFi. DHCP stays unchanged.',tone='muted')
+        show_dhcp(ssh,scopes,review=True,app='Technitium DNS')
+        if not actions('Install beta',safe_default=True):
+            return resume_menu()
+        note('Verifying downloads and testing both DNS transports…',tone='muted')
+        status=technitium_call(ssh,'install',info['version'],info['digest'],*map(str,chosen))
+        next_page()
+        heading('Technitium DNS','SAVE YOUR LOGIN')
+        detail('Dashboard',f'https://{primary.ip}:15443/')
+        detail('Username','admin')
+        detail('Password',status.pop('password'))
+        note('Save this password now. It appears only once.',tone='gold')
+        note('Check the self-signed certificate before signing in.',tone='muted')
+        detail('SHA-256',status['certificate'])
+        if not actions('Continue',None):return resume_menu()
+    while True:
+        next_page()
+        if status.get('damaged'):
+            heading('Technitium DNS','CHECK BETA FILES',danger=True)
+            note('The local beta could not be verified and may still be running.',tone='gold')
+            note('Disable beta releases to pause it. Removing it also deletes all Technitium settings.')
+            if actions('Remove damaged beta',safe_default=True,danger=True):
+                technitium_call(ssh,'discard',status['instance'])
+                note('Technitium removed.',tone='green')
+            else:resume_menu()
+            return
+        state=status['state']
+        heading('Technitium DNS','BETA · '+status['version'])
+        detail('Status',{'filtering':'Filtering','paused':'Paused','offline':'Check service',
+                         'degraded':'Check DNS'}[state],tone='green' if state=='filtering' else 'gold')
+        if state in ('filtering','degraded'):
+            detail('Dashboard',f"https://{ucg.lan(status['networks'][0]).ip}:15443/")
+            detail('IPv4 DNS',status['ipv4State'].title())
+            detail('IPv6 DNS',status['ipv6State'].title() if status['ipv6'] else 'UniFi')
+        if state=='degraded':
+            note('UniFi handles networks on fallback. Verify the saved addresses and Any Address blocking.',tone='gold')
+        if state=='paused':note('DNS rules removed. Your Technitium data is saved.',tone='muted')
+        items=[('Refresh status','info'),('Networks and dashboard','details')]
+        if state in ('paused','offline','degraded'):items.append(('Resume and check DNS','resume'))
+        if state!='paused':items.append(('Pause and restore UniFi DNS','pause'))
+        items.extend([('Remove Technitium','remove'),('Back','back')])
+        pick=choice('Technitium settings',[label for label,_ in items],destructive={len(items)-1})
+        label,op=items[pick-1]
+        if op=='back':return resume_menu()
+        if op=='details':
+            next_page()
+            heading('Technitium DNS','SAVED NETWORKS')
+            nets=[ucg.lan(v) for v in status['networks']]
+            for net in nets:detail(str(net.network),str(net.ip))
+            for value in status['ipv6']:
+                net=ip.IPv6Interface(value)
+                detail(str(net.network),str(net.ip))
+            detail('Dashboard',f'https://{nets[0].ip}:15443/')
+            detail('Certificate SHA-256',status['certificate'])
+            if status.get('memory'):
+                memory=status['memory']
+                detail('Server memory',f"{memory['used']} MiB used · {memory['limit']} MiB limit")
+                note('Large lists can exceed this limit. Check DNS after adding lists.',tone='muted')
+            show_dhcp(ssh,[f'{a}={a.network}' for a in nets],app='Technitium DNS')
+            actions('Back',None)
+            continue
+        if op=='info':
+            status=technitium_call(ssh,'info')
+        else:
+            next_page()
+            heading('Technitium DNS',label,danger=op=='remove')
+            if op=='remove':note('Delete the resolver, private runtime, lists, account and settings.',tone='gold')
+            elif op=='pause':note('Withdraw the redirects before stopping the resolver. Settings are kept.')
+            else:note('Test the saved LANs and re-enable filtering after the DNS checks pass.')
+            if not actions(op.title(),safe_default=True,danger=op=='remove'):continue
+            status=technitium_call(ssh,op,status['revision'])
+        if not status.get('installed'):
+            note('Technitium removed.',tone='green')
+            return
+
+
+def beta_menu(ssh,facts,action,key,host=None):
     if ':betas' not in store_actions(facts,False):
         raise ValueError('Beta releases unavailable.')
     if action=='betas':
         enable=not facts.beta_releases
         heading('Beta releases','OFF' if enable else 'ON')
         note('Open the separate beta store.' if enable else 'Hide the beta store. Temporary previews can finish.')
+        if facts.technitium_beta=='installed' and not enable:
+            note('Technitium will pause and restore UniFi DNS. Resume it separately after re-enabling betas.',tone='gold')
         if facts.zerotier_beta=='installed' and not enable:
             note('ZeroTier will pause. Re-enable betas and choose Resume to reconnect.',tone='gold')
         note('Enabling betas installs nothing. Automatic updates stay on stable releases.',tone='muted')
@@ -2856,15 +3014,18 @@ def beta_menu(ssh,facts,action,key):
     app=beta_apps(facts.arch,facts.model).get(key)
     if not app or not facts.beta_releases:raise ValueError('Reopen the catalog and select an available beta.')
     heading(app.name,'BETA')
-    if key=='zerotier':
-        if facts.zerotier_beta not in ('installed','available'):
-            raise ValueError('Update the store before opening ZeroTier.')
-        try:return zerotier_menu(ssh)
+    if key in ('zerotier','technitium'):
+        state=facts.technitium_beta if key=='technitium' else facts.zerotier_beta
+        if state not in ('installed','available'):
+            raise ValueError('Update the store before opening '+app.name+'.')
+        try:
+            if key=='technitium':return technitium_menu(ssh,facts,host)
+            return zerotier_menu(ssh)
         except selector.BackRequested:
             resume_menu()
         except (ValueError,TypeError,KeyError,OSError,sp.SubprocessError) as exc:
             if isinstance(exc,sp.CalledProcessError) and exc.returncode==255:raise
-            note('Check the last message. Reopen ZeroTier to check the saved state.',tone='gold')
+            note('Check the last message. Reopen '+app.name+' to check the saved state.',tone='gold')
         return
     print(ink('  Checking for a compatible beta…','muted'),flush=True)
     try:
@@ -2903,7 +3064,7 @@ def maintenance(ssh,run,facts,host,offline=False,dns_setup=None):
     if act=='exit':return 'exit'
     if act=='add':return 'add:'+word
     next_page()
-    if act=='betas' or act.startswith('beta-'):return beta_menu(ssh,facts,act,word)
+    if act=='betas' or act.startswith('beta-'):return beta_menu(ssh,facts,act,word,host)
     if act.startswith('netbird-'):
         try:
             return netbird_menu(act,ssh,facts,host)
@@ -3089,6 +3250,8 @@ def maintenance(ssh,run,facts,host,offline=False,dns_setup=None):
         return
     if act=='purge':
         note('This permanently deletes the manager, all listed apps, settings and local keys.',tone='gold')
+        if facts.technitium_beta=='installed':
+            note('Technitium beta and its DNS settings will also be deleted. Back up the DNS server first.')
         if facts.zerotier_beta=='installed':
             note('ZeroTier beta and its local identity will also be deleted. Remove the member in Central.')
         if REGISTRY.has(facts.apps,'netbird'):
