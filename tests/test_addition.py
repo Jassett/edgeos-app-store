@@ -125,6 +125,8 @@ class Transaction(unittest.TestCase):
         (self.data/'owner').write_text('# ucg-fiber-tools v1\n')
         (self.data/'enabled').touch()
         (self.root/'units').mkdir()
+        self.runtime=self.root/'run'
+        self.runtime.mkdir()
         self.old=self.data/'rel.first'
         self.incoming=self.root/'incoming'
         self.current=self.data/'current'
@@ -168,11 +170,15 @@ class Transaction(unittest.TestCase):
         # Definitions only. Make all external operations local to this test.
         body=source.split('\ncase "${1:-}" in\n    trial|exercise|',1)[0]
         self.assertNotIn('\n    add) lock;',body)
+        # A concurrent installation may own recovery and IPv6 files on the host.
+        # Redirect both the shell constants and literal paths used during purge.
+        body='TEST_RUN=$1/run\n'+body.replace('/run/', '"${TEST_RUN}"/')
         body+='\n'+r"""
 D=$1/data
 C=$D/current
 UNITS=$1/units
 HOOK=$1/hook
+MENU_LINK=$1/unifistore
 ARCH=arm64
 MODE=$2
 preflight(){ :; }
@@ -230,9 +236,15 @@ sha256sum(){ command shasum -a 256 -c SHA256SUMS >/dev/null; }
         self.assertNotIn(updates.NAMES[app][0],files)
         self.assertFalse((self.data/('ts' if app=='tailscale' else 'agh')).exists())
         self.assertFalse((self.data/'pending').exists())
+        status=self.runtime/'ucgf-recovery.status'
+        status.touch()
+        retry=self.runtime/'ucgf-ipv6-tried'
+        retry.touch()
         result=self.execute('cleanup')
         self.assertEqual(result.returncode,0,result.stderr)
         self.assertFalse(self.data.exists())
+        self.assertFalse(status.exists())
+        self.assertTrue(retry.exists())  # No IPv6 configuration in this fixture.
 
     def test_adguard_then_tailscale(self):
         self.success('adguard')
