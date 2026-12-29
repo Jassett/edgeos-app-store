@@ -8,6 +8,8 @@
 | Connect to NetBird | [Choose a server and role](netbird.md) |
 | Set up Movistar TV or phone | [Configure or remove Triple VLAN](movistar.md) · Experimental |
 | Route affected IPs through my VPN | [Set up StopLiga](stopliga.md) |
+| Filter DNS with Technitium | [Technitium DNS](technitium.md) · Beta on UCG Fiber |
+| Join a private ZeroTier network | [ZeroTier](zerotier.md) · Beta on UCG Fiber |
 | Manage apps | [Add or remove apps](maintenance.md) · [Update](maintenance.md#update-the-manager) · [Restrict dashboard access](maintenance.md#change-dashboard-access) |
 | Fix a problem | [Recovery](recovery.md) · [What the installer changes](security.md) |
 
@@ -15,7 +17,7 @@
 
 ## Try it without a gateway
 
-Extract the [release ZIP](https://github.com/jcastro/unifi-app-store/releases/tag/v1.8.0). In that folder, run this with Python 3.9 or later installed.
+Extract the [latest release ZIP](https://github.com/jcastro/unifi-app-store/releases/latest). In that folder, run this with Python 3.9 or later installed.
 
 ```sh
 sh setup.sh --demo-wizard
@@ -30,7 +32,7 @@ Choose **1** for AdGuard Home, **2** for Tailscale, **3** for Movistar Triple VL
 | --- | --- |
 | Add Tailscale after AdGuard | `sh setup.sh --demo-menu adguard` |
 | Add AdGuard after Tailscale | `sh setup.sh --demo-menu tailscale` |
-| Manage AdGuard Home and Tailscale | `sh setup.sh --demo-menu` |
+| See the Fiber catalog with stable and beta apps | `sh setup.sh --demo-menu` |
 | Select dashboard clients | `sh setup.sh --demo-panel` |
 | Review the Movistar menu | `sh setup.sh --demo-menu movistar` |
 | Review the StopLiga menu | `sh setup.sh --demo-menu stopliga` |

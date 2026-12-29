@@ -37,8 +37,16 @@ def prefs(**kwargs):
               AdvertiseRoutes=None,Persist={'unrelated':'EXCLUDED'})
     return dict(safe,**kwargs)
 
+def isolate_routes(case):
+    tmp=TemporaryDirectory()
+    case.addCleanup(tmp.cleanup)
+    marker=patch.object(ts,'ROUTED',Path(tmp.name)/'routed.json')
+    marker.start()
+    case.addCleanup(marker.stop)
+
 class Settings(unittest.TestCase):
     def setUp(self):
+        isolate_routes(self)
         c=contextlib.redirect_stdout(io.StringIO())
         c.__enter__()
         self.addCleanup(c.__exit__,None,None,None)
@@ -587,6 +595,9 @@ class SharedDNS(unittest.TestCase):
 
 
 class GuidedTailscale(unittest.TestCase):
+    def setUp(self):
+        isolate_routes(self)
+
     def options(self,*keys):
         with patch.object(w.selector,'reserved_rows',4),patch.object(w.selector,'keyboard',return_value=contextlib.nullcontext(1)), \
              patch.object(w.selector,'read_command',side_effect=keys),contextlib.redirect_stdout(io.StringIO()) as out:

@@ -4,7 +4,7 @@
 
 ## Start
 
-1. Run `unifistore` and choose **Preferences → Beta releases → Enable → Technitium DNS**.
+1. Choose **Technitium DNS** in **Apps**. If this is your first app, confirm **Install store**.
 2. Select your LANs and choose **Install beta**. Start with one trusted network. Guest networks are excluded. The first network is required for the dashboard.
 3. Save the **admin** password shown once. Open the displayed HTTPS address on port **15443** from the first LAN. Compare the certificate fingerprint to the one in the menu before signing in.
 4. Test from a client. Its DNS server should be its own gateway on port **53**. Check any other servers advertised by DHCP or IPv6. Clients using a different resolver or encrypted DNS can bypass filtering.
@@ -21,9 +21,9 @@ IPv4 and eligible IPv6 networks are checked separately. Changed IPv6 prefixes st
 
 ## Pause or remove
 
-- **Pause and restore UniFi DNS** keeps the account and settings. Turning off betas also pauses the service. To restart, enable betas and choose **Resume and check DNS**.
+- **Pause and restore UniFi DNS** keeps the account and settings. To restart, choose **Resume and check DNS**.
 - **Remove Technitium** deletes the server, its private runtime and all its data. Export settings from the dashboard first. To switch back to AdGuard, re-enable port 53 in AdGuard after pausing or removing Technitium.
-- Remove this beta before rolling back to a store without Technitium support. Removing the last stable app also removes the store and its beta data.
+- Remove this beta before rolling back to a store without Technitium support. Removing other apps keeps your Technitium settings.
 
 ## Limits
 

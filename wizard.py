@@ -3,7 +3,7 @@
 from __future__ import annotations
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import hashlib
 import io
 from contextlib import redirect_stdout
@@ -22,7 +22,7 @@ import tempfile
 import textwrap
 import ucg
 
-from compat import OS_VERSION, NETWORK_VERSION, NETWORK_APPS, BUNDLED_VERSIONS, VENDORS, REGISTRY, Registry, LocalService, SAMPLE_SERVICE, BUILTINS, beta_apps
+from compat import OS_VERSION, NETWORK_VERSION, NETWORK_APPS, BUNDLED_VERSIONS, VENDORS, REGISTRY, Registry, LocalService, SAMPLE_SERVICE, BUILTINS, beta_apps, STORE_ONLY
 import selector
 
 
@@ -398,21 +398,41 @@ def stage(number, label):
         print('  '+lead+ink(line,'title'),flush=True)
 
 
-def catalog(registry=REGISTRY):
-    return selector.catalog(ink,registry.cards,registry=registry,single=True)
+def beta_cards(arch,model):
+    """Only installable apps have a catalog entry. Keep download asset names unchanged."""
+    return {key:replace(app,name='Technitium DNS') if key=='technitium' else app
+            for key,app in beta_apps(arch,model).items() if key in BETA_MENUS}
+
+
+def visible_betas(facts):
+    if facts.custom or facts.saved_only or REGISTRY.local or not facts.gateway_python:
+        return {}
+    cards=beta_cards(facts.arch,facts.model)
+    if not facts.existing:
+        return cards if facts.beta_catalog else {}
+    return {key:app for key,app in cards.items()
+            if getattr(facts,key+'_beta','') in ('available','installed')}
+
+
+def catalog(registry=REGISTRY,*,betas=None):
+    if not betas or registry.local:
+        return selector.catalog(ink,registry.cards,registry=registry,single=True)
+    return selector.catalog(ink,registry.cards+tuple(betas.values()),single=True,
+                            states={key:'Beta' for key in betas})
 
 
 def preview_catalog(large=False):
-    """Rehearse the same checkbox UI without looking for a gateway or credentials."""
+    """Preview a Fiber catalog without looking for a gateway or credentials."""
     from compat import APPLICATIONS, App
     brand('PREVIEW',preview=True)
-    apps=APPLICATIONS
+    betas=beta_cards('arm64','UCGFIBER')
+    apps=APPLICATIONS+tuple(betas.values())
     if large and len(apps)<20:
         note('Demo entries are examples. Try /vpn, n, p or / to show all.')
         apps+=tuple(App(f'demo{i}',f'Demo {i:02d}','Example','0.0',
                         'Sample app for exploring the catalog.')
                     for i in range(1,21-len(apps)))
-    names=selector.catalog(ink,apps,preview=True,single=True)
+    names=selector.catalog(ink,apps,preview=True,single=True,states={key:'Beta' for key in betas})
     if names:
         heading('Selected '+str(len(names))+' of '+str(len(apps)))
         for name in names:
@@ -875,7 +895,10 @@ def ts_summary(info, *, proposal=False):
     heading('Tailscale · '+label+' · '+(info['hostname'] or 'automatic name'))
     show_control(info,signing=proposal and info['state']=='NeedsLogin')
     detail('Allow incoming connections',yes(info['incoming']))
-    detail('Share local networks',', '.join(info['subnets']) or 'none')
+    detail('Share local networks',', '.join(n for n in info['subnets'] if n not in info.get('routed',{})) or 'none')
+    for subnet,path in info.get('routed',{}).items():
+        state=' · waiting for route' if subnet not in info['subnets'] else ''
+        detail('Routed network',subnet+' via '+path.split('@')[0]+state)
     detail('Offer internet access',yes(info['exit_node']))
     if info['protected']:
         note('UniFi DNS, routes and rules stay unchanged. Tailscale SSH is off.',tone='muted')
@@ -963,7 +986,11 @@ def status_summary(output, *, failed=False):
         rules=('· DNS rules verified on all selected networks' in report or
                '· DNS redirection verified for TCP and UDP' in report)
         ready='· AdGuard Home · DNS blocking verified over UDP and TCP · private dashboard HTTP 401' in report
-        if not ready or services.get('adguard',('active',))[0]!='active':
+        if any(' · AdGuard DNS blocking failed over ' in line for line in lines):
+            add('AdGuard','Check DNS protection and dns-healthcheck.test','error')
+        elif any(' · AdGuard dashboard HTTP ' in line for line in lines):
+            add('AdGuard','Check dashboard access','error')
+        elif not ready or services.get('adguard',('active',))[0]!='active':
             add('AdGuard','Check DNS and dashboard','error')
         elif rules and dns==('active','enabled'):
             add('AdGuard','Filtering DNS','green')
@@ -1162,9 +1189,22 @@ def control_options(info, *, custom=False):
     return dict(control_url=target,use_key=method==2)
 
 
+def routed_options(facts,info):
+    available=facts.routed_choices() if facts.routed_choices else {}
+    # Never silently move a saved network to a different next hop.
+    # An existing direct selection must never silently become a routed one.
+    return {**{n:p for n,p in available.items() if n not in info['subnets']},**info.get('routed',{})}
+
+def routed_selection(settings,paths):
+    selected={n:paths[n] for n in settings['subnets'] if n in paths}
+    settings.pop('routed',None)
+    if selected:settings['routed']=selected
+    return settings
+
 def sharing_options(facts, info, *, installing=False):
     """Edit a proposal locally. No node or account changes before confirmation."""
-    routes = set(info['subnets'])
+    paths=routed_options(facts,info)
+    routes = set(info['subnets']) | set(info.get('routed',{}))
     labels = {}
     for addr in eligible_lans(facts):
         net = str(addr.network)
@@ -1175,6 +1215,8 @@ def sharing_options(facts, info, *, installing=False):
         kind = {'GUEST':'Guest','LAN':'LAN'}.get(zone,'Local')
         labels.setdefault(net, []).append(f'{net}  ·  {kind}  ·  router {addr.ip}')
     nets = {k:v[0] for k,v in labels.items() if len(v)==1}
+    for net,via in sorted(paths.items()):
+        nets[net]=f"{net}  via {via.split('@')[0]}"
     for net in sorted(routes):
         nets.setdefault(net,net+'  ·  saved, check LAN')
     name = info['hostname'] or 'unifi-gateway'
@@ -1191,8 +1233,12 @@ def sharing_options(facts, info, *, installing=False):
             rows.append(('link',link,'Link my account','Sign in after installation. Turn off to sign in later.'))
         if link:
             for net,label in nets.items():
-                rows.append((net,net in routes,'Share '+label,
-                    'Access devices on this LAN from outside home. Only share networks you trust.'))
+                if net in paths:
+                    help_text=('Waiting for the original route. Uncheck to forget it.'
+                               if net in info.get('routed',{}) and net not in info['subnets']
+                               else 'Behind another router. Sharing pauses if this route disappears and resumes when it returns.')
+                else:help_text='Access devices on this LAN from outside home. Only share networks you trust.'
+                rows.append((net,net in routes,'Share '+label,help_text))
             rows.extend([
                 ('exit',internet,'Exit node','Let authorized devices browse the internet through this router.'),
                 ('incoming',required or incoming,'Incoming connections'+(' · required' if required else ''),
@@ -1265,7 +1311,7 @@ def sharing_options(facts, info, *, installing=False):
             next_page()
             selected=dict(info,hostname=name,subnets=sorted(routes),exit_node=internet,incoming=required or incoming)
             for key in ('control_url','use_key'):selected.pop(key,None)
-            return dict(selected,**control)
+            return routed_selection(dict(selected,**control),paths)
         else:
             warning='Select Continue with Enter to review your settings.'
 
@@ -1301,14 +1347,18 @@ def approval_check(run, wanted):
         if not actual['protected']:
             note('External settings detected. Check DNS, routes and SSH before continuing.',tone='gold')
             pending=True
-        if any(actual[k]!=wanted[k] for k in ('hostname','incoming','exit_node')) or set(actual['subnets'])!=set(wanted['subnets']):
+        expected=set(wanted['subnets'])|set(wanted.get('routed',{}))
+        saved=set(actual['subnets'])|set(actual.get('routed',{}))
+        if (any(actual[k]!=wanted[k] for k in ('hostname','incoming','exit_node')) or saved!=expected
+                or actual.get('routed')!=wanted.get('routed')):
             note('Saved options differ. Check Tailscale → Configure account, subnets and exit node.',tone='gold')
             pending=True
         detail('Incoming connections','on' if actual['incoming'] else 'off')
         missing=[]
-        for net in sorted(set(wanted['subnets'])|set(actual['subnets'])):
+        for net in sorted(expected|saved):
             if net not in actual['subnets']:
-                state='not advertised'
+                state='waiting for original route' if net in actual.get('routed',{}) else 'not advertised'
+                pending=True
             elif online and net in result['primary']:
                 state='active · primary'
             else:
@@ -1350,17 +1400,23 @@ def ts_proposal(facts,host,info,new):
     incoming=yn('Allow incoming Tailscale connections?',info['incoming'])
     selected=[]
     exit_node=False
+    paths=routed_options(facts,info)
+    previous=set(info['subnets'])|set(info.get('routed',{}))
     if incoming:
-        if yn('Share any local networks with Tailscale?',bool(info['subnets'])):
+        if yn('Share networks with Tailscale?',bool(previous)):
             nets=networks(facts,host)
             describe(facts,nets)
-            current=[str(i+1) for i,a in enumerate(nets) if str(a.network) in info['subnets']]
-            default=','.join(current) if len(current)==len(info['subnets']) else ''
+            nets=list(nets)
+            for net,via in sorted(paths.items()):
+                nets.append(ip.IPv4Interface(net))
+                print(f"  {len(nets)}  {net} via {via.split('@')[0]}")
+            current=[str(i+1) for i,a in enumerate(nets) if str(a.network) in previous]
+            default=','.join(current) if len(current)==len(previous) else ''
             selected=ask_valid('Network numbers separated by commas or 0 for none',default or '0',
                                lambda raw:share_selection(raw,nets))
         exit_node=yn('Offer the gateway as an exit node?',info['exit_node'])
     wanted=dict(info,hostname=name,subnets=selected,exit_node=exit_node,incoming=incoming)
-    return confirm_sharing(wanted,info,new)
+    return confirm_sharing(routed_selection(wanted,paths),info,new)
 
 
 def confirm_sharing(wanted,info,new):
@@ -1371,7 +1427,7 @@ def confirm_sharing(wanted,info,new):
     if not new and wanted==info:
         print('These settings already match.')
         return
-    if info['subnets'] or info['exit_node']:
+    if info['subnets'] or info.get('routed') or info['exit_node']:
         note('This replaces all current advertisements and withdraws any routes you omit.',tone='gold')
     if selected or exit_node:
         note('Check permissions, overlapping networks and Site Magic. Auto-approval can activate routes immediately.',tone='gold')
@@ -1418,6 +1474,7 @@ def apply_ts_proposal(run,facts,wanted,new):
     if incoming:options.append('--allow-incoming')
     if exit_node:options.append('--exit-node')
     for subnet in selected:options+=['--subnet',subnet]
+    for subnet,path in wanted.get('routed',{}).items():options+=['--via',subnet+'='+path]
     if not (new and headscale(wanted) and not (incoming or selected or exit_node)):
         run('ts-options',*options)
     if selector.reserved_rows:
@@ -1559,7 +1616,9 @@ class TailscaleStep:
         if self.advanced:
             show_control(self.advanced,signing=True)
             detail('Incoming connections','yes' if self.advanced['incoming'] else 'no')
-            detail('Networks',', '.join(self.advanced['subnets']) or 'none')
+            paths=self.advanced.get('routed',{})
+            detail('Networks',', '.join(n+(' via '+paths[n].split('@')[0] if n in paths else '')
+                                        for n in self.advanced['subnets']) or 'none')
             detail('Exit node' if selector.reserved_rows else 'Internet access','yes' if self.advanced['exit_node'] else 'no')
             if self.advanced['subnets'] or self.advanced['exit_node']:
                 note('Sharing enables incoming connections. Auto-approved routes can go live at sign-in.',tone='gold')
@@ -2102,7 +2161,7 @@ class Setup:
         if 'stopliga' in self.steps:
             note('Install starts policy sync.',tone='gold')
         if updates and not self.registry.local:
-            note('Automatic updates · On for the store and all apps · Every 24 hours',tone='muted')
+            note('Automatic updates · On for the store and stable apps · Every 24 hours',tone='muted')
         if preview:note('Preview only. Nothing will be downloaded or installed.',tone='gold')
         return actions('Install')
 
@@ -2182,7 +2241,7 @@ def tailscale(run,facts,host,existing=False):
         return
     if info['state']=='Stopped':
         if info['protected'] and yn('Resume Tailscale with these settings?'):
-            if info['exit_node'] or info['subnets']:
+            if info['exit_node'] or info['subnets'] or info.get('routed'):
                 if not actions('Advertise',safe_default=True):return
             run('ts-resume')
         return
@@ -2491,6 +2550,10 @@ APP_ACTIONS={'adguard':adguard_actions,'tailscale':tailscale_actions,'movistar':
              'stopliga':stopliga_actions,'netbird':netbird_actions}
 
 
+def installed_betas(facts):
+    return any(getattr(facts,key+'_beta','')=='installed' for key in BETA_MENUS)
+
+
 def app_actions(key,facts,can_activate):
     installed=REGISTRY.members(facts.apps)
     if key not in installed:
@@ -2508,7 +2571,7 @@ def app_actions(key,facts,can_activate):
     if not facts.custom:
         if facts.app_update and key in VENDORS and not facts.legacy_filter:
             items.append(('Check for updates','app-update',key))
-        if len(installed)==1:
+        if len(installed)==1 and not installed_betas(facts):
             items.append(('Delete '+REGISTRY.labels[key]+' and the manager','purge','DELETE'))
         elif getattr(facts,'remove_one',False):
             items.append(('Delete '+REGISTRY.labels[key]+' and its data','remove-app',key))
@@ -2516,7 +2579,13 @@ def app_actions(key,facts,can_activate):
 
 
 def store_actions(facts,offline):
-    if facts.saved_only:return {':exit':('Exit',None)}
+    if facts.saved_only:
+        tools={}
+        if facts.apps==STORE_ONLY:
+            tools[':maintenance']=('Maintenance',[('Restore the store','repair','REPAIR'),
+                                                  ('Delete the store and all saved data','purge','DELETE')])
+        tools[':exit']=('Exit',None)
+        return tools
     tools={}
     maintenance=[]
     if not facts.custom:
@@ -2541,22 +2610,6 @@ def store_actions(facts,offline):
     if not facts.custom:
         maintenance.extend([('Roll back to the previous version','rollback','ROLLBACK'),
                             ('Uninstall…','removal','')])
-    if (not facts.custom and not REGISTRY.local and facts.beta_releases is not None
-            and beta_apps(facts.arch,facts.model)):
-        # A separate menu keeps preview IDs out of the installation selector.
-        items=None
-        if facts.beta_releases:
-            items=[]
-            for key,app in beta_apps(facts.arch,facts.model).items():
-                label=app.name
-                if key in ('zerotier','technitium'):
-                    state=facts.technitium_beta if key=='technitium' else facts.zerotier_beta
-                    if state not in ('installed','available'):continue
-                    if key=='technitium':label+=' DNS'
-                    label+=' · '+state.title()
-                items.append((label,'beta-'+key,key))
-            items.append(('Disable beta releases','betas',''))
-        tools[':betas']=('Beta releases · '+('On' if items else 'Off'),items)
     tools[':status']=('Status and diagnostics',None)
     tools[':maintenance']=('Maintenance',maintenance)
     tools[':exit']=('Exit',None)
@@ -2571,7 +2624,10 @@ def maintenance_choice(facts,offline,can_activate):
     states={key:(present if key in installed else 'Available' if key in available else 'Unavailable')
             for key in REGISTRY.keys}
     tools=store_actions(facts,offline)
-    cards=REGISTRY.cards
+    betas=visible_betas(facts)
+    cards=REGISTRY.cards+tuple(betas.values())
+    for key in betas:
+        states[key]='Beta · Installed' if getattr(facts,key+'_beta')=='installed' else 'Beta'
     position=_position.get() or MenuPosition()
     focus,action=position.focus,position.action
     uninstall=position.uninstall_choice
@@ -2594,6 +2650,8 @@ def maintenance_choice(facts,offline,can_activate):
             if focus is None:return ('Exit','exit','')
         nested=False
         position.focus,position.action=focus,''
+        if focus in betas:
+            return (betas[focus].name,'beta-'+focus,focus)
         if focus in available:
             return ('Install '+REGISTRY.labels[focus],'add',focus)
         if focus in tools:
@@ -2607,9 +2665,6 @@ def maintenance_choice(facts,offline,can_activate):
             heading('Saved data','SERVICES REMOVED')
             note('Restore or delete the entire saved installation. This affects all listed apps.',tone='gold')
             title=REGISTRY.label(facts.apps)
-        if focus==':betas':
-            title='Beta store'
-            note('Separate from stable apps and automatic updates.',tone='muted')
         if focus==':updates' and not REGISTRY.local:
             note('Update the store first to use one schedule for all apps.',tone='muted')
         if focus=='netbird':
@@ -2792,7 +2847,7 @@ def zerotier_menu(ssh):
         if status.get('damaged'):
             heading('ZeroTier','CHECK BETA FILES',danger=True)
             note('The saved beta could not be verified and may still be running.',tone='gold')
-            note('Disable beta releases to stop it and keep your files. Removing it also deletes its identity.')
+            note('Removing ZeroTier also deletes its identity. Other apps keep their settings.')
             if actions('Remove damaged beta',safe_default=True,danger=True):
                 zerotier_call(ssh,'discard',status['instance'])
                 note('ZeroTier removed. Remove the old member and its managed route in Central.',tone='green')
@@ -2831,7 +2886,7 @@ def zerotier_menu(ssh):
         if op=='info':
             status=zerotier_call(ssh,'info')
             if not status['installed']:
-                note('ZeroTier has been removed. Reopen the beta store.')
+                note('ZeroTier has been removed. Reopen it from Apps.')
                 return
         elif op=='allow':
             try:status=zerotier_access(ssh,status)
@@ -2950,7 +3005,7 @@ def technitium_menu(ssh,facts,host):
         if status.get('damaged'):
             heading('Technitium DNS','CHECK BETA FILES',danger=True)
             note('The local beta could not be verified and may still be running.',tone='gold')
-            note('Disable beta releases to pause it. Removing it also deletes all Technitium settings.')
+            note('Removing Technitium also deletes its DNS settings. Other apps keep their settings.')
             if actions('Remove damaged beta',safe_default=True,danger=True):
                 technitium_call(ssh,'discard',status['instance'])
                 note('Technitium removed.',tone='green')
@@ -3006,75 +3061,51 @@ def technitium_menu(ssh,facts,host):
             return
 
 
+BETA_MENUS={
+    'technitium':lambda ssh,facts,host:technitium_menu(ssh,facts,host),
+    'zerotier':lambda ssh,facts,host:zerotier_menu(ssh),
+}
+
+
 def beta_menu(ssh,facts,action,key,host=None):
-    if ':betas' not in store_actions(facts,False):
-        raise ValueError('Beta releases unavailable.')
-    if action=='betas':
-        enable=not facts.beta_releases
-        heading('Beta releases','OFF' if enable else 'ON')
-        note('Open the separate beta store.' if enable else 'Hide the beta store. Temporary previews can finish.')
-        if facts.technitium_beta=='installed' and not enable:
-            note('Technitium will pause and restore UniFi DNS. Resume it separately after re-enabling betas.',tone='gold')
-        if facts.zerotier_beta=='installed' and not enable:
-            note('ZeroTier will pause. Re-enable betas and choose Resume to reconnect.',tone='gold')
-        note('Enabling betas installs nothing. Automatic updates stay on stable releases.',tone='muted')
-        if actions('Enable' if enable else 'Disable',safe_default=True):
-            print(ink('  Saving preference…','muted'),flush=True)
-            try:
-                ucg.execute(ssh,'beta-on' if enable else 'beta-off')
-                if enable and _position.get():_position.get().action='beta-store'
-            except sp.CalledProcessError as exc:
-                if exc.returncode==255:raise
-                note('Could not change beta releases. Check Preferences and try again.',tone='error')
-                return
-        resume_menu()
-        return
-    app=beta_apps(facts.arch,facts.model).get(key)
-    if not app or not facts.beta_releases:raise ValueError('Reopen the catalog and select an available beta.')
+    app=visible_betas(facts).get(key)
+    if not app or not facts.existing or action!='beta-'+key:
+        raise ValueError('Reopen the catalog and select an available app.')
     heading(app.name,'BETA')
-    if key in ('zerotier','technitium'):
-        state=facts.technitium_beta if key=='technitium' else facts.zerotier_beta
-        if state not in ('installed','available'):
-            raise ValueError('Update the store before opening '+app.name+'.')
-        try:
-            if key=='technitium':return technitium_menu(ssh,facts,host)
-            return zerotier_menu(ssh)
-        except selector.BackRequested:
-            resume_menu()
-        except (ValueError,TypeError,KeyError,OSError,sp.SubprocessError) as exc:
-            if isinstance(exc,sp.CalledProcessError) and exc.returncode==255:raise
-            note('Check the last message. Reopen '+app.name+' to check the saved state.',tone='gold')
+    if not facts.beta_catalog:
+        note('Update the store first, then reopen '+app.name+' from Apps.',tone='gold')
         return
-    print(ink('  Checking for a compatible beta…','muted'),flush=True)
     try:
-        info=sp.check_output(ucg.transport(ssh,[ucg.REMOTE,'beta-check',key]),text=True,timeout=100).strip()
-        if info=='none':
-            note('No compatible beta is available right now.',tone='gold')
-            return
-        release,digest=info.split()
-        if not (re.fullmatch(re.escape(app.version)+r'\.(?:0|[1-9][0-9]{0,3})-beta\.[1-9][0-9]{0,3}',release)
-                and re.fullmatch('[a-f0-9]{64}',digest)):
-            raise ValueError('Invalid beta details.')
-    except (ValueError,OSError,sp.SubprocessError) as exc:
-        if isinstance(exc,sp.CalledProcessError) and exc.returncode==255:raise
-        note('Could not verify a beta. Check your connection and try again.',tone='gold')
-        return
-    detail('Version',release)
-    note(app.description)
-    note('Keep this terminal open. Test builds may be unstable.',tone='gold')
-    if not actions('Run beta',safe_default=True):
+        return BETA_MENUS[key](ssh,facts,host)
+    except selector.BackRequested:
         resume_menu()
-        return
+    except (ValueError,TypeError,KeyError,OSError,sp.SubprocessError) as exc:
+        if isinstance(exc,sp.CalledProcessError) and exc.returncode==255:raise
+        note('Check the last message. Reopen '+app.name+' to check the saved state.',tone='gold')
+
+
+def first_beta(ssh,run,facts,key,host):
+    """Set up the store without choosing an unrelated app or installing a beta silently."""
+    app=visible_betas(facts).get(key)
+    if facts.existing or not app:
+        raise SetupBlocked('This beta requires a supported UCG Fiber with systemd 247 or later.')
     next_page()
-    print('  Verifying the beta download…',flush=True)
-    # Request a remote terminal only here. Setup keys stay in the preview TTY.
-    terminal=[ssh[0],'-t',*ssh[1:]] if ssh else ssh
-    try:ucg.execute(terminal,'beta-run',(key,release,digest))
-    except sp.CalledProcessError as exc:
-        if exc.returncode==255:raise
-        note('Beta stopped. Check the message above before retrying.',tone='gold')
-        return
-    note('Beta session ended. No app was installed.',tone='green')
+    heading(app.name,'BETA')
+    note('Install the store first. You can then review and confirm '+app.name+' separately.')
+    note('The store checks for stable updates daily. Beta apps stay manual.',tone='muted')
+    if not actions('Install store',safe_default=True):
+        resume_menu()
+        return 'again'
+    run('install')
+    after=run('doctor')
+    if not after.existing or after.apps!=STORE_ONLY or key not in visible_betas(after):
+        note('Reopen the store and check the installation before continuing.',tone='gold')
+        return 'again'
+    ensure_link(facts,after)
+    if _position.get():_position.get().focus=key
+    next_page()
+    beta_menu(ssh,after,'beta-'+key,key,host)
+    return 'again'
 
 
 def maintenance(ssh,run,facts,host,offline=False,dns_setup=None):
@@ -3082,7 +3113,7 @@ def maintenance(ssh,run,facts,host,offline=False,dns_setup=None):
     if act=='exit':return 'exit'
     if act=='add':return 'add:'+word
     next_page()
-    if act=='betas' or act.startswith('beta-'):return beta_menu(ssh,facts,act,word,host)
+    if act.startswith('beta-'):return beta_menu(ssh,facts,act,word,host)
     if act.startswith('netbird-'):
         try:
             return netbird_menu(act,ssh,facts,host)
@@ -3176,7 +3207,7 @@ def maintenance(ssh,run,facts,host,offline=False,dns_setup=None):
             raise ValueError('Update the store first.')
         enable=not facts.automatic
         heading('Automatic updates','OFF' if enable else 'ON')
-        note('Update the store and every installed app every 24 hours. Stable releases only.')
+        note('Update the store and stable apps every 24 hours. Beta apps stay manual.')
         if facts.app_auto!=facts.manager_auto:
             note('The old settings differ. Updates are off until you enable them.',tone='gold')
         if enable:note('Updates may restart services briefly.',tone='muted')
@@ -3251,7 +3282,8 @@ def maintenance(ssh,run,facts,host,offline=False,dns_setup=None):
         note('Services may restart. Use a local console and wait for the operation to finish.',tone='gold')
     if act=='remove-app':
         key=word
-        if key not in REGISTRY.members(facts.apps) or len(REGISTRY.members(facts.apps))<2:
+        installed=REGISTRY.members(facts.apps)
+        if key not in installed or (len(installed)<2 and not installed_betas(facts)):
             raise ValueError('App selection changed. Open the catalog again.')
         note('Deletes its active data and disables rollback. Separate backups are kept.',tone='gold')
         if key=='netbird':
@@ -3331,8 +3363,11 @@ def wizard(host,port,apps,ssh):
         if not apps:return 'exit' if result=='exit' else 'again'
         note('Existing apps keep their settings and update schedule.')
     elif apps is None:
-        apps=catalog()
+        apps=catalog(betas=visible_betas(facts))
         if apps is None:return
+        if apps in BETA_MENUS:
+            key,apps=apps,STORE_ONLY
+            return first_beta(ssh,run,facts,key,host)
         facts=run('doctor')
         if facts.existing:raise ValueError('Installation changed. Reopen the menu.')
     plan=configure(apps,facts,host,ssh=ssh)
@@ -3383,7 +3418,8 @@ def main(argv=None):
         if args in (['--demo-menu'],['--demo-menu','adguard'],['--demo-menu','tailscale'],['--demo-menu','movistar'],['--demo-menu','stopliga'],['--demo-menu','netbird']):
             brand('PREVIEW',preview=True)
             profile=args[1] if len(args)>1 else 'both'
-            demo=ucg.Facts('arm64',{},set(),True,apps=profile,updates=True,ts_options=True,panel_access=True,can_add=True)
+            demo=ucg.Facts('arm64',{},set(),True,apps=profile,updates=True,ts_options=True,panel_access=True,can_add=True,
+                           model='UCGFIBER',beta_catalog=True,technitium_beta='available',zerotier_beta='installed')
             demo.unified_updates=demo.manager_updates=True
             demo.manager_auto=demo.app_auto=True
             demo.remove_one=demo.app_update=True

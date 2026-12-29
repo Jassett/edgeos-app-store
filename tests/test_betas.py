@@ -1,4 +1,4 @@
-"""Opt-in temporary apps must not become store installs or scheduled updates."""
+"""One app catalog keeps beta downloads out of stable installs and scheduled updates."""
 from contextlib import redirect_stdout
 from dataclasses import replace
 import hashlib
@@ -32,70 +32,96 @@ def release(number=NUMBER,key='store',product='App-Store'):
     return dict(tag_name=tag, prerelease=True, draft=False, assets=assets)
 
 
-def gateway(flag='0'):
+def gateway(flag='1'):
     return compat.Facts.parse('UCG_MODEL=UCGFIBER\nUCG_ARCH=arm64\nUCG_EXISTS=1\nUCG_BUSY=\n'
                               'UCG_OS=6.0.19\nUCG_NETWORK=11.1.65\nUCG_UNIFIED_UPDATES=1\n'
                               'UCG_MANAGER_AUTO=1\nUCG_APP_AUTO=1\nUCG_CAN_ADD=1\n'
-                              +('UCG_BETA_RELEASES='+flag if flag is not None else ''))
+                              'UCG_TECHNITIUM_BETA=0\nUCG_ZEROTIER_BETA=1\n'
+                              +('UCG_BETA_CATALOG='+flag if flag is not None else ''))
 
 
 class Catalog(unittest.TestCase):
-    def test_opt_in_and_supported_model(self):
-        facts = gateway()
-        self.assertEqual(w.store_actions(facts,True)[':betas'][0],'Beta releases · Off')
-        for other in (gateway(None),gateway('1\nUCG_BETA_RELEASES=0'),gateway('unknown'),
-                      replace(facts,arch='arm'),replace(facts,model='UX7'),
-                      replace(facts,custom=True),replace(facts,saved_only=True)):
-            self.assertNotIn(':betas',w.store_actions(other,True))
-        self.assertIn('netbird',compat.REGISTRY.keys)
-        self.assertNotIn('netbird',compat.BETA_APPS)
+    def test_one_catalog_with_unchanged_stable_ids_and_no_preview(self):
+        facts=gateway()
+        with (w.navigation(),patch.object(w.selector,'catalog',side_effect=['zerotier','technitium',None]) as pick,
+              patch.object(w,'choice') as choose,patch.object(sp,'check_output') as remote,
+              redirect_stdout(io.StringIO())):
+            for key in ('zerotier','technitium'):
+                self.assertEqual(w.maintenance_choice(facts,True,False)[1:],('beta-'+key,key))
+            self.assertEqual(w.maintenance_choice(facts,True,False)[1],'exit')
+            choose.assert_not_called()
+            remote.assert_not_called()
+        self.assertEqual([call.kwargs['initial'] for call in pick.call_args_list][1:],['zerotier','technitium'])
+        self.assertEqual([app.key for app in pick.call_args.args[1]],[*compat.REGISTRY.keys,'technitium','zerotier'])
+        options=pick.call_args.kwargs
+        self.assertEqual(options['states']['technitium'],'Beta')
+        self.assertEqual(options['states']['zerotier'],'Beta · Installed')
+        self.assertEqual(options['tools'][':automatic'],'Automatic updates · On')
+        self.assertNotIn(':betas',options['tools'])
         self.assertIn('netbird',w.available_apps(facts))
+        self.assertFalse(set(w.BETA_MENUS).intersection(w.available_apps(facts)))
 
-    def test_two_catalogs_keep_stable_numbers_and_return_to_betas(self):
-        for flag,selection,action in [('0',0,'betas'),('1',1,'beta-store'),('1',2,'betas')]:
-            facts = gateway(flag)
-            with self.subTest(flag=flag,selection=selection), w.navigation(), \
-                    patch.object(w.selector,'catalog',return_value=':betas') as catalog, \
-                    patch.object(w,'choice',return_value=selection) as choose, \
-                    patch.object(sp,'check_output') as remote, redirect_stdout(io.StringIO()):
-                self.assertEqual(w.maintenance_choice(facts,True,False)[1],action)
-                remote.assert_not_called()
-                self.assertEqual(catalog.call_args.args[1],compat.REGISTRY.cards)
-                self.assertEqual(set(catalog.call_args.kwargs['states']),set(compat.REGISTRY.keys))
-                self.assertTrue(facts.automatic)
-                self.assertEqual(catalog.call_args.kwargs['tools'][':automatic'],'Automatic updates · On')
-                if flag=='1':
-                    self.assertEqual(choose.call_args.args,('Beta store',
-                        ['Store and installer','Disable beta releases','Back']))
-                    if selection<2:
-                        choose.return_value=3
-                        catalog.return_value=None
-                        self.assertEqual(w.maintenance_choice(facts,True,False)[1],'exit')
-                        self.assertEqual(choose.call_args.kwargs['default'],selection)
-                else:choose.assert_not_called()
+    def test_beta_search_names_shortcuts_and_narrow_terminal(self):
+        facts=gateway()
+        for typed,expected in [('6','technitium'),('7','zerotier'),('Technitium DNS','technitium'),('ZeroTier','zerotier')]:
+            with patch('builtins.input',side_effect=['/beta',typed]),redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(w.maintenance_choice(facts,False,False)[2],expected)
+                self.assertNotIn('Beta releases',out.getvalue())
+                self.assertNotIn('Store and installer',out.getvalue())
+        picker=w.selector.Selection(compat.BUILTINS+tuple(w.visible_betas(facts).values()),compat.BUNDLES)
+        picker.single=True
+        picker.states={'technitium':'Beta · Installed','zerotier':'Beta'}
+        picker.update('/beta',10)
+        self.assertEqual(picker.matches(),['technitium','zerotier'])
+        for width in (28,32,40,52,80,120):
+            rows,_=w.selector.draw(picker,lambda text,tone:text,True,width,22,'')
+            for name in ('Technitium','ZeroTier'):
+                row=next(row for row in rows if name in row)
+                self.assertLessEqual(len(row),width)
+                self.assertIn('Beta',row)
+                if name=='Technitium':self.assertRegex(row,'Installed|✓')
 
-    def test_switch_and_cancel_never_start_or_change_updates(self):
-        for flag,commit in [('0',False),('0',True),('1',True)]:
-            with patch.object(w,'actions',return_value=commit),patch.object(w.ucg,'execute') as run, \
-                    redirect_stdout(io.StringIO()):
-                w.beta_menu([],gateway(flag),'betas','')
-                if commit:run.assert_called_once_with([],'beta-on' if flag=='0' else 'beta-off')
-                else:run.assert_not_called()
+    def test_unsupported_ambiguous_and_old_managers_do_not_install(self):
+        facts=gateway()
+        for field in ('0','1\nUCG_BETA_CATALOG=0','unknown',None):
+            other=gateway(field)
+            self.assertFalse(other.beta_catalog)
+            with redirect_stdout(io.StringIO()),patch.object(w,'zerotier_call') as zt:
+                w.beta_menu([],other,'beta-zerotier','zerotier')
+                zt.assert_not_called()
+        for other in (replace(facts,arch='arm'),replace(facts,model='UX7'),
+                      replace(facts,custom=True),replace(facts,saved_only=True)):
+            self.assertFalse(w.visible_betas(other))
+            self.assertNotIn(':betas',w.store_actions(other,True))
+        for key in ('store','', 'unknown','adguard'):
+            with self.assertRaises(ValueError):w.beta_menu([],facts,'beta-'+key,key)
 
-    def test_confirmation_and_remote_tty(self):
-        for ssh in ([],['ssh','-p','22','root@gateway']):
-            for details,ok in [('none',True),('bad',True),(NUMBER+' '+PIN,False),(NUMBER+' '+PIN,True)]:
-                with self.subTest(details=details,ok=ok),redirect_stdout(io.StringIO()), \
-                        patch.object(sp,'check_output',return_value=details), \
-                        patch.object(w,'actions',return_value=ok) as confirm,patch.object(w.ucg,'execute') as run:
-                    w.beta_menu(ssh,gateway('1'),'beta','store')
-                    if details.endswith(PIN):
-                        confirm.assert_called_once_with('Run beta',safe_default=True)
-                    else:confirm.assert_not_called()
-                    if ok and details.endswith(PIN):
-                        tty=['ssh','-t',*ssh[1:]] if ssh else []
-                        run.assert_called_once_with(tty,'beta-run',('store',NUMBER,PIN))
-                    else:run.assert_not_called()
+    def test_new_install_requires_independent_confirmation_and_no_sibling(self):
+        base=replace(gateway(),apps=compat.STORE_ONLY,zerotier_beta='available',link=('yes','yes','route','dns'))
+        fresh=replace(base,existing=False)
+        for key in w.BETA_MENUS:
+            with patch('builtins.input',return_value=key),redirect_stdout(io.StringIO()):
+                self.assertEqual(w.catalog(betas=w.visible_betas(fresh)),key)
+            for accept in (False,True):
+                with (patch.object(w,'actions',return_value=accept) as confirm,patch.object(w,'beta_menu') as menu,
+                      patch.object(w.ucg,'main',return_value=base) as run,redirect_stdout(io.StringIO())):
+                    self.assertEqual(w.first_beta([],run,fresh,key,'192.168.56.1'),'again')
+                    confirm.assert_called_once_with('Install store',safe_default=True)
+                    if accept:
+                        self.assertEqual([item.args[0] for item in run.call_args_list],['install','doctor'])
+                        menu.assert_called_once_with([],base,'beta-'+key,key,'192.168.56.1')
+                    else:
+                        run.assert_not_called()
+                        menu.assert_not_called()
+
+    def test_only_stable_app_can_be_removed_without_deleting_betas(self):
+        facts=replace(gateway(),apps='adguard',remove_one=True)
+        actions=w.app_actions('adguard',facts,False)
+        self.assertIn('remove-app',[row[1] for row in actions])
+        self.assertNotIn('purge',[row[1] for row in actions])
+        empty=replace(facts,apps=compat.STORE_ONLY)
+        self.assertEqual(w.available_apps(empty),list(compat.REGISTRY.keys))
+        self.assertIn(':maintenance',w.store_actions(replace(empty,saved_only=True),True))
 
 
 class Releases(unittest.TestCase):
@@ -113,26 +139,63 @@ class Releases(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
 
-    def test_real_preference_survives_menu_reopen_and_never_touches_stable_flags(self):
+    def test_legacy_preference_commands_cannot_change_apps_or_updates(self):
         src=(ROOT/'gateway/manage').read_text().replace('D=/data/ucg-fiber\n','D=$PWD\n')
-        src=src.replace('exec 9>/run/ucg-fiber.lock','exec 9>"$D/menu.lock"').replace('flock "${options[@]}" 9','true')
         (self.store/'owner').write_text('# ucg-fiber-tools v1\n')
         (self.store/'manager-auto').touch()
-        def toggle(action,success=True):
-            result=sp.run(['bash','-s','--',action],input=src,text=True,cwd=self.store,
-                          timeout=5,capture_output=True)
-            self.assertEqual(result.returncode==0,success,result.stderr)
+        for cmd in ('beta-on','beta-off'):
+            result=sp.run(['bash','-s','--',cmd],input=src,text=True,cwd=self.store,timeout=5,capture_output=True)
+            self.assertNotEqual(result.returncode,0)
+            self.assertFalse(self.flag.exists())
             self.assertTrue((self.store/'manager-auto').exists())
             self.assertFalse((self.store/'autoupdate').exists())
-        for action in ('beta-on','beta-on','beta-off','beta-off'):
-            toggle(action)
-            self.assertEqual(up.beta_enabled(),action=='beta-on')
-        self.flag.symlink_to(self.store/'manager-auto')
-        toggle('beta-on',False)
-        self.assertFalse(up.beta_enabled())
-        toggle('beta-off')
-        (self.store/'pending').touch()
-        toggle('beta-on',False)
+
+    def test_store_only_schedule_never_requests_a_beta_or_vendor_release(self):
+        release=self.store/'rel.test'
+        for key in ('manager-auto','autoupdate','beta-releases'):
+            (self.store/key).touch()
+        (self.store/'beta-zerotier').mkdir()
+        (release/'components').write_text(compat.STORE_ONLY+'\n')
+        (release/'versions').write_text('UniFi Gateway 1.8.4 · arm64\n')
+        (release/'architecture').write_text('arm64\n')
+        (release/'manage').write_text('test')
+        up.refresh_manifest(release,['components','versions','architecture','manage'])
+        with (patch.object(up,'C',self.store/'current'),patch.object(up,'get') as fetch,
+              patch.object(up,'metadata') as vendor,redirect_stdout(io.StringIO()) as out):
+            self.assertEqual(up.schedule(),'manager')
+            up.check('check')
+            self.assertIn('No stable apps',out.getvalue())
+            with self.assertRaises(ValueError):up.check('check','zerotier')
+            fetch.assert_not_called()
+            vendor.assert_not_called()
+
+    def test_existing_paused_app_and_failed_install_do_not_enable_recovery(self):
+        root=self.store/'beta-technitium'
+        root.mkdir()
+        with patch.object(up,'beta_owner'),patch.object(sp,'run') as command:
+            with self.assertRaises(ValueError):up.run_adapter('test','install',[],None)
+            command.assert_not_called()
+            (root/'suspended').touch()
+            def check(*args,**kwargs):
+                self.assertEqual(self.flag.stat().st_mode & 0o777,0o600)
+            command.side_effect=check
+            up.run_adapter('test','info',[],None)
+            self.assertFalse(self.flag.exists())
+            command.side_effect=sp.CalledProcessError(1,'test')
+            with self.assertRaises(sp.CalledProcessError):up.run_adapter('test','install',[],None)
+            self.assertFalse(self.flag.exists())
+            command.side_effect=check
+            up.run_adapter('test','install',[],None)
+            self.assertTrue(self.flag.exists())
+            self.assertTrue((root/'suspended').exists())
+            self.assertFalse((self.store/'manager-auto').exists())
+            marker=up.adapter_marker()
+            up.release_adapter_marker(marker)
+            self.assertTrue(self.flag.exists())
+            (root/'suspended').unlink()
+            root.rmdir()
+            up.release_adapter_marker(marker)
+            self.assertFalse(self.flag.exists())
 
     def test_installation_change_during_recovery_aborts_the_write(self):
         src=(ROOT/'gateway/manage').read_text().replace('D=/data/ucg-fiber\n','D=$PWD\n')
@@ -140,22 +203,20 @@ class Releases(unittest.TestCase):
         src=src.replace('flock "${options[@]}" 9','ln -sfn rel.replaced "$C"')
         (self.store/'owner').write_text('# ucg-fiber-tools v1\n')
         (self.store/'rel.replaced').mkdir()
-        for op in ('beta-on','beta-off'):
+        for op in ('beta-technitium','beta-zerotier'):
             (self.store/'current').unlink()
             (self.store/'current').symlink_to('rel.test')
-            if op=='beta-off':self.flag.touch()
-            result=sp.run(['bash','-s','--',op],input=src,text=True,cwd=self.store,
+            result=sp.run(['bash','-s','--',op,'info'],input=src,text=True,cwd=self.store,
                           timeout=5,capture_output=True)
             self.assertNotEqual(result.returncode,0)
             self.assertIn('Store changed',result.stderr)
-            self.assertEqual(self.flag.exists(),op=='beta-off')
+            self.assertFalse(self.flag.exists())
 
     def test_newest_matching_beta_only_and_stable_channel_unchanged(self):
         stable=dict(tag_name='v1.7.10',prerelease=False,draft=False)
         excluded=[stable,dict(release(),draft=True),dict(release(),prerelease=False),
                   dict(release(),tag_name='other-v1.8.0-beta.1'),release('1.9.0-beta.2'),
                   release('1.8.0-beta.01'),release('1.8.0-beta.1/download'),release('1.8.9-rc.3')]
-        self.flag.touch()
         with patch.object(up,'get',return_value=json.dumps(excluded).encode()):
             self.assertIsNone(up.beta_info(APP))
         rows=excluded+[release('1.8.0-beta.2'),release('1.8.0-beta.10'),release()]
@@ -167,8 +228,9 @@ class Releases(unittest.TestCase):
 
     def test_disabled_unknown_and_stale(self):
         with patch.object(up,'get') as fetch:
+            (self.store/'enabled').unlink()
             with self.assertRaises(ValueError):up.beta('beta-check','arm64','UCGFIBER','store')
-            self.flag.touch()
+            (self.store/'enabled').touch()
             for model,key in [('UX7','store'),('UCGFIBER','netbird'),('UCGFIBER','other')]:
                 with self.assertRaises(ValueError):up.beta('beta-check','arm64',model,key)
             fetch.assert_not_called()
@@ -192,13 +254,13 @@ class Releases(unittest.TestCase):
                 if url.endswith('.sha256'):
                     path.write_bytes(b'bad' if case=='bad-check' else f'{PIN}  {path.stem}\n'.encode())
                 else:
-                    if case=='disabled':self.flag.unlink()
+                    if case=='disabled':(self.store/'enabled').unlink()
                     path.write_bytes(b'corrupted preview' if case=='bad-zip' else BODY)
             def run(bundle):
                 self.assertEqual(bundle.read_bytes(),BODY)
                 self.assertEqual(bundle.parent.stat().st_mode & 0o077,0)
                 if case=='stopped':raise ValueError('Stopped')
-            self.flag.touch()
+            (self.store/'enabled').touch()
             with self.subTest(case=case),patch.object(up,'get',side_effect=download), \
                     patch.object(up,'store_sandbox',side_effect=run) as sandbox,patch.object(up,'store_preview_ready'), \
                     patch.object(up.tempfile,'TemporaryDirectory',side_effect=scratch), \
@@ -288,4 +350,4 @@ class Releases(unittest.TestCase):
             with self.assertRaises(ValueError):pack.build_beta(ROOT,self.root,n)
         result=sp.run([up.sys.executable,'-IB',str(package)],cwd=self.root,capture_output=True,timeout=10)
         self.assertNotEqual(result.returncode,0)
-        self.assertIn(b'separate beta store',result.stderr)
+        self.assertIn(b'temporary gateway session',result.stderr)

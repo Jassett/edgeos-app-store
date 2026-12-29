@@ -38,11 +38,11 @@ die() { echo "ERROR: $*" >&2; exit 1; }
 log() { echo "· $*"; }
 need() { local i; for i; do command -v "$i" >/dev/null || die "Missing $i"; done; }
 lock() {
-    # Readers and explicit beta visibility settings can wait for recovery.
+    # Read-only requests can wait for recovery.
     # Never queue a deployment, network change or app operation.
     local options=(-n)
     case "${1:-}" in
-        netbird-info|stopliga-info|stopliga-status|movistar-info|ipv6-info|beta-on|beta-off|zerotier-info|technitium-info) options=(-w 8) ;;
+        netbird-info|stopliga-info|stopliga-status|movistar-info|ipv6-info|zerotier-info|technitium-info) options=(-w 8) ;;
     esac
     exec 9>/run/ucg-fiber.lock
     flock "${options[@]}" 9 || die 'Another operation is in progress'
@@ -63,6 +63,7 @@ parse_apps() {
     EXTRAS=()
     EXTRA_UNITS=()
     [[ $APPS != both ]] || return 0
+    if [[ $APPS == @store && ${#LOCAL_KEYS[@]} == 0 ]]; then return 0; fi
     [[ $APPS =~ ^[a-z][a-z0-9_-]*(\+[a-z][a-z0-9_-]*)*$ && $APPS != adguard+tailscale ]] || die 'Invalid selection'
     IFS=+ read -r -a ids <<< "$APPS"
     for key in "${ids[@]}"; do
@@ -70,8 +71,8 @@ parse_apps() {
         previous=$key
         case "$key" in
             adguard|tailscale) ;;
-            technitium) die 'Technitium is only available in the beta store' ;;
-            zerotier) die 'ZeroTier is only available in the beta store' ;;
+            technitium) die 'Technitium requires its own Install beta confirmation' ;;
+            zerotier) die 'ZeroTier requires its own Install beta confirmation' ;;
             movistar|stopliga|netbird)
                 EXTRAS+=("$key")
                 EXTRA_UNITS+=("ucgf-app-$key.service") ;;
@@ -363,8 +364,9 @@ menu_features() {
     LC_ALL=C awk '
         FILENAME ~ /\/manage$/ {
             if (index($0,"UCG_UNIFIED_UPDATES=1")) unified=1
+            if ($0=="beta_app() {") print "catalog"
+            if (index($0,"    # routed-subnets-v1")==1) print "ts-routed"
             if (index($0,"    ") != 1) next
-            if ($1=="beta-on|beta-off)") print "betas"
             if ($1=="beta-technitium)") print "technitium"
             if ($1=="beta-zerotier)") print "zerotier"
             if ($1=="ipv6-info|ipv6-apply)") print "ipv6"
@@ -387,6 +389,7 @@ doctor() {
         features=" ${features//$'\n'/ } "
     else
         preflight
+        if (( SYSTEMD_VERSION >= 247 )); then echo UCG_BETA_CATALOG=1; fi
     fi
     printf 'UCG_APPS=%s\n' "$APPS"
     if [[ $exists == 1 ]] && has_nb; then
@@ -425,14 +428,17 @@ doctor() {
     fi
     # preflight already checked the interpreter and byte order.
     printf 'UCG_PYTHON=1\n'
+    if [[ $exists == 0 || $features == *" ts-routed "* ]]; then echo UCG_TS_ROUTED=1; fi
     if [[ -f $C/ts_options.py ]]; then printf 'UCG_TS_OPTIONS=1\n'; fi
     if [[ -f $D/enabled && ! -L $D/enabled && ! -e $D/pending && ! -L $D/pending ]]; then
         if [[ $features == *" manager "* ]]; then
             printf 'UCG_MANAGER_UPDATES=1\n'
             if [[ $features == *" unified "* ]]; then printf 'UCG_UNIFIED_UPDATES=1\n'; fi
-            if [[ ${SYSTEMD_VERSION:-0} -ge 247 && $features == *" betas "* ]]; then
-                if [[ -f $D/beta-releases && ! -L $D/beta-releases ]]; then echo UCG_BETA_RELEASES=1
-                else echo UCG_BETA_RELEASES=0; fi
+            if [[ ${SYSTEMD_VERSION:-0} -ge 247 ]]; then
+                # A downloaded menu may be talking to a pre-catalog manager.
+                if [[ $features == *" catalog "* || ( -f $D/beta-releases && ! -L $D/beta-releases ) ]]; then
+                    echo UCG_BETA_CATALOG=1
+                fi
                 # Warn about paused identities before deleting all apps.
                 if [[ $features == *" technitium "* ]]; then
                     if [[ -e $D/beta-technitium || -L $D/beta-technitium ]]; then echo UCG_TECHNITIUM_BETA=1
@@ -530,6 +536,9 @@ ts_policy() {
             NeedsLogin) prefs+=(--shields-up=true --hostname=ucg-fiber) ;;
         esac
         ts set "${prefs[@]}"
+        if [[ -f $D/ts/routed.json ]]; then
+            python3 -IBS "$C/ts_options.py" start-routes
+        fi
         return
     done
     die 'Could not apply initial Tailscale settings'
@@ -542,10 +551,10 @@ check() {
         nsenter -t "$pid" -n -- "$C/manage" isolated-check "$SOCK"
         return
     fi
-    local backend='' http='' ok
+    local backend='' http='' detail
     selected_units
     for _ in {1..20}; do
-        ok=yes
+        detail=''
         if [[ $C == "$D/current" ]]; then
             local unit
             for unit in "${ACTIVE[@]}"; do
@@ -557,17 +566,25 @@ check() {
         fi
         if has_ts; then
             backend=$(state || true)
-            [[ $backend =~ ^(Running|NeedsLogin|NeedsMachineAuth|Stopped)$ ]] || ok=no
+            [[ $backend =~ ^(Running|NeedsLogin|NeedsMachineAuth|Stopped)$ ]] ||
+                detail+=" · Tailscale ${backend:-unavailable}"
         fi
         if has_ag; then
             http=$(curl -q -s --noproxy '*' --max-time 2 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$HTTP_PORT/control/status" || true)
-            [[ $http == 401 ]] && dns_check udp && dns_check tcp || ok=no
+            # HTTP 401 is the expected response to the unauthenticated request.
+            if [[ $http != 401 ]]; then
+                detail+=" · AdGuard dashboard HTTP ${http:-unavailable} (expected 401)"
+            elif ! dns_check udp; then
+                detail+=" · AdGuard DNS blocking failed over UDP"
+            elif ! dns_check tcp; then
+                detail+=" · AdGuard DNS blocking failed over TCP"
+            fi
         fi
         if [[ $C == "$D/current" ]]; then
             local u
-            for u in "${ACTIVE[@]}"; do systemctl is-active --quiet "$u" || ok=no; done
+            for u in "${ACTIVE[@]}"; do systemctl is-active --quiet "$u" || detail+=" · $u inactive"; done
         fi
-        if [[ $ok == yes ]]; then
+        if [[ -z $detail ]]; then
             if has_ag && [[ $C == "$D/current" && -f $D/panel.conf ]]; then
                 panel_ready || { echo 'HTTPS dashboard failed to start' >&2; return 1; }
             fi
@@ -579,10 +596,11 @@ check() {
         fi
         sleep 1
     done
-    local detail=''
-    if has_ag; then detail+=" · dashboard $http"; fi
-    if has_ts; then detail+=" · Tailscale $backend"; fi
     echo "Check failed ($APPS)$detail. Check journalctl." >&2
+    if [[ $detail == *'AdGuard DNS blocking failed'* ]]; then
+        echo 'Check protection, default blocking mode and the custom rule ||dns-healthcheck.test^.' >&2
+        echo 'If using AdGuard Home Sync, keep the rule at the source or exclude filters.userRules. Then run Repair.' >&2
+    fi
     return 1
 }
 external_rules() {
@@ -946,7 +964,7 @@ lan_on() {
     if [[ -e $D/beta-technitium || -L $D/beta-technitium ]]; then
         [[ ! -L $D/beta-technitium && -f $D/beta-technitium/suspended && ! -L $D/beta-technitium/suspended &&
            -f $D/beta-technitium/stopped && ! -L $D/beta-technitium/stopped ]] ||
-            die 'Pause Technitium in Preferences → Beta releases before enabling AdGuard DNS.'
+            die 'Pause Technitium in Apps before enabling AdGuard DNS.'
     fi
     need python3 iptables
     check_local_dns
@@ -1323,8 +1341,13 @@ restore_units() {
         panel_status
         return
     fi
+    # A downloaded installer can repair older installations. Only call the
+    # helper if the verified local release supports it.
+    if [[ ${1:-} == repair ]] && has_ag && grep -Fq "'repair-probe'" "$C/lan.py"; then
+        multi_dns repair-probe
+    fi
     enable_recovery
-    systemctl --quiet enable --now "${ACTIVE[@]}"
+    if (( ${#ACTIVE[@]} )); then systemctl --quiet enable --now "${ACTIVE[@]}"; fi
     if has_ag && [[ -f $D/panel.conf ]]; then
         # Older releases enabled this socket via multi-user.target. A bridge
         # can appear late in boot, so wait for the interface itself instead.
@@ -1344,7 +1367,7 @@ halt_pair() {
         if [[ -f $D/scope || -f $D/lan.json ]]; then systemctl stop "$LAN"; clear_rules; fi
     fi
     selected_units
-    systemctl stop "${ACTIVE[@]}"
+    if (( ${#ACTIVE[@]} )); then systemctl stop "${ACTIVE[@]}"; fi
     if [[ "+$APPS+" == *+movistar+* ]]; then verify_movistar_stopped ucgf-app-movistar.service; fi
 }
 verify_movistar_stopped() {
@@ -1560,10 +1583,10 @@ restore_previous() {
     failed=$(readlink "$C")
     verify_release "$D/$prev"
     if [[ $backup == "$D" && -e $D/beta-technitium ]] && ! grep -Fq '    beta-technitium)' "$D/$prev/manage"; then
-        die 'Remove Technitium in Preferences → Beta releases before rolling back to this older manager.'
+        die 'Remove Technitium in Apps before rolling back to this older manager.'
     fi
     if [[ $backup == "$D" && -e $D/beta-zerotier ]] && ! grep -Fq '    beta-zerotier)' "$D/$prev/manage"; then
-        die 'Remove ZeroTier in Preferences → Beta releases before rolling back to this older manager.'
+        die 'Remove ZeroTier in Apps before rolling back to this older manager.'
     fi
     if [[ -e $D/lan6.json || -L $D/lan6.json || -e $D/ipv6-deferred || -L $D/ipv6-deferred ]] &&
             ! grep -Fq '    ipv6-info|ipv6-apply)' "$D/$prev/manage"; then
@@ -1952,6 +1975,10 @@ deploy() {
     [[ -s components && ! -L components ]] || die "Missing app selection in package"
     [[ -s architecture && $(cat architecture) == "$ARCH" ]] || die 'Incorrect package architecture'
     if [[ $mode == install ]]; then
+        if [[ $APPS == @store ]]; then
+            [[ $ARCH == arm64 && ( $MODEL_ID == UCGFIBER || $MODEL_ID == CLOUDGATEWAYFIBER ) &&
+               $SYSTEMD_VERSION -ge 247 ]] || die 'Unsupported gateway for a first beta installation'
+        fi
         [[ $TEST = 1 || ! -e exercise ]] || die 'This package is for testing only'
         [[ ! -e $D ]] || die 'Directory exists. Use repair, update or purge'
         if has_ag; then
@@ -2064,6 +2091,9 @@ deploy() {
     )
     verify_release "$rel"
     if [[ $mode == update ]]; then
+        if [[ $restart != @none && $TEST == 0 ]] && has_ag && grep -Fq "'preview-probe'" "$rel/lan.py"; then
+            python3 -IBS "$rel/lan.py" preview-probe
+        fi
         # Preserve a working dual stack only when the resolver or watcher
         # changes. An offline prefix or unrelated app must not block an update.
         if [[ $save_ag == yes && $TEST == 0 && -s $D/lan6.json && -s $D/lan.json ]] &&
@@ -2259,6 +2289,23 @@ release_stopliga() {
     python3 -IB "$C/local/stopliga.py" "$1"
 }
 
+# Persistent apps never use the store preview or the stable update channel.
+beta_app() {
+    local before
+    before=$(readlink "$C") || die 'Reopen the installed menu'
+    if [[ ${2:-} == info && $# == 2 ]]; then lock "${1#beta-}-info"
+    else lock "$1"; fi
+    [[ $before == "$(readlink "$C")" && $# -ge 2 && ${2:-} != recover && ${2:-} != suspend ]] ||
+        die 'Store changed or invalid request. Reopen the app in the catalog'
+    marked && [[ -f $D/enabled && ! -L $D/enabled && ! -e $D/site-dns && ! -L $D/site-dns &&
+        ! -e $D/pending && ! -L $D/pending ]] || die 'Repair the store before managing this app'
+    (( ${#LOCAL_KEYS[@]} == 0 )) || die 'Unsupported custom installation'
+    platform >/dev/null
+    (( SYSTEMD_VERSION >= 247 )) || die 'This app needs systemd 247 or later'
+    verify_files manage updates.py ui/compat.py
+    python3 -IB "$C/updates.py" "$1" "$ARCH" "$MODEL_ID" "${@:2}"
+}
+
 technitium_suspend() {
     [[ -e $D/beta-technitium || -L $D/beta-technitium ]] || return 0
     verify_files updates.py ui/compat.py
@@ -2411,13 +2458,13 @@ case "${1:-}" in
             set -e
             read_ports "$D/ports.conf"
             ipv6_resume
-            ( technitium_recover ) || log 'Check the Technitium beta in Preferences'
-            ( zerotier_recover ) || log 'Check the ZeroTier beta in Preferences'
+            ( technitium_recover ) || log 'Check the Technitium beta in Apps'
+            ( zerotier_recover ) || log 'Check the ZeroTier beta in Apps'
             exit "$recovery_rc"
         fi
         recover
-        ( technitium_recover ) || log 'Check the Technitium beta in Preferences'
-        ( zerotier_recover ) || log 'Check the ZeroTier beta in Preferences' ;;
+        ( technitium_recover ) || log 'Check the Technitium beta in Apps'
+        ( zerotier_recover ) || log 'Check the ZeroTier beta in Apps' ;;
     check-lan) check_addresses "$D" ;;
     lan-preview) platform; multi_dns preview "${@:2}" ;;
     lan-on) lock; platform; lan_on "${@:2}" ;;
@@ -2463,51 +2510,12 @@ case "${1:-}" in
         exec 8>/run/ucg-fiber.updates.lock
         flock -n 8 || die 'Another version check is running'
         python3 -IB "$C/updates.py" "${1#updates-}" "${@:2}" ;;
-    beta-on|beta-off)
-        # Recheck the release and state under the lock. Set a specific value,
-        # never invert a possibly stale preference after waiting.
-        beta_before=$(readlink "$C") || die 'Reopen the installed menu'
-        lock "$1"
-        [[ $beta_before == "$(readlink "$C")" ]] || die 'Store changed. Reopen the menu'
-        marked && [[ $# == 1 && -f $D/enabled && ! -e $D/pending && ! -L $D/pending ]] || die 'Repair the installation first'
-        flag=$D/beta-releases
-        if [[ $1 == beta-off ]]; then technitium_suspend; zerotier_suspend; rm -f -- "$flag"; exit 0; fi
-        (( ${#LOCAL_KEYS[@]} == 0 )) && [[ ! -e $D/site-dns && ! -L $flag ]] || die 'Unsupported beta settings'
-        [[ ! -e $flag || -f $flag ]] || die 'Invalid beta preference'
-        [[ -f $flag ]] || (set -C; : >"$flag") ;;
-    beta-technitium)
-        beta_before=$(readlink "$C") || die 'Reopen the installed menu'
-        if [[ ${2:-} == info && $# == 2 ]]; then lock technitium-info
-        else lock "$1"; fi
-        [[ $beta_before == "$(readlink "$C")" && $# -ge 2 && ${2:-} != recover && ${2:-} != suspend ]] ||
-            die 'Reopen the Technitium beta menu'
-        marked && [[ -f $D/enabled && ! -L $D/enabled && -f $D/beta-releases && ! -L $D/beta-releases &&
-            ! -e $D/site-dns && ! -L $D/site-dns && ! -e $D/pending && ! -L $D/pending ]] ||
-            die 'Enable beta releases in Preferences first'
-        (( ${#LOCAL_KEYS[@]} == 0 )) || die 'Unsupported custom installation'
-        platform >/dev/null
-        (( SYSTEMD_VERSION >= 247 )) || die 'Beta releases need systemd 247 or later'
-        verify_files manage updates.py ui/compat.py
-        python3 -IB "$C/updates.py" beta-technitium "$ARCH" "$MODEL_ID" "${@:2}" ;;
-    beta-zerotier)
-        # Never route a persistent beta through stable profiles or temporary previews.
-        beta_before=$(readlink "$C") || die 'Reopen the installed menu'
-        if [[ ${2:-} == info && $# == 2 ]]; then lock zerotier-info
-        else lock "$1"; fi
-        [[ $beta_before == "$(readlink "$C")" && $# -ge 2 && ${2:-} != recover && ${2:-} != suspend ]] ||
-            die 'Reopen the ZeroTier beta menu'
-        marked && [[ -f $D/enabled && ! -L $D/enabled && -f $D/beta-releases && ! -L $D/beta-releases &&
-            ! -e $D/site-dns && ! -L $D/site-dns && ! -e $D/pending && ! -L $D/pending ]] ||
-            die 'Enable beta releases in Preferences first'
-        (( ${#LOCAL_KEYS[@]} == 0 )) || die 'Unsupported custom installation'
-        platform >/dev/null
-        (( SYSTEMD_VERSION >= 247 )) || die 'Beta releases need systemd 247 or later'
-        verify_files manage updates.py ui/compat.py
-        python3 -IB "$C/updates.py" beta-zerotier "$ARCH" "$MODEL_ID" "${@:2}" ;;
+    beta-technitium) beta_app "$@" ;;
+    beta-zerotier) beta_app "$@" ;;
     beta-check|beta-run)
-        # No update or deployment lock across an interactive test session.
-        marked && [[ -f $D/enabled && -f $D/beta-releases && ! -L $D/beta-releases &&
-            ! -e $D/site-dns && ! -e $D/pending && ! -L $D/pending ]] || die 'Beta releases unavailable'
+        # Developer preview only. A beta app never enables a store preview.
+        marked && [[ -f $D/enabled && ! -L $D/enabled && ! -e $D/site-dns && ! -L $D/site-dns &&
+            ! -e $D/pending && ! -L $D/pending ]] || die 'Store preview unavailable'
         (( ${#LOCAL_KEYS[@]} == 0 )) || die 'Unsupported custom installation'
         platform >/dev/null
         (( SYSTEMD_VERSION >= 247 )) || die 'Beta sessions need systemd 247 or later'
@@ -2557,7 +2565,7 @@ case "${1:-}" in
         fi
         verify_release "$C"
         touch "$D/enabled"
-        restore_units
+        restore_units repair
         check
         install_menu_link ;;
     rollback) lock; preflight
@@ -2573,6 +2581,7 @@ case "${1:-}" in
             --accept-routes=false --netfilter-mode=off --shields-up=true --ssh=false \
             --hostname="${2:-ucg-fiber}" --advertise-exit-node=false --advertise-routes= --timeout=15m
         ts set --auto-update=false ;;
+    # routed-subnets-v1
     ts-info|ts-check)
         need python3
         python3 -IB "$C/ts_options.py" "$1" ;;

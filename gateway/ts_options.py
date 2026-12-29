@@ -70,23 +70,243 @@ def checked_networks(routes):
         nets.append(n)
     return nets
 
-def connected(nets):
-    if not nets: return
+# Only explicit Tailscale selections live here. LAN inventory is shared by
+# other apps and must never acquire subnets reached through another router.
+ROUTED = SWITCH.with_name('routed.json')
+WATCH = 'ucgf-ts-routes.service'
+ROUTE_ERRORS = (ValueError, OSError, sp.SubprocessError, KeyError, TypeError, RecursionError)
+
+def via_paths(paths):
+    require(isinstance(paths,dict) and len(paths)<=16,'Invalid routed networks.')
+    require(all(str(n)==raw for n,raw in zip(checked_networks(list(paths)),paths)),
+            'Use canonical subnet notation.')
+    for path in paths.values():
+        require(isinstance(path,str),'Invalid next hop.')
+        hop,_,dev=path.partition('@')
+        require(re.fullmatch(r'[a-zA-Z0-9_.-]{1,15}',dev) and
+                any(ip.IPv4Address(hop) in block for block in PRIVATE),'Invalid next hop.')
+    return paths
+
+def route_choices(rows,addresses,zones):
+    """Offer explicit, unique IPv4 paths through one trusted on-link router."""
+    require(isinstance(rows,list) and len(rows)<=16384,'Cannot verify the route table.')
+    lans=[(dev,ip.IPv4Interface(addr)) for dev,addr in addresses]
+    options={}
+    seen=[]
+    for row in rows:
+        require(isinstance(row,dict),'Invalid route record.')
+        # Inactive policy tables are not part of the main route selection.
+        # Check the effective rule and next hop separately before advertising.
+        if row.get('dst') in (None,'default','0.0.0.0/0'):continue
+        net=ip.IPv4Network(row['dst'])
+        if row.get('table','main') not in ('main',254):
+            if row.get('type')=='local':seen.append(net)
+            continue
+        seen.append(net)
+        dev=row.get('dev','')
+        if (row.get('type','unicast')!='unicast'
+            or row.get('protocol','boot') not in ('boot','static',3,4)
+            or not row.get('gateway') or row.get('flags')
+            or any(k in row for k in ('nexthops','nhid','multipath','encap','via'))
+            or net.prefixlen<16 or not any(net.subnet_of(n) for n in PRIVATE)
+            or any(net.overlaps(a.network) for _,a in lans)):continue
+        if not re.fullmatch(r'UBIOS_(?:LAN|CUSTOM[0-9]+)_LOCAL_USER',zones.get(dev) or ''):continue
+        hop=ip.IPv4Address(row['gateway'])
+        match=[a for d,a in lans if d==dev]
+        if len(match)!=1:continue
+        addr=match[0]
+        if (hop not in addr.network or hop in (addr.network.network_address,addr.network.broadcast_address,addr.ip)
+            or not any(addr.network.subnet_of(n) for n in PRIVATE)
+            or sum(hop in a.network for _,a in lans)!=1):continue
+        options[net]=f'{hop}@{dev}'
+    # A specific exception or duplicate can send part of the prefix elsewhere.
+    # Bound work even on a router with a very large dynamic table.
+    require(len(options)<=256,'Too many routed networks to verify.')
+    return {str(n):path for n,path in options.items() if sum(x.subnet_of(n) for x in seen)==1}
+
+def read_lans():
     records=run(str(C/'manage'),'lan-records').splitlines()
-    inventory=[(dev,ip.IPv4Interface(addr).network)
-               for dev,addr in (v.split() for v in records if v.strip())]
-    rules=[shlex.split(line) for line in run('iptables','-w','3','-S','UBIOS_INPUT_USER_HOOK').splitlines()]
+    addresses=[v.split() for v in records if v.strip()]
+    zones={}
+    for line in run('iptables','-w','3','-S','UBIOS_INPUT_USER_HOOK').splitlines():
+        r=shlex.split(line)
+        if r[:3]!=['-A','UBIOS_INPUT_USER_HOOK','-i'] or len(r)<6:continue
+        if r[4:7]==['-m','comment','--comment']:r=r[:4]+r[8:]
+        if len(r)==6 and r[-2]=='-j':
+            zones[r[3]]=r[-1] if r[3] not in zones else None
+    return addresses,zones
+
+def available(paths):
+    """Never use the default route as evidence of subnet reachability."""
+    if not paths:return set()
+    rows=json.loads(run('ip','-4','-j','route','show','table','all'))
+    options=route_choices(rows,*read_lans())
+    ready=set()
+    rules=json.loads(run('ip','-4','-j','rule','show'))
+    require(isinstance(rules,list) and all(isinstance(r,dict) for r in rules),'Cannot verify policy routing.')
+    destinations=[ip.IPv4Network(r['dst']) for r in rules if r.get('dst') not in (None,'all','default')]
+    for subnet,path in paths.items():
+        if options.get(subnet)!=path:continue
+        net=ip.IPv4Network(subnet)
+        # A destination-specific rule can divert just part of this network.
+        if any(n!=net and n.subnet_of(net) for n in destinations):continue
+        target=net.network_address+int(net.prefixlen<31)
+        try:
+            actual=json.loads(run('ip','-4','-j','route','get','fibmatch',str(target)))
+            if len(actual)!=1:continue
+            row=actual[0]
+            if (str(ip.IPv4Network(row['dst']))==subnet and
+                row.get('table','main') in (254,'main') and not row.get('flags') and
+                row.get('type','unicast')=='unicast' and
+                f"{row['gateway']}@{row['dev']}"==path):ready.add(subnet)
+        except ROUTE_ERRORS:
+            continue
+    return ready
+
+def load_routes():
+    if not ROUTED.exists() and not ROUTED.is_symlink():return None
+    require(not ROUTED.is_symlink() and ROUTED.is_file() and ROUTED.stat().st_size<=8192,
+            'Check saved routed networks.')
+    plan=json.loads(ROUTED.read_text(encoding='ascii'))
+    require(isinstance(plan,dict) and set(plan)=={'server','profile','paths'} and
+            re.fullmatch(PROFILE_ID,plan['profile']) and control_server(plan['server'])==plan['server']
+            and via_paths(plan['paths']),'Invalid saved routed networks.')
+    return plan
+
+def save_routes(plan):
+    import os
+    import tempfile
+    if not plan:
+        ROUTED.unlink(missing_ok=True)
+        return
+    with tempfile.NamedTemporaryFile(dir=ROUTED.parent,delete=False) as out:
+        try:
+            out.write(json.dumps(plan,sort_keys=True).encode('ascii'))
+            out.flush()
+            os.fsync(out.fileno())
+            os.replace(out.name,ROUTED)
+        finally:
+            Path(out.name).unlink(missing_ok=True)
+
+def owned_routes(plan,cur):
+    return (plan and cur.get('control_url')==plan['server'] and
+            selected_profile()==plan['profile'])
+
+def saved_info(cur):
+    plan=load_routes()
+    if owned_routes(plan,cur):return dict(cur,routed=plan['paths'])
+    return cur
+
+def active_subnets(current,paths,ready):
+    other=[n for n in current if n not in paths]
+    # An external edit must not cause a stale prefix to remain advertised.
+    try:checked_networks(other+list(paths))
+    except ValueError:return other
+    return other+[n for n in paths if n in ready]
+
+def refresh_routes(cur,plan,*,withdraw=False):
+    """Change only the managed subset. Never change identity, pause, DNS or exit flags."""
+    if not owned_routes(plan,cur):return cur
+    paths=plan['paths']
+    ready=set()
+    if cur['protected'] and cur['incoming'] and not withdraw:
+        try:ready=available(paths)
+        except ROUTE_ERRORS:pass
+    target=active_subnets(cur['subnets'],paths,ready)
+    if set(target)==set(cur['subnets']):return cur
+    ts('set','--advertise-routes='+','.join(target))
+    expected=dict(cur,subnets=target)
+    if withdraw:expected.pop('state',None)
+    actual=wait(expected)
+    print('Tailscale · Routed networks active',len(ready),'of',len(paths),flush=True)
+    return actual
+
+def running_watch():
+    # BindsTo queues a restart of the existing transient unit when tailscaled
+    # restarts. During ExecStartPost it is still inactive with a pending job.
+    try:details=run('systemctl','show',WATCH,'-p','Transient','-p','ActiveState','-p','Job','-p','ExecStart')
+    except ValueError:return False
+    fields=dict(line.split('=',1) for line in details.splitlines() if '=' in line)
+    return (fields.get('Transient')=='yes' and str(C/'ts_options.py')+' watch-routes' in fields.get('ExecStart','')
+            and (fields.get('ActiveState') in ('active','activating') or fields.get('Job') not in ('','0',None)))
+
+def ensure_watch(*,starting=False):
+    if running_watch():return
+    properties=['BindsTo=ucgf-tailscale.service','After=ucgf-tailscale.service',
+        'Restart=on-failure','RestartSec=4s','TimeoutStopSec=3s','NoNewPrivileges=yes',
+        'ProtectHome=yes','ProtectSystem=strict','ReadWritePaths=/run','PrivateTmp=yes',
+        'ProtectKernelTunables=yes','ProtectControlGroups=yes','MemoryMax=96M','UMask=0077',
+        'CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW']
+    # The gateway service itself may still be in ExecStartPost.
+    run('/usr/bin/systemd-run','--collect','--quiet','--unit='+WATCH,
+        *(['--no-block'] if starting else []),*('--property='+p for p in properties),
+        '/usr/bin/python3','-IBS',str(C/'ts_options.py'),'watch-routes')
+
+def watch_once():
+    import fcntl
+    # Serialize with profile switches, upgrades and all menu operations.
+    with open('/run/ucg-fiber.lock','a') as lock:
+        try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:return 2
+        plan=load_routes()
+        if not plan:return 0
+        if SWITCH.exists():return 3
+        cur=info()
+        if cur['state']=='Running':refresh_routes(cur,plan)
+        return 3 if cur['state']=='Starting' else 60
+
+def watch_routes():
+    """Subscribe only while this node has opted in. Poll on older kernels."""
+    import select
+    import socket
+    listener=None
+    try:
+        # RTMGRP_LINK | IPV4_IFADDR | IPV4_ROUTE | IPV4_RULE
+        listener=socket.socket(socket.AF_NETLINK,socket.SOCK_RAW,socket.NETLINK_ROUTE)
+        listener.bind((0,1|16|64|128))
+    except OSError:
+        if listener:listener.close()
+        listener=None
+    warned=False
+    while True:
+        try:
+            delay=watch_once()
+            if not delay:return
+            warned=False
+        except ROUTE_ERRORS:
+            if not warned:print('Tailscale · Retrying routed network check.',flush=True)
+            warned=True
+            delay=5
+        if listener is None:
+            time.sleep(min(delay,15))
+            continue
+        if select.select([listener],[],[],delay)[0]:
+            # Coalesce notification bursts without waiting for the link to go quiet.
+            time.sleep(.25)
+            for _ in range(128):
+                try:listener.recv(65536,socket.MSG_DONTWAIT)
+                except OSError:break
+
+
+def connected(nets):
+    if not nets:return
+    addresses,zones=read_lans()
+    inventory=[(dev,ip.IPv4Interface(addr).network) for dev,addr in addresses]
     for n in nets:
         interfaces=[d for d,network in inventory if n.subnet_of(network)]
         require(len(interfaces)==1 and sum(1 for dev,a in inventory if dev==interfaces[0])==1,
                 f'Network {n} does not match exactly one LAN on this gateway.')
-        matches=[]
-        for r in rules:
-            if r[:4]!=['-A','UBIOS_INPUT_USER_HOOK','-i',interfaces[0]]:continue
-            if r[4:7]==['-m','comment','--comment']:r=r[:4]+r[8:]
-            if len(r)==6 and r[-2]=='-j':matches.append(r[-1])
-        require(len(matches)==1 and re.fullmatch(r'UBIOS_(?:LAN|GUEST|CUSTOM[0-9]+)_LOCAL_USER',matches[0]),
+        require(re.fullmatch(r'UBIOS_(?:LAN|GUEST|CUSTOM[0-9]+)_LOCAL_USER',zones.get(interfaces[0]) or ''),
                 f'Cannot verify the local zone for {n}.')
+
+def validate_node(current):
+    require(current['protected'],'Check node protections')
+    plan=load_routes()
+    if owned_routes(plan,current):
+        ensure_watch()
+        if current['state']=='Running':current=refresh_routes(current,plan)
+        current=dict(current,subnets=[n for n in current['subnets'] if n not in plan['paths']])
+    connected(checked_networks(current['subnets']))
 
 def public(state,prefs):
     require(isinstance(prefs,dict),'Incomplete Tailscale preferences.')
@@ -144,7 +364,7 @@ def check():
     cur=public(status.get('BackendState'),json.loads(ts('debug','prefs')))
     node=status.get('Self') or {}
     primary=primary_routes(node)
-    return dict(settings=cur,online=node.get('Online') is True,
+    return dict(settings=saved_info(cur),online=node.get('Online') is True,
                 primary=[route for route in cur['subnets'] if route in primary],
                 exit_ready=node.get('ExitNodeOption') is True)
 
@@ -154,7 +374,10 @@ def report():
     status=local_status()
     prefs=json.loads(ts('debug','prefs'))
     cur=public(status.get('BackendState'),prefs)
+    cur=saved_info(cur)
     print(json.dumps(cur))
+    for subnet in cur.get('routed',{}):
+        if subnet not in cur['subnets']:print('Routed subnet ·',subnet,'· waiting for the saved route')
     if cur['state']!='Running':return
     node=status.get('Self') or {}
     if node.get('Online') is not True:
@@ -333,6 +556,7 @@ def enroll(name,server,method,previous,monitor=False):
         raise ValueError(message+(' Previous profile restored.' if profile else ' No networks shared.')) from None
     finally:
         for sig,handler in handlers.items():signal.signal(sig,handler)
+    if ROUTED.exists():save_routes(None)
     print('Control server verified. Sharing is off.')
 
 def change(action,*args):
@@ -344,7 +568,7 @@ def change(action,*args):
         return
     old=info()
     if action=='ts-info':
-        print(json.dumps(old))
+        print(json.dumps(saved_info(old)))
         return
     if action=='ts-pause':
         require(old['state']=='Running','The node is offline.')
@@ -355,8 +579,12 @@ def change(action,*args):
     require(old['protected'],'Check external Tailscale settings before changing this node.')
     if action=='ts-resume':
         require(old['state']=='Stopped','The node is not paused.')
-        nets=checked_networks(old['subnets'])
-        connected(nets)
+        plan=load_routes()
+        if owned_routes(plan,old):
+            ensure_watch()
+            old=refresh_routes(old,plan)
+        else:plan=None
+        connected(checked_networks([n for n in old['subnets'] if not plan or n not in plan['paths']]))
         try:
             # A bare up resumes the saved node without resetting user preferences.
             ts('up', timeout=40)
@@ -373,24 +601,43 @@ def change(action,*args):
         print('Node connected with its previous preferences.')
         return
     require(action in ('routes','ts-options') and old['state']=='Running','Link or resume the node first.')
+    paths={}
     if action=='routes':
         require(len(args)==2,'Requested routes are missing.')
         routes,exit_flag=args
         inbound_flag=str(bool(routes) or exit_flag=='true').lower()
         name=old['hostname']
     else:
-        require(len(args) in (4,5),'Missing node settings.')
-        if len(args)==5:
+        require(len(args) in (4,5,6),'Missing node settings.')
+        if len(args)>=5:
             require(control_server(args[4])==old.get('control_url'),'Control server changed. Check the node before sharing.')
+        if len(args)==6:paths=via_paths(json.loads(args[5]))
         routes,exit_flag,inbound_flag,name=args[:4]
         name=name or old['hostname']
     require(exit_flag in ('true','false') and inbound_flag in ('true','false'),'Invalid Tailscale option.')
     nets=checked_networks(routes.split(',') if routes else [])
-    connected(nets)
+    prior=load_routes()
+    if prior and not owned_routes(prior,old):prior=None
+    selected=list(map(str,nets))
+    require(set(paths)<=set(selected),'Select the routed network before sharing it.')
+    connected([n for n in nets if str(n) not in paths])
+    plan=None
+    if paths:
+        require(inbound_flag=='true','Sharing routed networks requires incoming connections.')
+        plan=dict(profile=selected_profile(),server=old['control_url'],paths=paths)
+        ready=available(paths)
+        saved=prior['paths'] if prior else {}
+        require(all(n in ready or saved.get(n)==hop for n,hop in paths.items()),
+                'The route changed. Review routed networks again.')
+        nets=checked_networks(active_subnets(selected,paths,ready))
+        ensure_watch()
     exit_node=exit_flag=='true'
     incoming=inbound_flag=='true'
     wanted=dict(old,hostname=name,subnets=list(map(str,nets)),exit_node=exit_node,incoming=incoming)
     options=args_for(name,nets,exit_node,incoming)
+    # Record new opt-ins before advertising. Keep the old guard until a
+    # withdrawal is confirmed so an interrupted removal stays supervised.
+    if plan and prior!=plan:save_routes(plan)
     if not matches(old,wanted):
         sent=False
         try:
@@ -400,6 +647,7 @@ def change(action,*args):
         except (ValueError,OSError,sp.SubprocessError) as err:
             # A failed command can still have reached the daemon. If it did
             # nothing, avoid another write or pausing a healthy node.
+            if plan and prior!=plan:save_routes(prior)
             if not sent:
                 try:
                     unchanged=matches(info(),old)
@@ -408,8 +656,12 @@ def change(action,*args):
                 if unchanged:
                     raise ValueError('Tailscale did not apply the change. Previous settings verified.') from err
             try:
-                prev=checked_networks(old['subnets'])
-                connected(prev)
+                previous=old['subnets']
+                if owned_routes(prior,old):
+                    previous=active_subnets(previous,prior['paths'],available(prior['paths']))
+                    old=dict(old,subnets=previous)
+                prev=checked_networks(previous)
+                connected([n for n in prev if not prior or str(n) not in prior['paths']])
                 revert=args_for(old['hostname'],prev,old['exit_node'],old['incoming'])
                 if not old['hostname']:revert.append('--hostname=')
                 ts('set',*revert)
@@ -422,6 +674,7 @@ def change(action,*args):
                     raise ValueError('Rollback and pause unconfirmed. Check the node manually.') from err
                 raise ValueError('Rollback unconfirmed. Tailscale has been paused as a precaution.') from err
             raise ValueError('Changes unconfirmed. Previous settings restored.') from err
+    if prior and not plan:save_routes(None)
     print('Tailscale settings verified.')
 
 # Linux userspace routing invokes "ping -c 1 -W 3 <IP>". Some gateways
@@ -552,10 +805,21 @@ if __name__=='__main__':
                 print('Tailscale · Local echo helper unavailable. Using system ping.')
         elif sys.argv[1:]==['stop-echo']:stop_echo()
         elif sys.argv[1:]==['serve-echo']:serve_echo()
+        elif sys.argv[1:]==['watch-routes']:watch_routes()
+        elif sys.argv[1:]==['start-routes']:
+            # Never keep a stale advertisement while waiting for the LAN inventory at boot.
+            current=info()
+            plan=load_routes()
+            if owned_routes(plan,current):
+                refresh_routes(current,plan,withdraw=True)
+                try:ensure_watch(starting=True)
+                except ROUTE_ERRORS:
+                    # Optional paths are already withdrawn. The recovery timer
+                    # will retry without taking the LAN or the exit node down.
+                    print('Tailscale · Routed networks deferred until recovery.')
         elif sys.argv[1:]==['validate']:
             current=info()
-            require(current['protected'],'Check node protections')
-            connected(checked_networks(current['subnets']))
+            validate_node(current)
             print('Tailscale · '+current['state'])
         elif sys.argv[1:]==['report']:report()
         elif sys.argv[1:]==['recover-profile']:recover_profile()

@@ -238,6 +238,29 @@ sha256sum(){ command shasum -a 256 -c SHA256SUMS >/dev/null; }
         self.success('adguard')
         self.assertTrue((self.old/'ucg-helper').samefile(self.current/'ucg-helper'))
 
+    def test_round_trip_between_one_stable_app_and_only_betas(self):
+        self.release(self.old,'tailscale')
+        (self.data/'beta-zerotier').mkdir()
+        identity=self.data/'beta-zerotier/instance'
+        identity.write_text('a'*16)
+        store=self.data/'rel.store'
+        store.mkdir()
+        with patch.object(updates,'D',self.data):
+            updates.without_app(self.old,'tailscale',store)
+        self.assertEqual((store/'components').read_text().strip(),updates.STORE_ONLY)
+        self.assertFalse(ucg.selected_sources('arm64',updates.STORE_ONLY))
+        self.assertNotIn('tailscaled',updates.inventory(store))
+        self.assertEqual(updates.versions((store/'versions').read_text(),store_only=True),{})
+        with self.assertRaises(ValueError):updates.versions((store/'versions').read_text())
+        with self.assertRaises(ValueError):updates.versions((self.old/'versions').read_text(),store_only=True)
+        self.release(self.incoming,'tailscale')
+        (self.incoming/'existing-apps').write_text(updates.STORE_ONLY+'\n')
+        combined=self.data/'rel.combined'
+        combined.mkdir()
+        self.assertEqual(updates.extend(store,self.incoming,combined),'tailscale')
+        self.assertIn('tailscaled',updates.inventory(combined))
+        self.assertEqual(identity.read_text(),'a'*16)
+
     def test_running_dashboard_survives_add_and_remove(self):
         self.prepare('adguard')
         with (self.current/'ucg-helper').open('rb') as live:

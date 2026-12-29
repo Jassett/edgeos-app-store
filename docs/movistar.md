@@ -31,7 +31,7 @@ Run `unifistore` and choose **Movistar Triple VLAN**.
 - **Remove configuration** stops TV and phone, removes their VLANs, routes and firewall rules and erases saved settings. The app stays installed. Choose **Configure TV or phone** to start again.
 - **Delete Movistar Triple VLAN** removes the app and its configuration. If it is the only app, the menu also removes the manager. Other installed apps keep their settings.
 
-The app leaves the Internet VLAN, PPPoE, default route, DNS and LAN DHCP settings in place. Movistar updates with the store and keeps your current selection. [Automatic updates](maintenance.md#update-the-manager) cover every installed app.
+The app leaves the Internet VLAN, PPPoE, default route, DNS and LAN DHCP settings in place. Movistar updates with the store and keeps your current selection. [Automatic updates](maintenance.md#update-the-manager) cover installed stable apps.
 
 ## Upgrade a saved 1.6.0 plan
 

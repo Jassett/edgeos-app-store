@@ -291,6 +291,8 @@ class RemovalNavigation(unittest.TestCase):
         stack.enter_context(patch.object(ucg,'execute',side_effect=self.execute))
         self.run=stack.enter_context(patch.object(ucg,'main',side_effect=self.remove))
         self.resume=stack.enter_context(patch.object(router.w,'continue_menu',return_value=False))
+        # A local model lookup is separate from the download being tested.
+        stack.enter_context(patch.object(router.sp,'check_output',return_value='UCG Ultra'))
         self.download=stack.enter_context(patch.object(router.sp,'run',side_effect=AssertionError('unexpected download')))
         stack.callback(os.chdir,Path.cwd())
 

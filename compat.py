@@ -1,6 +1,7 @@
 """Compatibility rules and pinned artifacts. No remote operations."""
 from __future__ import annotations
 
+from typing import Callable
 from dataclasses import dataclass, field
 import hashlib
 import ipaddress
@@ -46,6 +47,9 @@ BUILTINS = (
     App('stopliga', 'StopLiga', 'VPN', BUNDLED_VERSIONS['stopliga'], 'Route affected IPs via a UniFi VPN. By Jonatan Castro (@jcastro).'),
     App('netbird', 'NetBird', 'VPN', NB, 'Connect to NetBird Cloud or a self-hosted server.'),
 )
+# A store installed for a beta has no stable apps. This is a profile marker,
+# never a selectable app or a member of a bundle.
+STORE_ONLY = '@store'
 # Previews and installable betas live outside every stable profile.
 BETA_APPS = {
     'store': App('store', 'Store and installer', 'Store', '1.8', 'Try a separate copy of the setup wizard with sample devices. No network or live settings.'),
@@ -177,9 +181,9 @@ class Registry:
         self.local = {service.card.key: service for service in services}
         self.keys = tuple(card.key for card in self.cards)
         if 'technitium' in self.keys:
-            raise ValueError('Technitium is reserved for the beta store.')
+            raise ValueError('Technitium is reserved for its reviewed beta.')
         if 'zerotier' in self.keys:
-            raise ValueError('ZeroTier is reserved for the beta store.')
+            raise ValueError('ZeroTier is reserved for its reviewed beta.')
         for key, service in self.local.items():
             refs = (*service.requires, *service.conflicts)
             if (key in refs or len(set(refs)) != len(refs)
@@ -206,6 +210,8 @@ class Registry:
         return '+'.join(sorted(chosen))
 
     def members(self, profile):
+        if profile == STORE_ONLY and not self.local:
+            return ()
         ids = BUNDLES.get(profile, profile.split('+'))
         if self.encode(ids) != profile:
             raise ValueError('Noncanonical app selection.')
@@ -216,6 +222,8 @@ class Registry:
         return set(keys).issubset(self.members(profile))
 
     def label(self, profile):
+        if profile == STORE_ONLY and not self.local:
+            return 'UniFi App Store'
         return self.labels.get(profile) or ', '.join(self.labels[k] for k in self.members(profile))
 
     def settings(self, profile, answers):
@@ -415,11 +423,13 @@ class Facts:
     stopliga_mode: str = "active"
     unified_updates: bool = False
     model: str = ''
-    beta_releases: bool | None = None  # Older managers do not support this preference.
+    beta_catalog: bool = False
     ipv6_dns: bool = False
     netbird_mode: str = 'unlinked'
     technitium_beta: str = ''
     zerotier_beta: str = ''  # Older managers can only run a temporary store preview.
+
+    routed_choices: Callable[[],dict[str,str]] | None = field(default=None,repr=False,compare=False)
 
     @property
     def automatic(self):
@@ -489,7 +499,8 @@ class Facts:
                    netbird_mode=(values("NETBIRD") or ["unlinked"])[0],
                    technitium_beta={('0',):'available', ('1',):'installed'}.get(tuple(values('TECHNITIUM_BETA')), ''),
                    zerotier_beta={('0',):'available', ('1',):'installed'}.get(tuple(values('ZEROTIER_BETA')), ''),
-                   beta_releases={("0",):False, ("1",):True}.get(tuple(values("BETA_RELEASES"))))
+                   beta_catalog=(values('BETA_CATALOG') == ['1'] or
+                                 (not values('BETA_CATALOG') and values('BETA_RELEASES') == ['1'])))
 
     def resolve(self, value, host):
         if value == "auto":

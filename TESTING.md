@@ -26,7 +26,7 @@ On isolated Linux ARM64, two clients used a real self-hosted controller. Checks 
 
 ## ZeroTier beta lab
 
-The [ZeroTier beta](docs/zerotier.md) uses a separate download. Isolated ARM64 tests used a private controller, a remote member and a LAN service. They covered menu installation, rejection with betas off, TCP and UDP access, blocked destinations, disabling and re-enabling betas, removal and a full guest reboot. The Tailscale process stayed running during the menu test.
+The [ZeroTier beta](docs/zerotier.md) uses a separate download. Isolated ARM64 tests used a private controller, a remote member and a LAN service. They covered menu installation, TCP and UDP access, blocked destinations, pause, resume, removal and a full guest reboot. The Tailscale process stayed running during the menu test.
 
 The lab used local discovery and local copies of the release assets. Public Central, mobile networks and physical gateway performance still need real-world checks.
 

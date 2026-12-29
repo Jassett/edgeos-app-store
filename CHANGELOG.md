@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.8.6](https://github.com/jcastro/unifi-app-store/releases/tag/v1.8.6) · 2026-12-29
+
+**Tailscale routed networks and AdGuard Home Sync recovery**
+
+- Share private IPv4 networks behind another LAN router in Tailscale or Headscale. Each route is opt-in. The store withdraws a missing route and restores it when the same path returns. Existing LAN selections and the exit node stay independent. [Sharing guide](https://github.com/jcastro/unifi-app-store/blob/main/docs/tailscale.md#networks-behind-another-router)
+- AdGuard Home now distinguishes a missing DNS test rule from the expected HTTP 401 on a signed-out dashboard. Repair restores the test rule and reporting exclusions while preserving custom access policies. [Sync settings](https://github.com/jcastro/unifi-app-store/blob/main/docs/recovery.md#adguard-home-sync)
+- On 1.8.x, updates that only change the DNS watcher keep AdGuard and its dashboard running when the saved settings need no repair.
+- Find ZeroTier and Technitium DNS in **Apps** with a **Beta** label. The separate beta setting is gone.
+- Choose **Install beta** to install an app individually. On a new gateway, you can install the store first without choosing a stable app.
+- Store updates leave paused apps paused. Automatic updates still skip beta apps.
+- Upgrade from **Maintenance → Check for store updates → Update**.
+
 ## [1.8.4](https://github.com/jcastro/unifi-app-store/releases/tag/v1.8.4) · 2026-12-29
 
 **Faster menu startup and safer updates**

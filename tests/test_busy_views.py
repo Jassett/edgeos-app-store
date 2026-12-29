@@ -35,15 +35,15 @@ class BusyViews(unittest.TestCase):
                 + mock + self.incomplete + self.lock + 'lock "$@"\n')
         return ['bash', '-c', code, 'test', self.path, self.data, operation]
 
-    def test_wait_only_for_status_and_beta_preference(self):
+    def test_wait_only_for_status(self):
         for operation in ('stopliga-info','stopliga-status','movistar-info','ipv6-info','ipv6-apply','stopliga-sync',
                           'stopliga-edit','stopliga-clear','stopliga-options','movistar-edit',
-                          'movistar-clear','movistar-check','beta-on','beta-off','beta-run','update','rollback',''):
+                          'movistar-clear','movistar-check','technitium-info','zerotier-info','beta-run','update','rollback',''):
             with self.subTest(operation=operation):
                 args = self.command(operation,'flock() { echo "$*"; }\n')
                 actual = sp.run(args, text=True, capture_output=True, check=True, timeout=3)
                 self.assertEqual(actual.stderr, '')
-                can_wait = operation in ('stopliga-info','stopliga-status','movistar-info','ipv6-info','beta-on','beta-off')
+                can_wait = operation in ('stopliga-info','stopliga-status','movistar-info','ipv6-info','technitium-info','zerotier-info')
                 self.assertEqual(actual.stdout.strip(), '-w 8 9' if can_wait else '-n 9')
 
     def test_interrupted_dns_change_requires_repair_even_with_a_free_lock(self):

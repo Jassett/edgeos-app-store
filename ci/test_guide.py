@@ -4,20 +4,23 @@ import subprocess
 import unittest
 
 import verify as ci
-from compat import APPLICATIONS
+from compat import APPLICATIONS, BETA_APPS
 
 
 class PublicGuide(unittest.TestCase):
     def test_readme_catalog(self):
         intro = (ci.ROOT / 'README.md').read_text(encoding='utf-8').split('## Catalog', 1)[1]
-        count = re.search(r'\b(\d+) apps? available\b', intro)
-        self.assertIsNotNone(count, 'Include the available app count in the README')
-        self.assertEqual(int(count[1]), len(APPLICATIONS))
+        betas = tuple(app for key,app in BETA_APPS.items() if key != 'store')
+        count = re.search(r'\b(\d+) stable apps? and (\d+) betas?\b', intro)
+        self.assertIsNotNone(count, 'Include the stable and beta app counts in the README')
+        self.assertEqual(tuple(map(int,count.groups())), (len(APPLICATIONS),len(betas)))
         rows = [line.split('|') for line in intro.splitlines() if line.startswith('|')][2:]
-        self.assertEqual(len(rows), len(APPLICATIONS), 'Update the app table')
-        for row, app in zip(rows, APPLICATIONS):
+        catalog = APPLICATIONS + betas
+        self.assertEqual(len(rows), len(catalog), 'Update the app table')
+        for row, app in zip(rows, catalog):
             self.assertIn(app.name, row[1])
             self.assertEqual(row[2].strip(), app.category)
+            self.assertEqual('**Beta**' in row[1], app in betas)
 
     def test_readme_stays_single_app(self):
         text = (ci.ROOT / 'README.md').read_text(encoding='utf-8')

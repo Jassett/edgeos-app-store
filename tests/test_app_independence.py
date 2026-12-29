@@ -11,11 +11,14 @@ from unittest.mock import Mock,call,patch
 import ucg
 import wizard as w
 from gateway import ts_options as ts,updates
-from test_options import facts,current,prefs
+from test_options import isolate_routes,facts,current,prefs
 from tools import build_package
 
 
 class AppBoundaries(unittest.TestCase):
+    def setUp(self):
+        isolate_routes(self)
+
     def test_same_controls_with_or_without_the_other_app(self):
         for key in ('adguard','tailscale'):
             controls=[]

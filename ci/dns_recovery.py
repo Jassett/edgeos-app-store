@@ -125,9 +125,16 @@ def run(base,uid,gid,stack):
             dns_ipv6.check(dual,ns,'filtered')
             dns_ipv6.check(dual,ns,'private')
             stop()
-            cfg.write_text(cfg.read_text().replace('  ignored_enabled: true','  ignored_enabled: false')
+            # Sync replaces the whole list. The manager owns the file while
+            # AdGuard is stopped and must keep the user's other rule intact.
+            raw=cfg.read_text()
+            assert "  - '||dns-healthcheck.test^'" in raw
+            os.chown(cfg,os.geteuid(),os.getegid())
+            cfg.write_text(raw.replace("  - '||dns-healthcheck.test^'\n",'')
+                           .replace('  ignored_enabled: true','  ignored_enabled: false')
                            .replace('    - dns-healthcheck.test','    - existing.test'))
             lan.migrate_probe(cfg)
+            assert cfg.read_text().count(lan.PROBE_RULE)==1
         elif len(steps)==6:
             lookup('dns-healthcheck.test',fallback=True)
             dns_ipv6.check(dual,ns,'native')

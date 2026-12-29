@@ -75,7 +75,8 @@ class Catalog(unittest.TestCase):
 
     def test_preview_uses_the_same_picker_without_ssh_or_installation(self):
         for args,keys,expected in (
-                (['--demo'],['2',''],f'Selected 1 of {len(APPLICATIONS)}'),
+                (['--demo'],['2',''],f'Selected 1 of {len(APPLICATIONS)+len(w.BETA_MENUS)}'),
+                (['--demo'],['/beta','6'],'Technitium DNS'),
                 (['--demo','20'],['p','20'],f'Selected 1 of {max(20,len(APPLICATIONS))}'),
                 (['--demo','20'],['/vpn','1','/','q'],'Canceled'),
                 (['--help'],[],'Usage · setup.sh')):
@@ -424,8 +425,9 @@ class Catalog(unittest.TestCase):
     def test_menu_preview_never_dispatches_even_on_destructive_option(self):
         with patch.object(w,'maintenance') as dispatch,patch.object(ucg,'execute') as execute, \
                 patch.object(w,'session') as ssh,patch.object(ucg,'main') as cli:
-            updates,status,advanced,quit_app = [str(len(APPLICATIONS)+n) for n in range(1,5)]
+            updates,status,advanced,quit_app = [str(len(APPLICATIONS)+len(w.BETA_MENUS)+n) for n in range(1,5)]
             for path,label in [([status],'Status and diagnostics'),(['1','2'],'Change dashboard access'),
+                               (['6'],'Technitium DNS'),(['7'],'ZeroTier'),
                                ([updates],'Automatic updates · On'),([advanced,'4','1'],'Uninstall and keep data'),
                                ([advanced,'4','2'],'Delete all installed apps and their data'),([advanced,'5',quit_app],'Exit')]:
                 with redirect_stdout(io.StringIO()) as view,patch('builtins.input',side_effect=path):
@@ -780,6 +782,12 @@ print('COMPLETE')
         self.assertIn('Limited RAM',str(alerts))
         self.assertNotIn('green',str(alerts))
         self.assertIn('Incomplete',str(w.status_summary('',failed=True)))
+        for symptom,label in [('AdGuard DNS blocking failed over UDP','dns-healthcheck.test'),
+                              ('AdGuard dashboard HTTP 200 (expected 401)','dashboard access')]:
+            output='ucgf-adguard.service active / enabled\nCheck failed (both) · '+symptom
+            summary=w.status_summary(output,failed=True)
+            self.assertTrue(any(name=='AdGuard' and label in why and tone=='error' for name,why,tone in summary))
+            self.assertNotIn('Filtering DNS',str(summary))
 
 
 class EscapeNavigation(unittest.TestCase):

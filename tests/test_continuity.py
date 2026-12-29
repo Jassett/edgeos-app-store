@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 from gateway import ts_options as ts, updates as up
-from test_options import prefs
+from test_options import isolate_routes,prefs
 
 class SafeRelease(unittest.TestCase):
     def setUp(self):
@@ -175,6 +175,35 @@ class SafeRelease(unittest.TestCase):
         self.replace('versions',(self.new/'versions').read_text().replace('v1.0.3','v1.0.4'))
         self.assertEqual(scope(),'adguard+stopliga')
 
+    def test_modern_watcher_update_requires_an_unchanged_probe_and_identical_runtime(self):
+        for root,number in ((self.old,'1.8.4'),(self.new,'1.8.6')):
+            file=root/'versions'
+            file.write_text('UniFi Gateway '+number+' · '+file.read_text().split(' · ',1)[1])
+            up.refresh_manifest(root,self.names)
+        self.replace('lan.py','new DNS watcher')
+        def scope():
+            return up.restart_scope(self.old,self.new,separate_dns=True)
+        with patch.object(up.sp,'check_output') as check:
+            self.assertEqual(scope(),'adguard')
+            check.assert_not_called()
+            with patch.object(up,'C',self.old),patch.object(up,'__file__',str(self.new/'updates.py')):
+                check.return_value=b'keep\n'
+                self.assertEqual(scope(),'@none')
+                self.assertFalse(up.menu_only(self.old,self.new))
+                check.assert_called_once_with([up.sys.executable,'-IBS',str(self.new/'lan.py'),'probe-plan'],timeout=20)
+                check.return_value=b'migrate\n'
+                self.assertEqual(scope(),'adguard')
+                check.return_value=b'unexpected'
+                with self.assertRaisesRegex(ValueError,'migration plan'):scope()
+                check.reset_mock()
+                for name in ('panel.socket','AdGuardHome','dns.service','ucg-helper'):
+                    self.replace(name,'replaced')
+                    self.assertEqual(scope(),'adguard')
+                    self.replace(name,(self.old/name).read_text())
+                self.replace('versions',(self.new/'versions').read_text().replace('v1.0.3','v1.0.4'))
+                self.assertEqual(scope(),'adguard')
+                check.assert_not_called()
+
     def test_runtime_changes_are_scoped_for_every_combination(self):
         self.network_installation()
         runtime={'adguard':'lan.py','movistar':'local/movistar.service',
@@ -262,6 +291,9 @@ class SafeRelease(unittest.TestCase):
             self.assertTrue(up.due(45,obj))
 
 class Routing(unittest.TestCase):
+    def setUp(self):
+        isolate_routes(self)
+
     def test_local_status_omits_peers_and_falls_back_on_older_clients(self):
         status={"BackendState":"Running","Self":{"Online":True,"ExitNodeOption":True}}
         for legacy in (False,True):
@@ -540,7 +572,8 @@ class ManagerUpdates(unittest.TestCase):
                      patch.object(wizard.ucg,'execute') as cmd, patch('builtins.input',side_effect=[answer]), \
                      contextlib.redirect_stdout(io.StringIO()) as output:
                     wizard.maintenance([],None,site,'10.24.0.1')
-                    self.assertIn('store and every installed app',output.getvalue())
+                    self.assertIn('store and stable apps',output.getvalue())
+                    self.assertIn('Beta apps stay manual',output.getvalue())
                     if answer=='1':cmd.assert_called_once_with([],'updates-off' if previous else 'updates-on')
                     else:cmd.assert_not_called()
 

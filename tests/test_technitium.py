@@ -36,7 +36,7 @@ UCG_APPS=tailscale
 
 
 def facts(flag='1', installed='0'):
-    return compat.Facts.parse(BASE+'UCG_BETA_RELEASES='+flag+'\nUCG_TECHNITIUM_BETA='+installed)
+    return compat.Facts.parse(BASE+'UCG_BETA_CATALOG='+flag+'\nUCG_TECHNITIUM_BETA='+installed)
 
 
 def status(**changes):
@@ -46,17 +46,16 @@ def status(**changes):
 
 
 class Menu(unittest.TestCase):
-    def test_only_installed_manager_with_opt_in(self):
-        for state in (facts('0'), facts(installed='2'), facts(installed='1\nUCG_TECHNITIUM_BETA=0'),
+    def test_only_a_supported_manager_can_run_the_app(self):
+        for state in (facts(installed='2'), facts(installed='1\nUCG_TECHNITIUM_BETA=0'),
                       replace(facts(), model='UX7'), replace(facts(),arch='amd64'),
                       replace(facts(),saved_only=True), replace(facts(),custom=True)):
             self.assertNotIn('Technitium', str(w.store_actions(state, False)))
             with self.assertRaises(ValueError), patch.object(sp,'check_output') as execute, redirect_stdout(io.StringIO()):
                 w.beta_menu([],state,'beta-technitium','technitium',HOST)
             execute.assert_not_called()
-        for value,text in [('0','Available'),('1','Installed')]:
-            menu = w.store_actions(facts(installed=value), False)[':betas'][1]
-            self.assertIn(('Technitium DNS · '+text,'beta-technitium','technitium'),menu)
+        for value in ('0','1'):
+            self.assertEqual(w.visible_betas(facts(installed=value))['technitium'].name,'Technitium DNS')
         for catalog in (compat.REGISTRY.keys,compat.APP_TEMPLATES,up.NAMES,w.available_apps(facts())):
             self.assertNotIn('technitium', catalog)
         for key in ('technitium','adguard+technitium','tailscale+technitium'):
@@ -122,14 +121,13 @@ class Menu(unittest.TestCase):
             execute.return_value=json.dumps(status(password='weak'))
             with self.assertRaises(ValueError):w.technitium_call([],'install')
 
-    def test_disabling_warns_and_destructive_actions_require_consent(self):
+    def test_damaged_app_removal_requires_consent(self):
         output=io.StringIO()
         with (patch.object(ucg,'execute') as run,patch.object(w,'actions',return_value=False),
               patch.object(w,'technitium_call',return_value=dict(installed=True,damaged=True,instance=REV)) as remote,
               redirect_stdout(output)):
-            w.beta_menu([],facts(installed='1'),'betas','')
             w.technitium_menu([],facts(installed='1'),HOST)
-        self.assertIn('Technitium will pause',output.getvalue())
+        self.assertIn('also deletes its DNS settings',output.getvalue())
         remote.assert_called_once_with([],'info')
         run.assert_not_called()
 
@@ -149,9 +147,12 @@ class Channel(unittest.TestCase):
     def gateway(self,*args):
         return up.technitium_beta('arm64','UCGFIBER',*args)
 
-    def test_off_means_off_and_stable_cannot_start_the_service(self):
+    def test_info_is_local_and_no_action_is_implied(self):
         with patch.object(up,'get') as fetch, patch.object(sp,'run') as command:
-            for op in ('info','check','install','resume','recover','remove','discard'):
+            with redirect_stdout(io.StringIO()) as out:self.gateway('info')
+            self.assertFalse(json.loads(out.getvalue())['installed'])
+            self.assertFalse(self.flag.exists())
+            for op in ('install','resume','recover','remove','discard'):
                 with self.assertRaises(ValueError):self.gateway(op)
             self.flag.symlink_to(self.root/'enabled')
             with self.assertRaises(ValueError):self.gateway('check')

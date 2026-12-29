@@ -22,7 +22,7 @@ VERSION, PIN = next(iter(up.ZEROTIER_BETAS.items()))
 
 
 def facts(enabled='1', installed='0'):
-    return compat.Facts.parse(BASE+'UCG_BETA_RELEASES='+enabled+'\nUCG_ZEROTIER_BETA='+installed)
+    return compat.Facts.parse(BASE+'UCG_BETA_CATALOG='+enabled+'\nUCG_ZEROTIER_BETA='+installed)
 
 
 def status(**kwargs):
@@ -31,16 +31,13 @@ def status(**kwargs):
 
 
 class Menu(unittest.TestCase):
-    def test_only_the_enabled_separate_menu(self):
-        for value in (facts('0'), facts('0','1'), facts('0','unknown')):
-            self.assertIsNone(w.store_actions(value, True)[':betas'][1])
+    def test_only_supported_catalog_entries(self):
         for reading in ('2','0\nUCG_ZEROTIER_BETA=1',''):
-            self.assertNotIn('ZeroTier',str(w.store_actions(facts(installed=reading),True)))
-        for flag, text in [('0','Available'),('1','Installed')]:
-            menu=w.store_actions(facts(installed=flag),True)[':betas'][1]
-            self.assertIn(('ZeroTier · '+text,'beta-zerotier','zerotier'),menu)
+            self.assertNotIn('zerotier',w.visible_betas(facts(installed=reading)))
+        for flag in ('0','1'):
+            self.assertEqual(w.visible_betas(facts(installed=flag))['zerotier'].name,'ZeroTier')
         for change in (dict(custom=True),dict(saved_only=True),dict(arch='amd64'),dict(model='UX7')):
-            self.assertNotIn(':betas',w.store_actions(replace(facts(),**change),False))
+            self.assertNotIn('zerotier',w.visible_betas(replace(facts(),**change)))
         self.assertNotIn('zerotier',compat.REGISTRY.keys)
         self.assertNotIn('zerotier',compat.APP_TEMPLATES)
         self.assertNotIn('zerotier',up.NAMES)
@@ -53,9 +50,9 @@ class Menu(unittest.TestCase):
         with self.assertRaises(ValueError):
             compat.Registry(builtins=(*compat.BUILTINS,compat.BETA_APPS['zerotier']))
 
-    def test_direct_wizard_calls_before_opt_in_or_on_older_store(self):
+    def test_direct_calls_on_unsupported_device(self):
         with patch.object(sp,'check_output') as run, redirect_stdout(io.StringIO()):
-            for f in (facts('0'),facts(installed='unknown'),replace(facts(),model='UX7')):
+            for f in (facts(installed='unknown'),replace(facts(),model='UX7')):
                 with self.assertRaises(ValueError):
                     w.beta_menu([],f,'beta-zerotier','zerotier')
             run.assert_not_called()
@@ -95,12 +92,11 @@ class Menu(unittest.TestCase):
             run.return_value=json.dumps(status(node='\x1b[31m'))
             with self.assertRaises(ValueError):w.zerotier_call([],'info')
 
-    def test_disable_tells_user_about_pause(self):
-        out=io.StringIO()
-        with redirect_stdout(out),patch.object(w,'actions',return_value=True),patch.object(ucg,'execute') as run:
-            w.beta_menu([],facts(installed='1'),'betas','')
-            run.assert_called_once_with([],'beta-off')
-        self.assertIn('ZeroTier will pause',out.getvalue())
+    def test_older_manager_requires_update_without_changing_preferences(self):
+        with redirect_stdout(io.StringIO()) as out,patch.object(w,'zerotier_call') as run:
+            w.beta_menu([],facts('0'),'beta-zerotier','zerotier')
+            run.assert_not_called()
+        self.assertIn('Update the store first',out.getvalue())
 
     def test_damaged_identity_needs_explicit_removal(self):
         broken=dict(installed=True,damaged=True,instance='abc0123456789def')
@@ -125,9 +121,12 @@ class Channel(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
 
-    def test_opt_out_blocks_all_downloads_and_start_paths(self):
+    def test_idle_catalog_never_installs_or_changes_the_store(self):
         with patch.object(up,'get') as get, patch.object(sp,'run') as run:
-            for cmd in ('check','install','info','allow','clear','pause','resume','remove','recover','discard'):
+            with redirect_stdout(io.StringIO()) as out:up.zerotier_beta('arm64','UCGFIBER','info')
+            self.assertEqual(json.loads(out.getvalue()),{'installed':False})
+            self.assertFalse(self.flag.exists())
+            for cmd in ('install','allow','clear','pause','resume','remove','recover','discard'):
                 with self.assertRaises(ValueError):up.zerotier_beta('arm64','UCGFIBER',cmd)
             for path in ('site-dns','pending'):
                 self.flag.touch()
@@ -220,4 +219,4 @@ class Channel(unittest.TestCase):
         (self.root/'components').write_text('zerotier\n')
         p=sp.run(['bash','-s','--','add'],cwd=self.root,text=True,input=src,capture_output=True)
         self.assertNotEqual(p.returncode,0)
-        self.assertIn('beta store',p.stderr)
+        self.assertIn('Install beta',p.stderr)

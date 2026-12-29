@@ -9,14 +9,14 @@ Back up UniFi first. On your local network, open **UniFi Network → Devices →
 Paste the [installer](../install.sh) command on the **gateway** and press **Enter**.
 
 ```sh
-( installer=$(curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 https://raw.githubusercontent.com/jcastro/unifi-app-store/v1.8.4/install.sh) && bash -c "$installer" )
+( installer=$(curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 https://raw.githubusercontent.com/jcastro/unifi-app-store/v1.8.6/install.sh) && bash -c "$installer" )
 ```
 
 If the line ends before `"$installer" )`, press **Ctrl+C** and paste it again.
 
 ## 2. Choose one app
 
-Use **↑ ↓** and **Enter**. Choose **Available** to install or **Installed** to [manage an app](maintenance.md#manage-installed-apps). Press **q** to quit.
+Use **↑ ↓** and **Enter**. Choose **Available** to install or **Installed** to [manage an app](maintenance.md#manage-installed-apps). Select a [**Beta** app](maintenance.md#try-a-beta) directly from the same list. Press **q** to quit.
 
 ![Choose an app](screenshots/choose.png)
 
@@ -51,7 +51,7 @@ Choose **NetBird Cloud** or an HTTPS management server, then **Client only** or 
 
 Press **Tab** to highlight **Continue**, then **Enter**. Review the settings and choose **Install** or **Cancel**. Keep the console open until setup finishes.
 
-The store and all installed apps update automatically every 24 hours. [One switch](maintenance.md#update-the-manager) controls them all.
+The store and installed stable apps update automatically every 24 hours. [One switch](maintenance.md#update-the-manager) controls them all.
 
 ![Review before installing](screenshots/review.png)
 

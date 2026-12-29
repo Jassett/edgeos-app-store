@@ -384,6 +384,7 @@ def check_policy(rows,port,apply=False,verify=False,*,previous=None,live=None):
 
 PROBE_NAME='dns-healthcheck.test'
 OLD_PROBE='ucg-block.test'
+PROBE_RULE='||'+PROBE_NAME+'^'
 
 
 def yaml_block(text,key):
@@ -400,13 +401,42 @@ def yaml_block(text,key):
     return first,next_key.start() if next_key else len(text)
 
 
+def ensure_probe_rule(raw):
+    """Keep the one local test rule when Sync has replaced the custom rules."""
+    header=re.compile(r'^user_rules:([^\n]*)',re.M)
+    match=header.search(raw)
+    entry="  - '"+PROBE_RULE+"'\n"
+    if not match:
+        # Do not add a duplicate key to a hand-edited document.
+        require(not re.search(r"""^['"]?user_rules['"]?\s*:""",raw,re.M),'Unsupported AdGuard custom rules')
+        return raw+('' if raw.endswith('\n') else '\n')+'user_rules:\n'+entry
+    require(not header.search(raw,match.end()),'Duplicate AdGuard custom rules')
+    if match[1].strip() in ('[]','null'):
+        return raw[:match.start()]+'user_rules:\n'+entry+raw[match.end():].removeprefix('\n')
+    start,end=yaml_block(raw,'user_rules')
+    # Scope the search to this list. Ignore lists and comments cannot prove blocking.
+    def find_rule(name):
+        return re.compile(r"""^  - [ \t]*(['"]?)\|\|"""+re.escape(name)+r"""\^\1[ \t\r]*$""",re.M).search(raw,start,end)
+    if find_rule(PROBE_NAME):return raw
+    require(not re.compile(r'^  - .*dns-healthcheck\.test',re.I|re.M).search(raw,start,end),
+            'Review conflicting rules for dns-healthcheck.test')
+    found=find_rule(OLD_PROBE)
+    if found:
+        return raw[:found.start()]+found[0].replace(OLD_PROBE,PROBE_NAME)+raw[found.end():]
+    return raw[:start]+('' if raw[start-1]=='\n' else '\n')+entry+raw[start:]
+
+
 def quiet_probe(raw):
-    """Edit only the two ignore lists in AdGuard's own serialized configuration."""
+    """Restore the reserved check and keep it out of both reporting lists."""
     sections=('querylog','statistics')
     if raw.lstrip().startswith('{'):
-        data=json.loads(raw)
-        if 'user_rules' in data:
-            data['user_rules']=['||'+PROBE_NAME+'^' if r=='||'+OLD_PROBE+'^' else r for r in data['user_rules']]
+        data=_ag6_json(raw)
+        rules=data.setdefault('user_rules',[])
+        require(isinstance(rules,list) and all(isinstance(r,str) for r in rules),'Invalid AdGuard custom rules')
+        if PROBE_RULE not in rules:
+            require(not any(PROBE_NAME in r.lower() for r in rules),'Review conflicting rules for dns-healthcheck.test')
+            if '||'+OLD_PROBE+'^' in rules:rules[rules.index('||'+OLD_PROBE+'^')]=PROBE_RULE
+            else:rules.append(PROBE_RULE)
         for key in sections:
             section=data.setdefault(key,{})
             require(isinstance(section,dict),'Invalid AdGuard settings')
@@ -416,11 +446,7 @@ def quiet_probe(raw):
             if PROBE_NAME not in names:names.append(PROBE_NAME)
             section['ignored_enabled']=True
         return json.dumps(data,ensure_ascii=False,allow_nan=False)
-    # Keep large custom rule sets intact unless the legacy rule is present.
-    if '||'+OLD_PROBE+'^' in raw and re.search(r'^user_rules:[ \t\r]*$',raw,re.MULTILINE):
-        start,end=yaml_block(raw,'user_rules')
-        legacy=r"""(?m)^(  - [ \t]*['"]?\|\|)ucg-block\.test(?=\^['"]?[ \t\r]*$)"""
-        raw=raw[:start]+re.sub(legacy,r'\g<1>'+PROBE_NAME,raw[start:end])+raw[end:]
+    raw=ensure_probe_rule(raw)
     for key in sections:
         start,end=yaml_block(raw,key)
         original=raw[start:end]
@@ -452,20 +478,67 @@ def quiet_probe(raw):
     return raw
 
 
-def migrate_probe(path):
-    """Called with AdGuard stopped and a rollback snapshot already in place."""
-    require(path.is_file() and not path.is_symlink(),'Invalid AdGuard configuration')
-    raw=path.read_text()
-    updated=quiet_probe(raw)
-    if updated==raw:return
-    temp=path.with_name('.probe-'+os.urandom(8).hex())
+def probe_settings(previous):
+    """A replica may have lost both the local filter and its client restrictions."""
+    updated=quiet_probe(previous.decode('utf-8')).encode('utf-8')
+    scope=_ag6_read(D/'lan6.json',4096,optional=True)
+    lost_access=False
+    if scope is None and PROBE_RULE.encode() not in previous and (D/'address').is_file():
+        if previous.lstrip().startswith(b'{'):
+            dns=_ag6_json(previous).get('dns',{})
+            lost_access=isinstance(dns,dict) and dns.get('allowed_clients')==[] and dns.get('disallowed_clients')==[]
+        else:
+            lost_access=all(b'\n  '+name+b': []\n' in previous for name in (b'allowed_clients',b'disallowed_clients'))
+    if scope is not None or lost_access:
+        # Refuse incompatible IPv6 settings before the manager stops live DNS.
+        try:
+            checked=_ag6_patch(updated,scope,scope,restore_empty=True)
+            lost_access=checked!=updated
+            updated=checked
+        except (ValueError,TypeError,KeyError,AttributeError,RecursionError,IndexError):
+            raise ValueError('Check AdGuard DNS access and listeners. Exclude dns.accessLists from Sync.') from None
+    require(len(updated)<=16*MIB,'AdGuard settings too large')
+    return updated,lost_access
+
+
+def probe_plan(path):
+    """Compare the exact bytes a migration would write, without touching live DNS."""
+    require(not path.parent.is_symlink() and not path.is_symlink() and path.is_file(),'Invalid AdGuard configuration')
+    previous=_ag6_read(path,16*MIB)
+    candidate,restored_clients=probe_settings(previous)
+    return previous,candidate,restored_clients
+
+
+def migrate_probe(path,*,repair=False,preview=False):
+    """Upgrades already stopped AdGuard. Explicit Repair stops only a changed resolver."""
+    previous,candidate,restored_clients=probe_plan(path)
+    if candidate==previous:return
+    temp=path.with_name('.probe-'+os.urandom(8).hex()+'.yaml')
+    restart=False
     try:
-        with temp.open('x') as out:
-            os.fchmod(out.fileno(),0o600)
-            out.write(updated)
-            out.flush()
-            os.fsync(out.fileno())
-        os.replace(temp,path)
+        write_private(temp,candidate)
+        if repair or preview:
+            require(config_valid(temp) and _ag6_read(temp,16*MIB)==candidate,
+                    'Could not validate the repaired AdGuard settings')
+            if preview:return
+            state=command('systemctl','show','-p','ActiveState','--value',AG_UNIT.name).strip()
+            require(state in ('active','inactive','failed'),'Wait for AdGuard to finish starting or stopping')
+            restart=state=='active'
+            if restart:service_action('stop')
+        try:
+            require(_ag6_read(path,16*MIB)==previous,'AdGuard settings changed. Retry with Sync paused.')
+            os.replace(temp,path)
+            sync_dir(path.parent)
+        finally:
+            if restart:
+                try:service_action('start')
+                except (OSError,sp.SubprocessError):
+                    _ag6_replace(path,candidate,previous)
+                    service_action('start')
+                    raise
+        if restored_clients:
+            print('AdGuard Home · Restored the saved DNS client restrictions. Exclude dns.accessLists from Sync.')
+        print('AdGuard Home · Restored local DNS checks. Keep '+PROBE_RULE+' in any synced custom rules.')
     finally:
         temp.unlink(missing_ok=True)
 
@@ -2284,7 +2357,7 @@ def _ag6_fields(raw,start,end,indent):
     return fields
 
 
-def _ag6_patch(raw,old,new,*,restoring=False):
+def _ag6_patch(raw,old,new,*,restoring=False,restore_empty=False):
     """Only edit the two managed DNS lists. All other YAML bytes remain intact."""
     before=_ag6_scope(old)
     after=_ag6_scope(new)
@@ -2314,6 +2387,7 @@ def _ag6_patch(raw,old,new,*,restoring=False):
         fields=_ag6_fields(raw,start,end,b'  ')
         dns={}
         policy=('serve_plain_dns','disallowed_clients','aaaa_disabled','use_dns64') if activating else ()
+        if restore_empty and not activating:policy=('disallowed_clients',)
         for name in (*names,'port',*policy):
             if name not in fields:continue
             chunk=raw[slice(*fields[name])]
@@ -2334,6 +2408,12 @@ def _ag6_patch(raw,old,new,*,restoring=False):
     changes={}
     for name,base,prior,desired in zip(names,(hosts,clients),before,after):
         values=dns[name]
+        # An empty allowlist with no deny rules permits every client. Only
+        # narrow it to the saved scope, never replace a custom policy.
+        if (restore_empty and old==new and name=='allowed_clients' and values==[]
+                and dns.get('disallowed_clients')==[]):
+            changes[name]=base+desired
+            continue
         require(isinstance(values,list) and all(isinstance(s,str) for s in values) and
                 sorted(values)==sorted(base+prior),'Custom AdGuard listener or access list detected')
         if prior!=desired:
@@ -2581,8 +2661,12 @@ def main(action,*args):
     if action in ('save-config','restore-config'):
         config_snapshot(action=='save-config')
         return
-    if action=='quiet-probe':
-        migrate_probe(D/'agh/AdGuardHome.yaml')
+    if action=='probe-plan':
+        previous,candidate,_=probe_plan(D/'agh/AdGuardHome.yaml')
+        print('keep' if previous==candidate else 'migrate')
+        return
+    if action in ('quiet-probe','repair-probe','preview-probe'):
+        migrate_probe(D/'agh/AdGuardHome.yaml',repair=action=='repair-probe',preview=action=='preview-probe')
         return
     if action=='quota':
         show_rate()

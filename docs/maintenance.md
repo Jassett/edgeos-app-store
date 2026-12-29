@@ -18,7 +18,7 @@ Choose an **Available** app, review its settings and select **Install**. The loc
 
 Select an **Installed** app to open its settings. **Esc** goes back in interactive menus and cancels confirmations. In the catalog it clears a search without quitting. Use **q** or **Exit** to quit. When the terminal reports a new size, the menu adjusts without losing your selection.
 
-Removal options appear in red when colors are enabled. Confirmations start on **Cancel**. Deleting the last app also removes the manager.
+Removal options appear in red when colors are enabled. Confirmations start on **Cancel**. If a beta is installed, deleting the last stable app keeps the store and the beta. To remove everything, use **Maintenance → Uninstall**.
 
 On UniFi Debug consoles that report no size, the menu measures the screen when it opens. Reopen `unifistore` if that console changes size. If the console does not respond, use the numbered options.
 
@@ -57,17 +57,16 @@ Keep a management device on the list. Reserve its IP and test from both allowed 
 
 ## Try a beta
 
-Run `unifistore` on a UCG Fiber. Choose **Preferences → Beta releases → Enable**. The beta store is off by default. Opening it installs nothing.
+On a UCG Fiber, open **Apps** and select an entry marked **Beta**. If it is your first app, choose **Install store** first. Review the settings and confirm **Install beta**. You can cancel at either step. The store remains installed if you cancel the second step.
 
-- **[Technitium DNS](technitium.md)** filters selected LANs. Only one filter can manage port 53. Disabling betas restores native UniFi DNS and keeps the Technitium settings.
-- **[ZeroTier](zerotier.md)** joins a private network after you choose **Install beta**. LAN sharing starts off. Disabling betas pauses this member and keeps its identity. Enable betas again and choose **Resume** to reconnect.
-- **Store and installer → Run beta** opens a sample wizard with no network access for up to 15 minutes. It cannot change your gateway. This temporary session can finish after you disable betas.
+- **[Technitium DNS](technitium.md)** filters selected LANs. Only one filter can manage port 53. Pausing Technitium restores native UniFi DNS.
+- **[ZeroTier](zerotier.md)** joins a private network. LAN sharing starts off.
 
-Press **Esc** to return. Choose **Preferences → Beta releases → Disable beta releases** to turn the beta store off. Stable app profiles and daily updates exclude beta packages.
+Reopen the app to pause, resume or remove it. Previously paused apps stay paused. Press **Esc** to return. Automatic updates skip betas.
 
 ## Update the manager
 
-Open `unifistore` and choose **Preferences → Automatic updates**. Select **Enable** or **Disable**. The menu refreshes and shows the saved setting for the store and all installed apps.
+Open `unifistore` and choose **Preferences → Automatic updates**. Select **Enable** or **Disable**. The menu refreshes and shows the saved setting for the store and installed stable apps.
 
 - **On** (default for new installations) checks for and installs verified stable releases every 24 hours. StopLiga and Movistar ship with the store. AdGuard Home, Tailscale and NetBird come from their vendors. Major version changes require review.
 - **Off** keeps manual updates available. DNS filtering, AdGuard list refreshes, StopLiga policy checks and offline recovery keep working.
@@ -95,7 +94,7 @@ An active legacy redirect blocks automatic upgrades. Choose **Cancel** to keep i
 
 Back up first. Select the app and confirm **Delete**. This erases its active data and disables rollback. Other apps and separate backups remain. Remove old Tailscale devices separately in [Machines](https://login.tailscale.com/admin/machines).
 
-Deleting the last app removes the manager. The catalog stays open until you quit. Afterward use [Quick start](../README.md#quick-start).
+Deleting the last stable app also removes the manager unless a beta is installed. Removing a beta keeps the manager. The catalog stays open until you quit.
 
 To keep all settings, choose **Maintenance → Uninstall… → Uninstall and keep data**. This removes the shortcut. Run `/data/ucg-fiber/current/open` and select **Saved data → Restore saved apps and settings** to bring it back with your apps.
 

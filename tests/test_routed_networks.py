@@ -1,0 +1,191 @@
+"""Private routed networks must never become implicit LANs or follow another router."""
+import contextlib
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch, Mock
+
+from gateway import ts_options as ts
+import ucg
+import wizard as w
+
+LAN='192.168.10.0/24'
+DEST='192.168.50.0/24'
+PATH='192.168.10.2@br0'
+PATHS={DEST:PATH}
+ROW=dict(dst=DEST,dev='br0',gateway='192.168.10.2',protocol='static',flags=[])
+ADDR=[('br0','192.168.10.1/24')]
+ZONES={'br0':'UBIOS_LAN_LOCAL_USER'}
+PLAN=dict(server=ts.OFFICIAL,profile='abcd',paths=PATHS)
+NODE=dict(w.initial_node(),state='Running',incoming=True,exit_node=True,
+          control_url=ts.OFFICIAL,subnets=[LAN,DEST])
+
+
+class RouteTable(unittest.TestCase):
+    def choices(self,*rows,addresses=ADDR,zones=ZONES):
+        return ts.route_choices(list(rows),addresses,zones)
+
+    def test_explicit_static_only(self):
+        for proto in ('boot','static',3,4):
+            self.assertEqual(self.choices(dict(ROW,protocol=proto)),PATHS)
+        self.assertEqual(self.choices(dict(ROW,dst='192.168.50.7')),{'192.168.50.7/32':PATH})
+
+    def test_ambiguous_or_ineligible(self):
+        cases=[dict(dst=s) for s in ('default','0.0.0.0/0','100.64.1.0/24','203.0.113.0/24',
+                                    '10.0.0.0/8','192.168.10.128/25','192.168.0.0/16')]
+        cases.extend(dict(gateway=v) for v in ('192.168.10.1','192.168.10.0','192.168.10.255','192.168.11.2'))
+        cases.extend([dict(type='blackhole'),dict(type='unreachable'),dict(flags=['linkdown']),
+                      dict(dev='wg0'),dict(table=42),dict(protocol='ospf'),dict(protocol='dhcp'),
+                      dict(nhid=5),dict(nexthops=[ROW]),dict(encap='mpls')])
+        for change in cases:
+            with self.subTest(change=change):
+                self.assertFalse(self.choices(dict(ROW,**change)))
+        for zone in (None,'UBIOS_GUEST_LOCAL_USER','UBIOS_WAN_LOCAL_USER'):
+            self.assertFalse(self.choices(ROW,zones={'br0':zone}))
+        for extra in [('br0','192.168.20.1/24'),('br1','192.168.10.4/24')]:
+            self.assertFalse(self.choices(ROW,addresses=ADDR+[extra]))
+        self.assertFalse(self.choices(ROW,ROW))
+        self.assertFalse(self.choices(ROW,dict(dst='192.168.50.64/26',dev='wg0')))
+
+    def check_path(self,actual,rules=None):
+        data=[json.dumps([ROW,dict(ROW,table=201)]),json.dumps(rules or []),json.dumps(actual)]
+        with patch.object(ts,'run',side_effect=data),patch.object(ts,'read_lans',return_value=(ADDR,ZONES)):
+            return ts.available(PATHS)
+
+    def test_policy_override_and_inactive_table(self):
+        self.assertEqual(self.check_path([ROW]),{DEST})
+        for row in [dict(ROW,table=201),dict(ROW,gateway='192.168.10.3'),dict(ROW,dev='br1'),
+                    dict(ROW,dst='default'),dict(ROW,flags=['dead'])]:
+            self.assertFalse(self.check_path([row]))
+        self.assertFalse(self.check_path([ROW],[{'dst':'192.168.50.128/25'}]))
+        self.assertFalse(self.check_path([]))
+
+
+class AutoSharing(unittest.TestCase):
+    def setUp(self):
+        stack=contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        self.folder=Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        stack.enter_context(patch.object(ts,'ROUTED',self.folder/'routed.json'))
+        self.profile=stack.enter_context(patch.object(ts,'selected_profile',return_value='abcd'))
+        self.live=stack.enter_context(patch.object(ts,'available',return_value=set()))
+        self.command=stack.enter_context(patch.object(ts,'ts'))
+        self.wait=stack.enter_context(patch.object(ts,'wait',side_effect=lambda n:n))
+        self.watcher=stack.enter_context(patch.object(ts,'ensure_watch'))
+        stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+
+    def test_only_one_route_disappears_then_returns(self):
+        other='192.168.51.0/24'
+        plan=dict(PLAN,paths={**PATHS,other:PATH})
+        self.live.return_value={other}
+        partial=ts.refresh_routes(dict(NODE,subnets=[LAN,DEST,other]),plan)
+        self.command.assert_called_once_with('set','--advertise-routes='+LAN+','+other)
+        self.assertTrue(partial['exit_node'])
+        ts.refresh_routes(partial,plan)
+        self.assertEqual(self.command.call_count,1)
+        self.live.return_value={DEST,other}
+        self.assertEqual(ts.refresh_routes(partial,plan)['subnets'],[LAN,DEST,other])
+
+    def test_invalid_inventory_withdraws_only_managed_networks(self):
+        self.live.side_effect=ValueError('bad route response')
+        self.assertEqual(ts.refresh_routes(NODE,PLAN)['subnets'],[LAN])
+        self.command.assert_called_once_with('set','--advertise-routes='+LAN)
+
+    def test_no_transfer_to_another_account(self):
+        ts.save_routes(PLAN)
+        self.assertEqual(ts.load_routes(),PLAN)
+        self.assertEqual(ts.ROUTED.stat().st_mode & 0o777,0o600)
+        for profile,server in [('beef',ts.OFFICIAL),('abcd','https://control.example.test')]:
+            self.profile.return_value=profile
+            node=dict(NODE,control_url=server)
+            self.assertEqual(ts.saved_info(node),node)
+            self.assertEqual(ts.refresh_routes(node,PLAN),node)
+        self.command.assert_not_called()
+
+    def test_no_watcher_without_explicit_selection(self):
+        ts.validate_node(dict(NODE,subnets=[]))
+        self.watcher.assert_not_called()
+        self.command.assert_not_called()
+        self.profile.assert_not_called()
+
+    def test_reject_changed_route_before_save(self):
+        with patch.object(ts,'info',return_value=dict(NODE,subnets=[])),self.assertRaisesRegex(ValueError,'route changed'):
+            ts.change('ts-options',DEST,'true','true','home',ts.OFFICIAL,json.dumps(PATHS))
+        self.assertFalse(ts.ROUTED.exists())
+        self.watcher.assert_not_called()
+        self.command.assert_not_called()
+
+    def test_persist_pending_selection_and_forget(self):
+        ts.save_routes(PLAN)
+        cur=dict(NODE,subnets=[])
+        with patch.object(ts,'info',return_value=cur):
+            ts.change('ts-options',DEST,'true','true',cur['hostname'],ts.OFFICIAL,json.dumps(PATHS))
+            self.assertEqual(ts.saved_info(cur)['routed'],PATHS)
+            ts.change('ts-options','','true','true',cur['hostname'],ts.OFFICIAL)
+        self.assertIsNone(ts.load_routes())
+        self.command.assert_not_called()
+
+    def test_rejected_application_restores_saved_selection(self):
+        ts.save_routes(PLAN)
+        self.command.side_effect=ValueError('rejected')
+        with patch.object(ts,'info',return_value=NODE),self.assertRaisesRegex(ValueError,'Previous settings verified'):
+            ts.change('routes','','false')
+        self.assertEqual(ts.load_routes(),PLAN)
+
+    def test_restart_job_is_reused_and_unrelated_services_ignored(self):
+        for state,job,expected in [('inactive','72',True),('active','0',True),('inactive','0',False)]:
+            data=f'Transient=yes\nExecStart={ts.C}/ts_options.py watch-routes\nActiveState={state}\nJob={job}'
+            with patch.object(ts,'run',return_value=data):
+                self.assertEqual(ts.running_watch(),expected)
+            with patch.object(ts,'run',return_value=data.replace('Transient=yes','Transient=no')):
+                self.assertFalse(ts.running_watch())
+
+    def test_routing_is_not_implied_by_a_local_selection(self):
+        facts=ucg.Facts('arm64',{},set(),True,routed_choices=lambda:PATHS)
+        self.assertEqual(w.routed_options(facts,NODE),{})
+        self.assertEqual(w.routed_options(facts,dict(NODE,routed=PATHS)),PATHS)
+
+    def test_cli_binds_to_reviewed_path(self):
+        args=['ts-options','--allow-incoming','--subnet',DEST,'--via',DEST+'='+PATH]
+        with patch.object(ucg,'execute') as execute:
+            ucg.main(args,connection=[])
+            sent=execute.call_args.args[2]
+            self.assertEqual(json.loads(sent[-1]),PATHS)
+            self.assertEqual(sent[-2],ts.OFFICIAL)
+            with self.assertRaises(ValueError):ucg.main(args+args[-2:],connection=[])
+            with self.assertRaises(ValueError):ucg.main(args[:2]+args[-2:],connection=[])
+
+    def test_strict_settings(self):
+        for bad in [{DEST:'192.168.10.2@br 0'}, {DEST:'192.168.10.2@br0;'}, {'default':PATH},
+                    {DEST:'203.0.113.1@br0'}, {DEST:False},'oops']:
+            with self.assertRaises(ValueError):ucg.ts_info(json.dumps(dict(NODE,routed=bad)))
+        self.assertEqual(ucg.ts_info(json.dumps(dict(NODE,routed=PATHS)))['routed'],PATHS)
+
+
+class Wizard(unittest.TestCase):
+    def options(self,keys,info=None):
+        facts=ucg.Facts('arm64',{'192.168.10.1/24':['br0']},set(),False,zones=ZONES,
+                        routed_choices=lambda:dict(PATHS))
+        with patch.object(w.selector,'reserved_rows',4),patch.object(w.selector,'keyboard',return_value=contextlib.nullcontext(1)), \
+             patch.object(w.selector,'read_command',side_effect=keys),contextlib.redirect_stdout(io.StringIO()) as out:
+            result=w.sharing_options(facts,info or w.initial_node(),installing=info is None)
+        self.assertEqual(list(facts.addresses),['192.168.10.1/24'])
+        return result,out.getvalue()
+
+    def test_off_by_default_install_and_configure(self):
+        self.assertEqual(self.options(['TAB',''])[0],w.initial_node())
+        new,text=self.options(['DOWN','DOWN','SPACE','TAB',''])
+        self.assertIn('via 192.168.10.2',text)
+        self.assertEqual(new['subnets'],[DEST])
+        self.assertEqual(new['routed'],PATHS)
+        self.assertTrue(new['incoming'])
+        saved,text=self.options(['TAB',''],dict(NODE,subnets=[LAN],routed=PATHS))
+        self.assertEqual(saved['subnets'],[LAN,DEST])
+        run=Mock()
+        with contextlib.redirect_stdout(io.StringIO()):w.apply_ts_proposal(run,None,saved,False)
+        self.assertIn(DEST+'='+PATH,run.call_args.args)
+        changed,_=self.options(['DOWN','SPACE','TAB',''],dict(NODE,routed=PATHS))
+        self.assertEqual(changed['subnets'],[LAN])
+        self.assertNotIn('routed',changed)

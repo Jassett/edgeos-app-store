@@ -153,6 +153,44 @@ class IPv6Settings(unittest.TestCase):
         lan.ipv6_settings('commit')
         verify()
 
+    def test_sync_may_only_narrow_an_unrestricted_client_list(self):
+        for scope in (None,PLAN.encode()):
+            with self.subTest(scope=scope):
+                if scope:self.apply()
+                original=self.config.read_bytes()
+                start=original.index(b'  allowed_clients:')
+                end=original.index(b'  disallowed_clients:')
+                empty=original[:start]+b'  allowed_clients: []\n'+original[end:]
+                changed=lan._ag6_patch(empty,scope,scope,restore_empty=True)
+                self.assertEqual(changed[:start],empty[:start])
+                self.assertEqual(changed[changed.index(b'  disallowed_clients:'):],original[end:])
+                self.assertEqual(lan._ag6_patch(changed,scope,scope),changed)
+                with self.assertRaises(ValueError):lan._ag6_patch(empty,scope,scope)
+                for bad in (empty.replace(b'allowed_clients: []',b'allowed_clients: ["10.24.0.4/32"]',1),
+                            empty.replace(b'disallowed_clients: []',b'disallowed_clients: ["10.24.0.4/32"]'),
+                            empty.replace(b'    - 10.24.0.1\n',b'    - 0.0.0.0\n')):
+                    with self.assertRaises(ValueError):lan._ag6_patch(bad,scope,scope,restore_empty=True)
+
+    def test_sync_respects_single_device_and_refuses_incompatible_ipv6_before_stop(self):
+        (self.root/'allowed-dns').write_text('10.24.0.42/32\n')
+        synced=CANONICAL.replace(b'  allowed_clients:\n    - 127.0.0.1/32\n    - 10.24.0.0/24',b'  allowed_clients: []')
+        data=synced.replace(lan.PROBE_RULE.encode(),b'||remote.test^')+b'querylog:\n  ignored: []\nstatistics:\n  ignored: []\n'
+        fixed,restricted=lan.probe_settings(data)
+        self.assertTrue(restricted)
+        self.assertIn(b'10.24.0.42/32',fixed)
+        self.assertNotIn(b'10.24.0.0/24',fixed)
+        self.assertIn(b'||remote.test^',fixed)
+        self.assertEqual(lan.probe_settings(fixed),(fixed,False))
+        (self.root/'allowed-dns').unlink()
+        self.apply()
+        self.config.write_bytes(data)
+        with patch.object(lan,'service_action') as service:
+            for mode in ({'preview':True},{'repair':True}):
+                with self.assertRaisesRegex(ValueError,'dns.accessLists'):
+                    lan.migrate_probe(self.config,**mode)
+            service.assert_not_called()
+        self.assertEqual(self.config.read_bytes(),data)
+
     def test_json_import_preserves_other_client_and_profile_settings(self):
         profile=dict(filters=[dict(id=11,url='https://example.test/a',name='custom',enabled=True)],
                      user_rules=['||ads.example^'],filtering=dict(rewrites=[dict(domain='demo.test',answer='192.0.2.1')]))

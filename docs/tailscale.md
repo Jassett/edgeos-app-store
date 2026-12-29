@@ -50,6 +50,16 @@ Test from another device on mobile data. Check LAN access and [Site Manager](htt
 
 **Pause** disconnects the node but keeps its identity. To stop sharing permanently, withdraw routes and disable incoming connections.
 
+## Networks behind another router
+
+During installation or under **Configure account, subnets and exit node**, select a row such as **Share 192.168.50.0/24 via 192.168.10.2**. Press **Space**, then **Tab → Continue**. Review the selection and [check approval](#check-approvals) on your control server. All new routes start unchecked.
+
+The gateway must already have a single private IPv4 route through a trusted LAN router. The store reads existing routes without changing UniFi, DHCP or DNS. It skips default routes, guest next hops, VPN interfaces and ambiguous paths. Choose up to 16 non-overlapping private subnets in total, each /16 or smaller.
+
+If the route disappears or moves to a different gateway or interface, the store withdraws that advertisement. It keeps the selection and automatically advertises it again when the original path returns. A changed next hop requires deselecting the old entry, applying, then selecting the new path. Uncheck a route to forget it permanently.
+
+The watcher runs only with a routed selection. It checks routing changes and periodically rechecks the table. Updates can take a few seconds to reach clients. A route can still exist if the downstream device is offline or a firewall blocks traffic. Test a service from outside the LAN.
+
 ## Ping through the gateway
 
 On gateways that deny unprivileged ping, a private socket can start a short-lived echo helper. Only the helper gets the raw socket capability. It checks numeric unicast addresses, runs up to four pings at once and accepts up to eight per second. It exits after five idle seconds. No network listener, firewall change or system-wide ping setting is needed.

@@ -28,7 +28,7 @@ from profile_import import load_profile, merge, enabled_ids
 ROOT = Path(__file__).resolve().parent
 CACHE = ROOT / ".cache"
 GATEWAY = ROOT / "gateway"
-VERSION = "1.8.4"
+VERSION = "1.8.6"
 generated_password = None
 HELPER_SHA = PLATFORMS["arm64"].helper_digest
 FILTERS = [
@@ -542,9 +542,20 @@ def transport(ssh,cmd):
     if not ssh:raise ValueError('Connection not configured')
     return [*ssh,shlex.join(cmd)]
 
+def routed_choices(ssh,facts):
+    """Only request routing data when opening Tailscale setup."""
+    from gateway.ts_options import route_choices
+    try:
+        table=sp.check_output(transport(ssh,['ip','-4','-j','route','show','table','all']),
+                              stderr=sp.DEVNULL,timeout=8)
+        return route_choices(json.loads(table),[(d,a) for a,devs in facts.addresses.items()
+                                                for d in devs],facts.zones)
+    except (ValueError,OSError,sp.SubprocessError,KeyError,TypeError,RecursionError):
+        return {}
+
 def ts_info(output):
     obj=json.loads(output)
-    if (not isinstance(obj,dict) or set(obj)-{'control_url'}!={'state','hostname','incoming','exit_node','subnets','protected'}
+    if (not isinstance(obj,dict) or set(obj)-{'control_url','routed'}!={'state','hostname','incoming','exit_node','subnets','protected'}
         or not isinstance(obj['hostname'],str) or not re.fullmatch('[a-z0-9-]{0,63}',obj['hostname'])
         or not isinstance(obj['state'],str)
         or obj['state'] not in ('Stopped','Starting','Running','NeedsMachineAuth','NeedsLogin','NoState')
@@ -552,6 +563,10 @@ def ts_info(output):
         or not all(type(obj[k]) is bool for k in ('incoming','exit_node','protected'))):
         raise ValueError('Unrecognized node response')
     advertised(obj['subnets'])
+    if 'routed' in obj:
+        from gateway.ts_options import via_paths
+        paths=via_paths(obj['routed'])
+        advertised(set(obj['subnets'])|set(paths))
     if 'control_url' in obj:
         from gateway.ts_options import control_server
         obj['control_url']=control_server(obj['control_url'])
@@ -659,6 +674,8 @@ def execute(ssh, action, args=(), data=None, *, status_view=None, capture_errors
         if proc.returncode:
             raise ValueError("Unsupported or incomplete gateway checks. No files uploaded")
         facts = Facts.parse(output)
+        if 'UCG_TS_ROUTED=1' in output.splitlines():
+            facts.routed_choices=lambda:routed_choices(ssh,facts)
         report('compatibility','Gateway ·',facts.compatibility)
         if facts.link:
             report('site',"Site Manager · TCP 8883 connection", "detected" if facts.link[0]=='yes' else "unconfirmed",
@@ -789,6 +806,7 @@ def main(argv=None, connection=None):
     ts_opts.add_argument('--hostname',default='')
     ts_opts.add_argument('--subnet',action='append',default=[])
     ts_opts.add_argument('--exit-node',action='store_true')
+    ts_opts.add_argument('--via',action='append',default=[],help='pin a selected route to CIDR=LAN_GATEWAY@DEVICE')
     ts_opts.add_argument('--allow-incoming',action='store_true')
     ts_opts.add_argument('--expect-server',help='only apply settings on this control server')
     actions.add_parser("purge", help="also delete data and keys").add_argument("--confirm", required=True, choices=["DELETE"])
@@ -995,6 +1013,13 @@ def main(argv=None, connection=None):
             if opts.expect_server is not None:
                 from gateway.ts_options import control_server
                 args.append(control_server(opts.expect_server))
+            if opts.via:
+                from gateway.ts_options import via_paths,OFFICIAL
+                paths=via_paths(dict(v.split('=',1) for v in opts.via))
+                if len(paths)!=len(opts.via) or not set(paths)<=set(opts.subnet):
+                    raise ValueError('Each via option must match one selected subnet.')
+                if opts.expect_server is None:args.append(OFFICIAL)
+                args.append(json.dumps(paths,separators=(',',':'),sort_keys=True))
     result=execute(ssh, action, args)
     if action in ('ts-info','ts-check') and connection is None:
         print(json.dumps(result,ensure_ascii=False))

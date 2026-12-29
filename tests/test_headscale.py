@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import Mock,call,patch
 
 from gateway import ts_options as ts
-from test_options import current,facts,prefs,HOST
+from test_options import isolate_routes,current,facts,prefs,HOST
 import ucg
 import wizard as w
 
@@ -93,6 +93,7 @@ class Origins(unittest.TestCase):
 
 class Switching(unittest.TestCase):
     def setUp(self):
+        isolate_routes(self)
         self.before=current(control_url=A,incoming=True,exit_node=True,subnets=['10.24.0.0/23'])
         tmp=tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

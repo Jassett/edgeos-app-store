@@ -1,11 +1,11 @@
 # ZeroTier beta
 
-**UCG Fiber · private IPv4 networks only.** ZeroTier is available in the separate beta store on compatible gateways with an installed manager. Stable installs and automatic updates skip it.
+**UCG Fiber · private IPv4 networks only.** ZeroTier appears in **Apps** with a **Beta** label. Automatic updates skip it.
 
 ## Connect
 
-1. Run `unifistore`. Open **Preferences → Beta releases → Enable**.
-2. Select **ZeroTier → Install beta** after entering the 16-digit network ID from [ZeroTier Central](https://central.zerotier.com/). Use a trusted private network with a private IPv4 subnet that differs from your LANs and VPNs.
+1. Choose **ZeroTier** in **Apps**. If this is your first app, confirm **Install store**.
+2. Select **Install beta** after entering the 16-digit network ID from [ZeroTier Central](https://central.zerotier.com/). Use a trusted private network with a private IPv4 subnet that differs from your LANs and VPNs.
 3. In Central, authorize the **Member ID** shown on the gateway. Assign one private IPv4 address. Choose **Refresh status** in the store.
 4. From another authorized member, ping the displayed ZeroTier IP. No LAN service is shared yet. **Private IPv4 ready** describes the address on this device. Test reachability from the other member, especially after changing permissions.
 
@@ -23,11 +23,11 @@ In Central, add the **Destination** and **Via** shown in the menu under **Manage
 
 ## Stop or remove
 
-**Stop sharing this service** removes access on the gateway. Delete the managed route in Central as well. **Pause** keeps the identity and settings. **Disable beta releases** also pauses the member. Re-enabling the beta store leaves it paused until you choose **Resume**.
+**Stop sharing this service** removes access on the gateway. Delete the managed route in Central as well. **Pause** keeps the identity and settings. Choose **Resume** to reconnect.
 
-**Remove ZeroTier** deletes the local beta and identity. Remove the member and route in Central. To change networks, remove and reinstall. Remove the beta before rolling back to a manager without beta support. Deleting the last stable app also deletes the manager and its beta data.
+**Remove ZeroTier** deletes the local beta and identity. Remove the member and route in Central. To change networks, remove and reinstall. Remove the beta before rolling back to a manager without beta support. Removing other apps keeps this member.
 
-If the local beta archive is damaged, disable beta releases to stop it without running the damaged copy. Enable betas again and choose **Remove damaged beta** to erase the local identity.
+If the local beta archive is damaged, choose **Remove damaged beta** to stop the member and erase the local identity without running the damaged copy.
 
 ## How it works
 

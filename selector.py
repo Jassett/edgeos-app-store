@@ -38,7 +38,7 @@ class Selection:
         if self.query=='*':
             return [k for k in self.apps if k in self.chosen]
         return [k for k,a in self.apps.items()
-                if self.query in ' '.join((k,a.name,a.category)).casefold()]
+                if self.query in ' '.join((k,a.name,a.category,self.states.get(k,''))).casefold()]
 
     def names(self):
         return [a.name for k,a in self.apps.items() if k in self.chosen]
@@ -363,14 +363,20 @@ def storefront(picker, ink, keys, columns, height, message):
         lead = ('  › ' if active else '    ')+picker.numbers[key].rjust(digits)+'  '
         limit = width-len(lead)-2
         if width < 40 and tool:
-            name = name.replace('Status and diagnostics','Status').replace('Automatic updates','Auto updates').replace('Beta releases','Betas')
+            name = name.replace('Status and diagnostics','Status').replace('Automatic updates','Auto updates')
+        beta = state.startswith('Beta')
+        installed = state.endswith('Installed')
+        if beta and installed and len(name)+len(state)+1 > limit:
+            state = 'Beta ✓'
+        if beta and limit < len(name)+len(state)+1:
+            name = name.removesuffix(' DNS')
         label = fit(name, max(1,limit-len(state)-1))
         left = lead + label
         right = state.rjust(width-len(left)-2)+'  '
         if active:
-            rows.append(ink(left,'focus')+ink(right,'picked' if state=='Installed' else 'focus'))
+            rows.append(ink(left,'focus')+ink(right,'picked' if installed else 'focus'))
         else:
-            color = {'Installed':'green','Unavailable':'muted','Saved data':'gold','Beta':'gold'}.get(state,'muted')
+            color = 'gold' if beta else {'Installed':'green','Saved data':'gold'}.get(state,'muted')
             rows.append(ink(lead,'muted')+ink(label,'plain' if tool else 'title')+ink(right.rstrip(),color))
         if details and not tool:
             card = picker.apps[key]

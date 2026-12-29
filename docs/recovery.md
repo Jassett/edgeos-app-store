@@ -12,6 +12,14 @@ After a restart, IPv4 can run on its own until all saved IPv6 networks pass thei
 
 Queries can fail briefly or go unfiltered. UniFi needs a working upstream DNS server. To switch back manually, choose **AdGuard Home → Remove DNS rules from port 53** and test a normal lookup.
 
+## AdGuard Home Sync
+
+The store checks that AdGuard blocks `dns-healthcheck.test` over UDP and TCP. Sync can replace that rule. A dashboard HTTP 401 on the store's signed-out check is expected.
+
+1. Pause Sync. Under **Filters → Custom filtering rules**, add `||dns-healthcheck.test^` on the origin and the gateway. Keep your other rules. To keep custom rules local instead, set `features.filters.userRules` to `false` in Sync and add the rule only on the gateway.
+2. Keep the gateway's DNS access lists local with `features.dns.accessLists: false`. Check the allowed clients before resuming. Keep DNS server settings, protection, query log and statistics settings local if they differ on the gateway. [Sync settings](https://github.com/bakito/adguardhome-sync/tree/v0.9.2#yaml-configuration-file)
+3. Use **Maintenance → Repair after a reboot or update**. Repair can restore the missing rule and its reporting exclusions. It leaves custom access policies alone. Resume Sync and [test both lookups](installation.md#check-dns-before-changing-dhcp) again after the next sync.
+
 ## After a restart or firmware upgrade
 
 Before updating, save separate backups of UniFi and your apps. Keep local console access available. UniFi may restore Internet access and native DNS several minutes before the apps start. During that gap, AdGuard blocking and local rewrites are unavailable.

@@ -8,6 +8,7 @@ import ipaddress as ip
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import shutil
 import signal
@@ -229,16 +230,35 @@ def maintenance(run,facts,host,installed):
     return 'again'
 
 
+def fresh_catalog():
+    """Offer device-specific apps without a network request or an installation."""
+    betas={}
+    if (sys.platform=='linux' and os.uname().machine in ('arm64','aarch64')
+            and not w.REGISTRY.local and shutil.which('ubnt-device-info')):
+        try:
+            model=sp.check_output(['ubnt-device-info','model'],text=True,stderr=sp.DEVNULL,timeout=3)
+            model=re.sub('[^A-Z0-9]','',model.upper()).removeprefix('UNIFI')
+            betas=w.beta_cards('arm64',model)
+        except (OSError,ValueError,sp.SubprocessError):
+            pass
+    return w.catalog(betas=betas)
+
+
 @ucg.interactive(brief=True)
 def wizard(installed=False,add=False,new=None,*,restart_files=None):
     exists=D.exists() or D.is_symlink()
     if (installed or add) and not exists:raise ValueError('Saved installation missing.')
-    if new is not None and (exists or new not in w.REGISTRY.keys):
+    if new is not None and (exists or new not in (*w.REGISTRY.keys,*w.BETA_MENUS)):
         raise ValueError('Cannot start a fresh setup. Reopen the catalog.')
     apps='both'
+    beta=None
     if not exists:
-        apps=w.REGISTRY.encode((new,)) if new is not None else w.catalog()
+        apps=new if new is not None else fresh_catalog()
         if apps is None:return
+        if apps in w.BETA_MENUS:
+            beta,apps=apps,w.STORE_ONLY
+        else:
+            w.REGISTRY.members(apps)
     facts=ucg.execute([],'doctor',(apps,),data=ucg.manager_source())
     w.show_platform(facts)
     if exists!=facts.existing:raise ValueError('Local state changed. Run diagnostics again.')
@@ -250,6 +270,9 @@ def wizard(installed=False,add=False,new=None,*,restart_files=None):
             restart_files.update(verified_menu_files())
         return ucg.main(['--host',host,'--apps',apps,*args],connection=[])
     adding=facts.existing
+    if beta:
+        host=local_host(facts)
+        return w.first_beta([],run,facts,beta,host)
     if adding:
         host=local_host(facts)
         if not add:
@@ -384,7 +407,7 @@ def detached_catalog(files):
     """Offer the same catalog after removing the last app."""
     os.chdir(D.parent)
     while True:
-        key=w.catalog()
+        key=fresh_catalog()
         if key is None:return
         if D.exists() or D.is_symlink():
             raise ValueError('Installation changed. Reopen the catalog.')
@@ -432,7 +455,7 @@ def main():
     mode=parser.add_mutually_exclusive_group()
     mode.add_argument('--installed',action='store_true')
     mode.add_argument('--add',nargs='?',const=True,default=False)
-    mode.add_argument('--new',choices=w.REGISTRY.keys)
+    mode.add_argument('--new',choices=(*w.REGISTRY.keys,*w.BETA_MENUS))
     args=parser.parse_args()
     if os.geteuid()!=0 or sys.platform!='linux' or not Path('/run/systemd/system').is_dir() or not Path('/data').is_dir():
         raise ValueError('Run this menu as an administrator on the UniFi gateway.')

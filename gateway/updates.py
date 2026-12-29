@@ -83,7 +83,7 @@ from dataclasses import dataclass
 C=D/'current'
 RETIRED_FILES={'tsdns.py','tsdns.service'}
 sys.path.insert(0,str(Path(__file__).resolve().parent/'ui'))
-from compat import PLATFORMS,check_binary,REGISTRY,APP_TEMPLATES,NETWORK_APPS,netbird_asset,sha256_file as sha
+from compat import PLATFORMS,check_binary,REGISTRY,APP_TEMPLATES,NETWORK_APPS,STORE_ONLY,netbird_asset,sha256_file as sha
 AGH_API='https://api.github.com/repos/AdguardTeam/AdGuardHome/releases/latest'
 TS_BASE='https://pkgs.tailscale.com/stable/'
 VERSION=r'(?:0|[1-9]\d{0,3})\.(?:0|[1-9]\d{0,3})\.(?:0|[1-9]\d{0,3})'
@@ -99,8 +99,12 @@ def version(text):
     require(isinstance(text,str) and re.fullmatch(VERSION,text,re.ASCII),'Unstable or unrecognized version')
     return tuple(map(int,text.split('.')))
 
-def versions(body):
+def versions(body, *, store_only=False):
     items=body.strip().split(' · ')
+    if store_only:
+        require(len(items)==2 and re.fullmatch('UniFi Gateway '+VERSION,items[0],re.ASCII)
+                and items[1] in PLATFORMS,'Invalid store-only version record')
+        return {}
     parsed={}
     for part in items:
         if part.startswith('Local '):
@@ -293,12 +297,22 @@ def stage_app_file(installed, name, target, *, live_panel=True):
                 raise
     shutil.copy2(src,dst)
 
+def adapter_roots():
+    return (D/'beta-technitium',D/'beta-zerotier')
+
+
+def store_only(base):
+    profile=base/'components'
+    return profile.is_file() and not profile.is_symlink() and profile.read_text().strip()==STORE_ONLY
+
+
 def without_app(installed, app, target):
     """Stage a verified release for the remaining apps, without copying user data."""
     files=verified_entries(installed)
     members=REGISTRY.members((installed/'components').read_text().strip())
-    require(len(members)>1 and app in members, 'Installed apps changed. Reopen the menu.')
-    keep=REGISTRY.encode([k for k in members if k!=app])
+    require(app in members and (len(members)>1 or any(path.is_dir() and not path.is_symlink()
+            for path in adapter_roots())), 'Installed apps changed. Reopen the menu.')
+    keep=REGISTRY.encode([k for k in members if k!=app]) if len(members)>1 else STORE_ONLY
     omitted={'adguard':{'AdGuardHome','ucg-helper','adguard.service','dns.service','panel.service','panel.socket','lan.py'},
              'tailscale':{'tailscale','tailscaled','tailscale.service','ts_options.py'}}.get(
                  app,{f'local/{app}.py',f'local/{app}.service'})
@@ -311,7 +325,7 @@ def without_app(installed, app, target):
     prefix=KEYS.get(app,'Local '+app+' ')
     new=' · '.join(v for v in old.split(' · ') if not v.startswith(prefix))
     expected={k if k in NAMES else 'local:'+k for k in members if k!=app}
-    require(set(versions(new))==expected and old!=new,'Version mismatch')
+    require(set(versions(new,store_only=keep==STORE_ONLY))==expected and old!=new,'Version mismatch')
     for name in retained:
         if name in ('versions','components'):continue
         stage_app_file(installed,name,target)
@@ -333,7 +347,7 @@ def extend(installed, incoming, target):
     require(first[:2] == second[:2] and read(installed,'architecture') == read(incoming,'architecture'),
             'Update the manager first, then reopen the menu to add an app.')
     def check_parts(base, members, names):
-        keys = set(versions(read(base,'versions')))
+        keys = set(versions(read(base,'versions'),store_only=not members))
         require(keys == {k if k in NAMES else 'local:'+k for k in members}, 'App versions do not match selection')
         for k in members:
             required=set(NAMES.get(k,()))
@@ -384,6 +398,16 @@ def vendor_scope(installed, target):
     return REGISTRY.encode(changed)
 
 
+def probe_unchanged(installed,target):
+    # Only the staged manager can decide this, after both manifests pass.
+    # An offline package comparison must never inspect the gateway's settings.
+    if installed!=C or target.resolve()!=Path(__file__).resolve().parent:
+        return False
+    result=sp.check_output([sys.executable,'-IBS',str(target/'lan.py'),'probe-plan'],timeout=20)
+    require(result in (b'keep\n',b'migrate\n'),'Unrecognized DNS migration plan')
+    return result==b'keep\n'
+
+
 def restart_scope(installed, target, *, separate_dns=False):
     """Compare verified runtime files, including network apps. Unknown changes use a full restart."""
     prior, incoming = verified_entries(installed), verified_entries(target)
@@ -413,7 +437,7 @@ def restart_scope(installed, target, *, separate_dns=False):
         apps = REGISTRY.members((installed/'components').read_text().strip())
     except ValueError:
         return '@all'
-    v1, v2 = versions(before), versions(after)
+    v1, v2 = versions(before,store_only=not apps), versions(after,store_only=not apps)
     expected = {key if key in NAMES else 'local:'+key for key in apps}
     if v1.keys() != expected or v2.keys() != expected or not set(apps) <= APP_TEMPLATES.keys():
         return '@all'
@@ -441,9 +465,11 @@ def restart_scope(installed, target, *, separate_dns=False):
         # The manager can restart the LAN watcher independently on the current
         # DNS layout. Older installations still need the probe migration and
         # service rendering. Keep menu-only queries conservative.
-        if (separate_dns and app == 'adguard' and previous >= (1,7,3) and
-                candidate[:2] == (1,7) and affected == {'lan.py'}):
-            affected.clear()
+        if (separate_dns and app == 'adguard' and affected == {'lan.py'} and v1[key]==v2[key]):
+            if previous >= (1,7,3) and candidate[:2] == (1,7):
+                affected.clear()
+            elif previous[:2] == candidate[:2] == (1,8) and probe_unchanged(installed,target):
+                affected.clear()
         if v1[key] != v2[key] or affected:
             restart.append(app)
         changes -= runtime
@@ -476,8 +502,8 @@ def retain_newer(installed,target):
     if source and destination:
         require(version(destination[1])>=version(source[1]),
                 'This installer is older than the installed version. Use the recovery menu to roll back')
-    old=versions(a)
-    new=versions(b)
+    old=versions(a,store_only=store_only(installed))
+    new=versions(b,store_only=store_only(target))
     require(old.keys()==new.keys(),'Package apps do not match')
     drop_retired_files(target)
     keep=[app for app in new if version(old[app])>version(new[app])]
@@ -691,9 +717,57 @@ def update_ready():
             and not os.path.lexists(D/'pending') and not os.path.lexists(D/'site-dns'))
 
 
-def beta_enabled():
+def adapter_marker():
+    """Snapshot the compatibility file required by the two pinned adapters."""
+    require(update_ready(), 'Repair the store before managing this app.')
+    try:
+        info=(D/'beta-releases').lstat()
+    except FileNotFoundError:
+        return None
+    require(stat.S_ISREG(info.st_mode) and info.st_nlink==1 and info.st_uid==os.geteuid()
+            and not info.st_mode & 0o022, 'Invalid adapter state.')
+    return info.st_dev,info.st_ino,info.st_ctime_ns
+
+
+def release_adapter_marker(marker):
+    if marker and not any(os.path.lexists(root) for root in adapter_roots()) and marker==adapter_marker():
+        (D/'beta-releases').unlink()
+
+
+def run_adapter(package,action,args,marker):
+    """Called under the store lock, only after the package has been verified."""
+    cmd=[sys.executable,'-ISB',package,action,*args]
+    if action in ('suspend','discard'):
+        # Emergency stops must also work during uninstall and recovery.
+        sp.run(cmd,check=True)
+        if action=='discard':
+            release_adapter_marker(marker)
+        return
+    require(marker==adapter_marker(), 'Store changed. Reopen this app.')
     flag=D/'beta-releases'
-    return flag.is_file() and not flag.is_symlink() and update_ready()
+    created=None
+    if marker is None:
+        # Legacy opt-out suspended every installed app. Never bring a sibling
+        # back online just because a different app has been selected.
+        require(action in ('install','resume','info','remove','pause'), 'Check the paused app first.')
+        for root in adapter_roots():
+            if os.path.lexists(root):
+                beta_owner(root,root.name)
+                paused=root/'suspended'
+                require(paused.is_file() and not paused.is_symlink(), 'Check the saved pause state.')
+        with flag.open('xb') as stream:
+            os.fchmod(stream.fileno(),0o600)
+            created=os.fstat(stream.fileno())
+    try:
+        sp.run(cmd,check=True)
+        if action in ('install','resume'):
+            created=None
+        elif action=='remove':
+            release_adapter_marker(marker)
+    finally:
+        # Reading a legacy paused app or failing setup cannot enable recovery.
+        if created is not None and os.path.lexists(flag) and os.path.samestat(created,flag.lstat()):
+            flag.unlink()
 
 
 # Installable betas are privileged adapters, unlike the sandboxed store
@@ -719,6 +793,7 @@ def beta_owner(root, label):
 
 TECHNITIUM_BETAS = {
     '0.1.0-beta.1': '8869b5e6dc23ee0aa0a9d8a0ac78fe290581e3172a5a8ca92e6249b7c8e84d7b',
+    '0.1.0-beta.2': '0e209a42ac4f94037973de0d321d60cf6cdbaa4be593996d663a3881b91cb5ce',
 }
 
 
@@ -727,8 +802,8 @@ def technitium_beta(arch, model, action, *args):
     app = beta_apps(arch, model).get('technitium')
     root = D / 'beta-technitium'
     suspend = action == 'suspend' and not args
-    require(suspend or (app and not REGISTRY.local and beta_enabled()),
-            'Enable beta releases on a supported UCG Fiber first.')
+    require(suspend or (app and not REGISTRY.local), 'This app requires a supported UCG Fiber.')
+    marker=None if suspend else adapter_marker()
     require((action in ('check','info','recover','suspend') and not args)
             or (action in ('pause','resume','remove','discard') and len(args)==1
                 and re.fullmatch('[a-f0-9]{16}',args[0]))
@@ -756,9 +831,8 @@ def technitium_beta(arch, model, action, *args):
         require(args[:2] == (version,digest), 'The beta changed. Check again before installing.')
         with tempfile.TemporaryDirectory(prefix='.uas-td.',dir=D) as tmp:
             package = download_release(release,Path(tmp),name,maximum=256*1024)
-            require(beta_enabled() and not os.path.lexists(root) and sha(package)==digest,
-                    'Beta disabled or changed during download.')
-            sp.run([sys.executable,'-ISB',package,'install',*args[2:]],check=True)
+            require(not os.path.lexists(root) and sha(package)==digest,'Beta changed during download.')
+            run_adapter(package,'install',args[2:],marker)
         return
     require(action not in ('check','install'), 'Technitium is already installed.')
     instance = beta_owner(root,'Technitium')
@@ -803,7 +877,7 @@ def technitium_beta(arch, model, action, *args):
                 archive = rescue
     else:
         require(valid and reviewed(rescue) and sha(archive)==sha(rescue), 'Check the Technitium beta files.')
-    sp.run([sys.executable,'-ISB',archive,action,*args],check=True)
+    run_adapter(archive,action,args,marker)
 
 
 def zerotier_suspend(root, instance):
@@ -840,8 +914,8 @@ def zerotier_beta(arch, model, action, *args):
     archive = root / 'adapter.zip'
     # Stopping the exact owned adapter must work even when a flag was lost.
     suspend = action == 'suspend' and not args
-    require(suspend or (app and not REGISTRY.local and beta_enabled()),
-            'Enable beta releases on a supported UCG Fiber first.')
+    require(suspend or (app and not REGISTRY.local), 'This app requires a supported UCG Fiber.')
+    marker=None if suspend else adapter_marker()
     require(action in ('check','install','info','pause','resume','remove','allow','clear','recover','suspend','discard')
             and (action != 'suspend' or suspend), 'Unknown ZeroTier action.')
     if not os.path.lexists(root):
@@ -864,9 +938,8 @@ def zerotier_beta(arch, model, action, *args):
         require(args[:2] == (version, digest), 'The beta changed. Check again before installing.')
         with tempfile.TemporaryDirectory(prefix='.uas-zt.', dir=D) as tmp:
             package = download_release(release, Path(tmp), name, maximum=256*1024)
-            require(beta_enabled() and not os.path.lexists(root) and sha(package) == digest,
-                    'Beta disabled or changed during download.')
-            sp.run([sys.executable, '-ISB', package, 'install', args[2]], check=True)
+            require(not os.path.lexists(root) and sha(package)==digest,'Beta changed during download.')
+            run_adapter(package,'install',args[2:],marker)
         return
     require(action not in ('check','install'), 'ZeroTier is already installed.')
     instance = beta_owner(root,'ZeroTier')
@@ -875,6 +948,7 @@ def zerotier_beta(arch, model, action, *args):
         zerotier_suspend(root, instance)
         if not suspend:
             shutil.rmtree(root)
+            release_adapter_marker(marker)
             print('{"installed":false}')
         return
     valid = (not archive.is_symlink() and archive.is_file() and not archive.stat().st_uid
@@ -884,13 +958,13 @@ def zerotier_beta(arch, model, action, *args):
         print(json.dumps(dict(installed=True, damaged=True, instance=instance)))
         return
     require(valid, 'Cannot verify the local ZeroTier beta.')
-    sp.run([sys.executable, '-ISB', archive, action, *args], check=True)
+    run_adapter(archive,action,args,marker)
 
 
 def beta(action,arch,model,key,*expected):
     from compat import beta_apps
     app=beta_apps(arch,model).get(key)
-    require(beta_enabled() and app and key=='store' and key not in REGISTRY.keys and not REGISTRY.local,
+    require(update_ready() and app and key=='store' and key not in REGISTRY.keys and not REGISTRY.local,
             'No compatible beta channel')
     require((action=='beta-check' and not expected) or (action=='beta-run' and len(expected)==2),
             'Check the beta version first')
@@ -906,8 +980,7 @@ def beta(action,arch,model,key,*expected):
     with tempfile.TemporaryDirectory(prefix='.uas-store.',dir='/run') as tmp:
         bundle=download_release(row,Path(tmp),name,maximum=2*1024**2)
         # download_release checks the confirmed digest and the companion checksum.
-        # Recheck the preference after any time spent downloading.
-        require(beta_enabled(),'Beta releases were disabled during download')
+        require(update_ready(),'Store disabled or busy during download')
         # Only the read-only mount can traverse the private parent directory.
         bundle.chmod(0o644)
         store_preview_ready()
@@ -1018,7 +1091,7 @@ def stage_manager(current,archive,number,target):
     bundled=local - NAMES.keys()
     vendors=set(apps) & NAMES.keys()
     expected=vendors | {'local:'+key for key in bundled}
-    installed=versions(' · '.join(before))
+    installed=versions(' · '.join(before),store_only=not apps)
     require(bundled | vendors == set(apps) and not REGISTRY.local,
             'Use a reviewed installer for custom apps')
     require(installed.keys()==expected and len(before)==len(apps)+2 and before[1]==arch,
@@ -1148,9 +1221,12 @@ def check(action, selected=None):
     require(re.fullmatch(r'rel\.[A-Za-z0-9]+',old) and not (D/old).is_symlink(),'Incorrect active version')
     here=D/old
     arch=(here/'architecture').read_text().strip()
-    installed=versions((here/'versions').read_text())
+    installed=versions((here/'versions').read_text(),store_only=store_only(here))
     require(arch in PLATFORMS,'Unsupported architecture')
     inventory(here)
+    if not installed and selected is None:
+        print('No stable apps to update. The store checks separately.')
+        return
     if selected:
         require(selected in installed and selected in REGISTRY.members((here/'components').read_text().strip()),
                 'App is not installed')
