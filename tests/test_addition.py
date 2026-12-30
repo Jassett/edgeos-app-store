@@ -46,6 +46,53 @@ class AdditionMenu(unittest.TestCase):
                 wizard.main(['--demo-menu',profile])
             self.assertIn('Option · Install '+ucg.REGISTRY.label('tailscale' if profile=='adguard' else 'adguard'),view.getvalue())
 
+    def test_trial_uses_only_the_chosen_app_on_an_upgraded_gateway(self):
+        # A 1.7 updater can produce a valid menu without either NetBird template.
+        for old,new in [('adguard','tailscale'),('tailscale','adguard')]:
+            with self.subTest(app=new),tempfile.TemporaryDirectory() as tmp:
+                ui=Path(tmp).resolve()/'ui'
+                for name in ucg.menu_files():
+                    if name.startswith('gateway/netbird.'):
+                        continue
+                    (ui/name).parent.mkdir(parents=True,exist_ok=True)
+                    shutil.copyfile(ucg.ROOT/name,ui/name)
+                helper=ucg.ROOT/'helper'/'ucg-arm64'
+                def inspect(connection,action,incoming):
+                    self.assertEqual((connection,action),([],'trial'))
+                    incoming.verify()
+                    self.assertTrue(set(ucg.APP_TEMPLATES[new]).issubset(incoming.checks))
+                    self.assertFalse(set(ucg.APP_TEMPLATES[old]).intersection(incoming.checks))
+                    self.assertFalse(any(name.startswith('ui/') for name in incoming.checks))
+                    for key in ('open','abrir','on-boot','existing-apps','updates.service'):
+                        self.assertNotIn(key,incoming.checks)
+                with patch.object(ucg,'ROOT',ui),patch.object(ucg,'dashboard_helper',return_value=helper), \
+                     patch.object(ucg,'fetch'),patch.object(ucg,'selected_sources',return_value={}), \
+                     patch.object(ucg,'execute',return_value=site(old)),patch.object(ucg,'upload',side_effect=inspect) as upload, \
+                     contextlib.redirect_stdout(io.StringIO()):
+                    ucg.main(['--host','10.73.0.1','--apps',new,'trial','--repeat'],connection=[])
+                    upload.assert_called_once()
+                    stage=Path(tmp).resolve()/'addition'
+                    stage.mkdir()
+                    bundle=ucg.LocalPayload(stage)
+                    ucg.package(bundle,apps=new,existing=old)
+                    bundle.verify()
+                    self.assertEqual((stage/'existing-apps').read_text().strip(),old)
+                    self.assertIn('ui/ucg.py',bundle.checks)
+                    self.assertNotIn('ui/gateway/netbird.py',bundle.checks)
+                    # A full installation still requires the complete menu.
+                    with self.assertRaises(FileNotFoundError):
+                        ucg.package(Path(tmp)/'fresh.tgz',apps=new)
+                    (ui/'gateway'/ucg.APP_TEMPLATES[new][0]).unlink()
+                    with self.assertRaises(FileNotFoundError):
+                        ucg.package(Path(tmp)/'missing.tgz',apps=new,trial=True)
+
+    def test_trial_cannot_mark_an_installation_for_merging_or_updating(self):
+        for options in (dict(existing='adguard'),dict(update=True)):
+            with self.subTest(options=options),patch.object(ucg,'fetch') as fetch:
+                with self.assertRaises(ValueError):
+                    ucg.package(None,apps='tailscale',trial=True,**options)
+                fetch.assert_not_called()
+
     def test_existing_installation_keeps_the_first_app(self):
         for old,new in [('adguard','tailscale'),('tailscale','adguard')]:
             with self.subTest(old=old),tempfile.TemporaryDirectory() as tmp:

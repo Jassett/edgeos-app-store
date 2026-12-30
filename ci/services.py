@@ -20,7 +20,9 @@ def trial(profile, arch, directory, *, existing=None):
     archive = directory / (base.name + '.tar.gz')
     selected = ucg.REGISTRY.members(profile)
     first = ucg.config(ucg.credentials(True), trial=True) if 'adguard' in selected else None
-    ucg.package(archive, first, arch=arch, apps=profile, existing=existing)
+    # Exercise the actual isolated package. Later additions need a full first
+    # installation as their merge source, built separately below.
+    ucg.package(archive, first, arch=arch, apps=profile, existing=existing, trial=not existing)
     with tarfile.open(archive) as bundle:
         bundle.extractall(base, filter='data')
     archive.unlink()
@@ -98,8 +100,13 @@ def trial(profile, arch, directory, *, existing=None):
     for line in expected:
         if line not in run.stdout:
             raise RuntimeError(f'{profile} · missing check for {line}')
-    if existing or profile not in ('adguard','tailscale'):
-        shutil.rmtree(base)
+    shutil.rmtree(base)
+    if not existing and profile in ('adguard','tailscale'):
+        base.mkdir(mode=0o700)
+        installed = ucg.LocalPayload(base)
+        ucg.package(installed, arch=arch, apps=profile)
+        installed.verify()
+        updates.inventory(base)
 
 
 if __name__ == '__main__':

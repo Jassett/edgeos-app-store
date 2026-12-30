@@ -418,10 +418,34 @@ def menu_files():
             yield f'apps/{key}.py'
 
 
+def add_offline_menu(add, selected, existing):
+    """Only persistent packages need shortcuts and the rest of the catalog."""
+    # Keep the original offline entry point for existing shortcuts.
+    opener = (GATEWAY / 'open').read_bytes()
+    for entry in ('open', 'abrir'):
+        add(entry, opener, 0o700)
+    # A 1.7 updater cannot stage a future app's passive templates.
+    # Omit only a completely absent, unselected NetBird pair on an older menu.
+    omit = set()
+    if existing and 'netbird' not in selected and ROOT.name == 'ui':
+        pair = {'gateway/' + name for name in APP_TEMPLATES['netbird']}
+        if all(not os.path.lexists(ROOT / name) for name in pair):
+            omit = pair
+    for file in menu_files():
+        if file in omit:
+            continue
+        body = (REGISTRY.local[Path(file).stem].source(ROOT) if file.startswith('apps/')
+                else (ROOT / file).read_bytes())
+        add('ui/' + file, body)
+
+
 def package(destination, initial=None, address=None, panel=None, lists=None, *,
-            arch="arm64", ports=(1053, 13000, 13443), extra=(), origins=(), expected=(), apps="both", seed=False, settings=None, update=False, existing=None):
+            arch="arm64", ports=(1053, 13000, 13443), extra=(), origins=(), expected=(),
+            apps="both", seed=False, settings=None, update=False, existing=None, trial=False):
     """Build only from checked regular members, never unpack upstream paths."""
     selected = REGISTRY.members(apps)
+    if trial and (existing is not None or update):
+        raise ValueError("An isolated test cannot update or extend an installation")
     if existing is not None:
         if len(selected) != 1 or update:
             raise ValueError("Add one new app at a time")
@@ -471,7 +495,8 @@ def package(destination, initial=None, address=None, panel=None, lists=None, *,
                     found.add(name)
                 if found != set(members):
                     raise ValueError(f"Missing executables in {file}")
-        files = list(CORE_FILES)
+        # Trial workers run in a disposable directory and never install services.
+        files = ["manage"] if trial else list(CORE_FILES)
         versions = [f"UniFi Gateway {VERSION}", arch]
         if 'adguard' in selected:
             files.extend(APP_TEMPLATES['adguard'])
@@ -491,21 +516,8 @@ def package(destination, initial=None, address=None, panel=None, lists=None, *,
         for file in files:
             base = GATEWAY if file in CORE_FILES else ROOT / "gateway"
             add(file, manager_source() if file=="manage" else (base / file).read_bytes(), 0o700 if "." not in file else 0o600)
-        # Keep the original offline entry point for existing shortcuts.
-        for entry in ('open', 'abrir'):
-            add(entry,(GATEWAY/'open').read_bytes(),0o700)
-        # A 1.7 updater cannot stage a future app's passive templates.
-        # Keep unrelated additions usable offline until the first NetBird install.
-        omit=set()
-        if existing and 'netbird' not in selected and ROOT.name=='ui':
-            pair={'gateway/'+n for n in APP_TEMPLATES['netbird']}
-            if all(not os.path.lexists(ROOT/n) for n in pair):
-                omit=pair
-        for file in menu_files():
-            if file in omit:continue
-            body = (REGISTRY.local[Path(file).stem].source(ROOT) if file.startswith('apps/')
-                    else (ROOT/file).read_bytes())
-            add('ui/'+file,body)
+        if not trial:
+            add_offline_menu(add, selected, existing)
         add("architecture", (arch + "\n").encode())
         add("components", (apps + "\n").encode())
         add("versions", (" · ".join(versions)+"\n").encode())
@@ -955,7 +967,7 @@ def main(argv=None, connection=None):
                     arch=facts.arch, ports=ports, extra=extra, origins=getattr(opts, "dns_from", ()),
                     expected=expected if action in ("install","add") else (), apps=apps,
                     existing=facts.apps if action=="add" else None,
-                    settings=settings, update=action=="update",
+                    settings=settings, update=action=="update", trial=action=="trial",
                     seed=action in ("install","add") and REGISTRY.has(apps,"adguard") and not opts.import_adguard)
             if action=='update' and opts.retire_legacy_filter:
                 upload(ssh,action,filename,retire_filter=True)

@@ -1,8 +1,10 @@
 # Changelog
 
-## [1.8.8](https://github.com/jcastro/unifi-app-store/releases/tag/v1.8.8) · 2026-12-29
+## [1.8.8](https://github.com/jcastro/unifi-app-store/releases/tag/v1.8.8) · 2026-12-30
 
-**Faster network discovery and fewer DNS interruptions**
+**Independent app setup, faster network discovery and fewer DNS interruptions**
+
+- Fixed [#22](https://github.com/jcastro/unifi-app-store/issues/22). On gateways upgraded from older stores, adding Tailscale or AdGuard Home could stop at the isolated test because NetBird setup files were missing. The test now loads only the selected app and its required files. Update the store, reopen it and retry the installation.
 
 - AdGuard Home lists large networks faster. The DNS supervisor reads fewer route entries while still checking every uplink. Compatible dashboard-only changes now reload the web service while DNS filtering stays online.
 - Tailscale keeps a verified, protected profile running during a slow internet startup instead of restarting every few seconds. It checks large route tables more efficiently and rejects routes that become ambiguous during the final lookup. If you share networks behind another router, Tailscale may restart briefly to load the new route checks.

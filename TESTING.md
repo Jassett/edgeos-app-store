@@ -20,6 +20,8 @@ Check the app list, update preference and running services before and after the 
 
 Compare the same settings, routes and selected networks before and after the upgrade. Check DNS over UDP and TCP from a client throughout the change. Verify that StopLiga still uses the selected VPN. When measuring resource use, compare equal time windows under similar traffic and record filter refreshes separately.
 
+For [#22](https://github.com/jcastro/unifi-app-store/issues/22), upgrade an AdGuard-only store with the 1.7.12 updater. Reopen the installed menu and add Tailscale. Repeat in reverse. Check the isolated test and the merged installation, including the original app’s files. NetBird should remain uninstalled.
+
 ### Service continuity
 
 - For a compatible change to the AdGuard dashboard alone, verify that its HTTPS service picks up the new code. Check that the socket, DNS process and filtering stay up during the switch and rollback. Changes to the resolver, service files or probe migration require the normal restart.
