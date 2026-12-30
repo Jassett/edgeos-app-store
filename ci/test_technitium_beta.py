@@ -264,6 +264,10 @@ class DNS(unittest.TestCase):
             for tcp in (False,True):
                 for positive in (False,True):
                     self.simulate(host,tcp,positive=positive)
+                    def literal(b):
+                        owner=b.index(b'\xc0\x0c',12)
+                        return b[:owner]+b[12:owner-4]+b[owner+2:]
+                    self.simulate(host,tcp,positive=positive,modify=literal)
                     for corrupt in (lambda b:b[:-1], lambda b:b[:3]+b'\x83'+b[4:],
                                     lambda b:b[:2]+b'\x83'+b[3:],
                                     lambda b:b[:12]+b'\x00'+b[13:],

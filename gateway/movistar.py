@@ -153,6 +153,21 @@ def physical(name):
         for lower in port.glob('lower_*'))
 
 
+def firewall_conflicts(body):
+    """Match actual interfaces and ownership tags, not text in unrelated comments."""
+    found = set()
+    for line in body.splitlines():
+        if not line.startswith('-A ') or not any(name in line for name in (*TAGS, MARK)):
+            continue
+        parts = shlex.split(line)
+        for option, value in zip(parts, parts[1:]):
+            if option in ('-i', '-o', '--in-interface', '--out-interface'):
+                found.update(d for d in TAGS if value in (d, d+'+'))
+            elif option == '--comment':
+                found.update(d for d, tag in TAGS.items() if value.startswith(f'{MARK}{tag}-'))
+    return [dev for dev in TAGS if dev in found]
+
+
 def inventory():
     """Only invoked after selecting this app. Never run other installers."""
     rows = links()
@@ -201,7 +216,7 @@ def inventory():
                 sip=all((Path('/sys/module') / m).is_dir() for m in ('nf_nat_sip', 'nf_conntrack_sip')),
                 defaults=sorted(str(d) for d in default if d),
                 forwarding=Path('/proc/sys/net/ipv4/ip_forward').read_text().strip() == '1',
-                conflicts=[d for d in TAGS if d in firewall or MARK+str(TAGS[d])+'-' in firewall],
+                conflicts=firewall_conflicts(firewall),
                 tables=[str(r.get('table')) for r in table+rules],
                 priorities=[r.get('priority') for r in rules],
                 routes=[r['dst'] for r in table if r.get('dst') not in (None, 'default', '0.0.0.0/0')])
@@ -227,7 +242,7 @@ def check(config, state):
         require(dev not in state['links'] and not any(p == config['parent'] and n == tag
                 for p, n in state['vlans']), f'VLAN {tag} or {dev} is already in use')
         require(dev not in state['conflicts'], f'Existing firewall rules for {dev}')
-        require(TABLE[dev] not in state['tables'] and int(TABLE[dev]) not in state['priorities'],
+        require(TABLE[dev] not in state['tables'] and TABLE[dev] not in map(str, state['priorities']),
                 f'Policy routing slot {TABLE[dev]} is in use')
         for name, addr in service['lans'].items():
             require(state['lans'].get(name) == addr, f'LAN {name} has changed or is unavailable')
@@ -480,6 +495,10 @@ def firewall_tokens(line, marker):
     return shlex.split(line)
 
 
+def tagged(spec, marker):
+    return any(key == '--comment' and value == marker for key, value in zip(spec, spec[1:]))
+
+
 def verify_firewall(dev, item, lines):
     marker = item['marker']
     gates = set(chains(dev, marker).values())
@@ -502,7 +521,12 @@ def verify_firewall(dev, item, lines):
             table = line[1:]
         elif line.startswith('-A ') and (marker in line or any(name in line for name in gates)):
             spec = firewall_tokens(line, marker)
-            require(marker in spec, error)
+            if not tagged(spec, marker):
+                # Similar names in other chains and descriptive comments are harmless.
+                # A foreign rule in, or jump into, an owned chain is not.
+                require(len(spec) >= 2 and spec[1] not in gates and not any(
+                    k in ('-j', '-g', '--jump', '--goto') and v in gates for k, v in zip(spec, spec[1:])), error)
+                continue
             key = firewall_key(table, spec[1:])
             actual.setdefault(key[:2], []).append(key)
     require(actual == wanted, error)
@@ -625,7 +649,7 @@ def down():
                 # Deleting by a subset of selectors can match a replacement
                 # with an extra mark. Skip entries that are no longer ours.
                 try:
-                    live = {tuple(line.split()) for line in read('ip', '-4', 'rule').splitlines()}
+                    live = {policy_tokens(line) for line in read('ip', '-4', 'rule').splitlines()}
                     owned = [spec for spec in owned if rule_key(dev, spec) in live]
                 except (OSError, sp.SubprocessError) as exc:
                     errors.append(str(exc))
@@ -652,7 +676,10 @@ def down():
                 # A changed rule can look absent when deleted by its original
                 # arguments. Keep the journal rather than deleting by comment.
                 try:
-                    require(record['marker'] not in read('iptables-save'),
+                    marker = record['marker']
+                    require(not any(tagged(firewall_tokens(line, marker), marker)
+                                    for line in read('iptables-save').splitlines()
+                                    if line.startswith('-A ') and marker in line),
                             'Check remaining firewall rules for '+dev)
                 except (ValueError, OSError, sp.SubprocessError) as exc:
                     errors.append(str(exc))
@@ -687,6 +714,13 @@ def start_programs(plan):
         yield plan['dhcp']+['-f', '-R', '-i', VOICE, '-s', str(LEASE), '-O', 'staticroutes']
 
 
+def policy_tokens(line):
+    tokens = tuple(line.split())
+    if tokens[-2:-1] == ('table',):
+        return (*tokens[:-2], 'lookup', tokens[-1])
+    return tokens
+
+
 def rule_key(dev, spec):
     return (TABLE[dev]+':', 'from', spec[9], 'to', spec[11], 'iif', spec[7], 'lookup', TABLE[dev])
 
@@ -705,7 +739,7 @@ def missing_policies(state, lines):
         for spec in specs:
             expected[rule_key(dev, spec)] = spec
     for line in lines:
-        tokens = tuple(line.split())
+        tokens = policy_tokens(line)
         if not tokens:
             continue
         if tokens in expected:
@@ -798,7 +832,7 @@ def external_rules(lines):
             for spec in list(policies(dev, item['service']))[:item['policies']]:
                 own.add(rule_key(dev, spec))
     for line in lines:
-        tokens = tuple(line.split())
+        tokens = policy_tokens(line)
         if tokens in own:
             own.remove(tokens)
         else:
@@ -812,13 +846,14 @@ def verify_network(config, state):
     fw = read('iptables-save').splitlines()
     table = routes()
     uplinks = default_devices(table)
-    addresses = {r['ifname']: [f"{a['local']}/{a['prefixlen']}" for a in r.get('addr_info', ())]
+    addresses = {r['ifname']: [f"{a['local']}/{a['prefixlen']}" for a in r.get('addr_info', ())
+                               if a.get('scope', 'global') == 'global']
                  for r in json.loads(read('ip', '-j', '-4', 'addr', 'show'))}
     for dev, service in devices(config).items():
         record = state[dev]
         require(record['service'] == service and record['parent'] == config['parent'] and owner(dev, record),
                 f'Check VLAN {TAGS[dev]} and its settings')
-        require(all(lan not in uplinks and addr in addresses.get(lan, ()) for lan, addr in service['lans'].items()),
+        require(all(lan not in uplinks and addresses.get(lan) == [addr] for lan, addr in service['lans'].items()),
                 'A selected LAN changed')
         lease_data = record.get('lease')
         require(lease_data and lease_data[0] in addresses.get(dev, ()), f'No valid address on {dev}')

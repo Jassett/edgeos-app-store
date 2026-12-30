@@ -22,7 +22,7 @@ import tempfile
 import textwrap
 import ucg
 
-from compat import unique_interfaces, valid_choice
+from compat import valid_choice
 from compat import OS_VERSION, NETWORK_VERSION, NETWORK_APPS, BUNDLED_VERSIONS, VENDORS, REGISTRY, Registry, LocalService, SAMPLE_SERVICE, BUILTINS, beta_apps, STORE_ONLY
 import selector
 
@@ -519,8 +519,7 @@ def session(host,port):
             sp.run([*common,'-O','exit',dst],stdout=sp.DEVNULL,stderr=sp.DEVNULL,timeout=8)
 
 def eligible_lans(facts):
-    return [ucg.lan(addr) for addr,dev in unique_interfaces(facts.addresses).items()
-            if facts.zones.get(dev)]
+    return panel_access.available(facts,include_guest=True)
 
 def networks(facts,host):
     main=facts.resolve('auto',ip.IPv4Address(host))
@@ -730,6 +729,35 @@ def ensure_link(before,after):
     else:
         note('TCP 8883 and HTTPS available. Check your session at https://unifi.ui.com/',tone='green')
 
+def dns_name(data,offset,suffixes):
+    """Expand only previously observed name boundaries. Never follow pointer chains."""
+    labels=[]
+    suffix=b'\0'
+    error='Invalid upstream DNS name'
+    while True:
+        if offset>=len(data):raise ValueError(error)
+        size=data[offset]
+        if size==0:
+            offset+=1
+            break
+        if size>=192:
+            if offset+2>len(data):raise ValueError(error)
+            ref=((size&63)<<8)|data[offset+1]
+            if ref not in suffixes:raise ValueError(error)
+            suffix=suffixes[ref]
+            suffixes[offset]=suffix
+            offset+=2
+            break
+        if size>63 or offset+1+size>=len(data) or len(labels)>=127:raise ValueError(error)
+        labels.append(offset)
+        offset+=size+1
+    for start in reversed(labels):
+        suffix=data[start:start+data[start]+1].lower()+suffix
+        if len(suffix)>255:raise ValueError(error)
+        suffixes[start]=suffix
+    return suffix,offset
+
+
 def check_domain(host,name,port=53):
     """Confirm a positive answer in addition to the deterministic local marker."""
     xid=os.urandom(2)
@@ -740,23 +768,38 @@ def check_domain(host,name,port=53):
         sock.connect((host,port))
         sock.sendall(query)
         data=sock.recv(4096)
-    if (len(data)<len(query) or data[:2]!=xid or not data[2]&0x80 or data[3]&15 or
-        data[4:6]!=b'\0\1' or data[12:len(query)].lower()!=query[12:]):
+    if (len(data)<len(query) or data[:2]!=xid or data[2]&0xfa!=0x80 or data[3]&0x4f or
+        data[4:6]!=b'\0\1' or data[12:len(query)].lower()!=query[12:].lower()):
         raise ValueError(f'AdGuard could not resolve {name}')
+    suffixes={}
+    requested,_=dns_name(data,12,suffixes)
     offset=len(query)
+    aliases={}
+    usable=set()
+    # Read the complete answer section before accepting a result. An A record
+    # belonging to an unrelated owner is not evidence that the lookup worked.
     for _ in range(int.from_bytes(data[6:8],'big')):
-        while offset<len(data) and 0<data[offset]<64:
-            offset+=data[offset]+1
-        if offset>=len(data):break
-        offset+=2 if data[offset]&0xc0==0xc0 else 1
-        if offset+10>len(data):break
+        owner,offset=dns_name(data,offset,suffixes)
+        if offset+10>len(data):raise ValueError('Incomplete upstream DNS record')
+        kind=data[offset:offset+4]
         length=int.from_bytes(data[offset+8:offset+10],'big')
-        if offset+10+length>len(data):break
-        if data[offset:offset+4]==b'\0\1\0\1' and length==4:
-            addr=ip.IPv4Address(data[offset+10:offset+14])
+        offset+=10
+        end=offset+length
+        if end>len(data):raise ValueError('Incomplete upstream DNS data')
+        if kind==b'\0\5\0\1':
+            target,stop=dns_name(data,offset,suffixes)
+            if stop!=end or aliases.setdefault(owner,target)!=target:
+                raise ValueError('Inconsistent upstream DNS alias')
+        elif kind==b'\0\1\0\1' and length==4:
+            addr=ip.IPv4Address(data[offset:end])
             if not (addr.is_unspecified or addr.is_loopback or addr.is_multicast or addr.is_link_local):
-                return
-        offset+=10+length
+                usable.add(owner)
+        offset=end
+    for _ in range(len(aliases)+1):
+        if requested not in aliases:
+            if requested in usable:return
+            break
+        requested=aliases[requested]
     raise ValueError(f'No usable address for {name}. Check the filters and upstream DNS.')
 
 def dhcp_advice(ssh,scopes):
@@ -2009,7 +2052,8 @@ def netbird_details(data):
         note('Clear the interrupted setup before linking again.',tone='gold')
         return
     if status=='Connected':
-        detail('Connected peers',str(data['peers']))
+        count=data.get('peers')
+        detail('Connected peers','Unavailable' if count is None else str(count))
         detail('Local SOCKS5','127.0.0.1:11080 · TCP')
     if data['routing']:
         note('In your dashboard, assign resources or an exit node and review access policies.')
@@ -2672,7 +2716,8 @@ def maintenance_choice(facts,offline,can_activate,*,terminal=None):
                       facts.netbird_mode,'Check the saved profile in Status and diagnostics.'))
         if focus=='stopliga':
             detail('Original project','Jonatan Castro (@jcastro)')
-            note('Not configured' if facts.stopliga_mode=='empty' else 'UniFi policy · Checked every 5 minutes')
+            note({'empty':'Not configured','invalid':'Check saved StopLiga settings in Status and diagnostics.'}.get(
+                facts.stopliga_mode,'UniFi policy · Checked every 5 minutes'))
         if focus=='movistar':
             detail('Original project','Heriberto (@ghosthvj)')
             note({'empty':'Not configured','saved':'Saved settings are inactive until you apply them.',

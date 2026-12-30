@@ -60,6 +60,7 @@ class Access(unittest.TestCase):
             for i, addr in enumerate(entries):
                 facts.addresses[addr] = [f'br{40+i}']
                 facts.zones[f'br{40+i}'] = 'UBIOS_LAN_LOCAL_USER'
+            self.assertEqual(w.eligible_lans(facts),panel.available(facts,include_guest=True))
             self.assertEqual(panel.available(facts),[A,B])
         self.f.addresses['10.73.10.1/26'] = ['wan0','wan1']
         self.assertEqual(panel.available(self.f),[A])

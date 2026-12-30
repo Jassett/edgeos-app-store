@@ -511,6 +511,12 @@ class Vendor(unittest.TestCase):
     def test_parse_releases(self):
         self.assertEqual(up.versions('UniFi Gateway 1.4.0 · arm64 · Tailscale 1.106.6'),{'tailscale':'1.106.6'})
         self.assertEqual(up.versions('Cloud · arm · AdGuard Home v1.0.3'),{'adguard':'1.0.3'})
+    def test_unrecognized_app_record_is_not_silently_discarded(self):
+        original='UniFi Gateway 1.8.10 · arm64 · Tailscale 1.106.6'
+        for part in ('Unknown 0.1.0','AdGuard Home','Tailscale','Tailscale 1.106.6','Local',' · '):
+            with self.subTest(part=part),self.assertRaises(ValueError):
+                up.versions(original+' · '+part)
+
     def test_validate_ag_origin(self):
         name='AdGuardHome_linux_arm64.tar.gz'
         asset=dict(name=name,state='uploaded',browser_download_url='https://github.com/AdguardTeam/AdGuardHome/releases/download/v1.0.4/'+name,digest='sha256:'+'1'*64)

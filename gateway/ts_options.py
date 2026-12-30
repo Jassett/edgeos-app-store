@@ -90,9 +90,9 @@ def via_paths(paths):
 
 def direct_route(row):
     """Apply the same checks to discovery and to the final kernel lookup."""
-    return (row.get('table','main') in ('main',254)
+    return (row.get('table','main') in ('main',254,'254')
             and row.get('type','unicast')=='unicast'
-            and row.get('protocol','boot') in ('boot','static',3,4)
+            and row.get('protocol','boot') in ('boot','static',3,4,'3','4')
             and bool(row.get('gateway')) and not row.get('flags')
             and not any(k in row for k in ('nexthops','nhid','multipath','encap','via')))
 
@@ -113,7 +113,7 @@ def route_choices(rows,addresses,zones):
         net=ip.IPv4Network(row['dst'])
         # Broader prefixes cannot be exceptions to a /16 or smaller network.
         if net.prefixlen<16:continue
-        if row.get('table','main') not in ('main',254):
+        if row.get('table','main') not in ('main',254,'254'):
             if row.get('type')=='local':seen.append(prefix_key(net))
             continue
         seen.append(prefix_key(net))
@@ -127,7 +127,7 @@ def route_choices(rows,addresses,zones):
         addr=match[0]
         if (hop not in addr.network or hop in (addr.network.network_address,addr.network.broadcast_address,addr.ip)
             or not any(addr.network.subnet_of(n) for n in PRIVATE)
-            or sum(hop in a.network for _,a in lans)!=1):continue
+            or sum(addr.network.overlaps(a.network) for _,a in lans)!=1):continue
         options[net]=f'{hop}@{dev}'
         require(len(options)<=256,'Too many routed networks to verify.')
     if not options:return {}
@@ -148,9 +148,11 @@ def read_lans():
     zones={}
     for line in run('iptables','-w','3','-S','UBIOS_INPUT_USER_HOOK').splitlines():
         r=shlex.split(line)
-        if r[:3]!=['-A','UBIOS_INPUT_USER_HOOK','-i'] or len(r)<6:continue
-        if r[4:7]==['-m','comment','--comment']:r=r[:4]+r[8:]
-        if len(r)==6 and r[-2]=='-j' and re.fullmatch(r'[A-Za-z0-9_.-]{1,15}',r[3]):
+        if r[:2]!=['-A','UBIOS_INPUT_USER_HOOK']:continue
+        if len(r)==10 and '--comment' in r:
+            j=r.index('--comment')
+            if j>=4 and r[j-2:j]==['-m','comment']:r=r[:j-2]+r[j+2:]
+        if len(r)==6 and r[2]=='-i' and r[-2]=='-j' and re.fullmatch(r'[A-Za-z0-9_.-]{1,15}',r[3]):
             zones[r[3]]=r[-1] if r[3] not in zones else None
     return addresses,zones
 
@@ -310,10 +312,11 @@ def connected(nets):
     addresses,zones=read_lans()
     inventory=[(dev,ip.IPv4Interface(addr).network) for dev,addr in addresses]
     for n in nets:
-        interfaces=[d for d,network in inventory if n.subnet_of(network)]
-        require(len(interfaces)==1 and sum(1 for dev,a in inventory if dev==interfaces[0])==1,
+        matches=[(d,network) for d,network in inventory if n.subnet_of(network)]
+        require(len(matches)==1 and sum(d==matches[0][0] or network.overlaps(matches[0][1])
+                                        for d,network in inventory)==1,
                 f'Network {n} does not match exactly one LAN on this gateway.')
-        require(re.fullmatch(r'UBIOS_(?:LAN|GUEST|CUSTOM[0-9]+)_LOCAL_USER',zones.get(interfaces[0]) or ''),
+        require(re.fullmatch(r'UBIOS_(?:LAN|GUEST|CUSTOM[0-9]+)_LOCAL_USER',zones.get(matches[0][0]) or ''),
                 f'Cannot verify the local zone for {n}.')
 
 def validate_node(current):

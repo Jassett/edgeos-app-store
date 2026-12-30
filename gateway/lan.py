@@ -129,13 +129,24 @@ def unrelated_deny(rule,proto,scope):
     return excluded
 
 
+def direct_dns_grant(rule,proto):
+    # Only spelling aliases of the same unconditional, single-port grant.
+    if rule[-2:]!=['-j','ACCEPT'] or rule[:2] not in (['-p',proto],['-p','6' if proto=='tcp' else '17']):
+        return False
+    fields=rule[2:-2]
+    if fields[:2]==['-m','multiport']:
+        return fields[2:] in (['--dports','53'],['--destination-ports','53'])
+    if fields[:2]==['-m',proto]:fields=fields[2:]
+    return fields in (['--dport','53'],['--destination-port','53'])
+
+
 def privilege(chain,proto,entries=None,*,scope=None):
     # Only a plain permit for DNS qualifies. Never jump ahead of a block.
     if entries is None:entries=rules('filter',chain)
     for i,r in enumerate(entries,1):
         if r==['-j','ACCEPT']:
             return 0
-        if r==['-p',proto,'-m',proto,'--dport','53','-j','ACCEPT']:
+        if direct_dns_grant(r,proto):
             return i+1
         jump=r.index('-j') if '-j' in r else len(r)
         action=r[jump+1] if jump+1<len(r) else ''
@@ -205,6 +216,14 @@ def validate(rows):
                 'Shared destination must match the first selected LAN')
     return parsed
 
+def validate_locations(rows,parsed,live):
+    # Re-check all interfaces, including unselected networks, before any write.
+    inventory=[(dev,value,ip.IPv4Interface(value).network) for dev,value in live]
+    for row,(addr,_) in zip(rows,parsed):
+        dev=row['dev']
+        matches=[(d,v) for d,v,net in inventory if d==dev or addr.network.overlaps(net)]
+        require(matches==[(dev,row['addr'])],f'The LAN or its zone has changed · {dev}')
+
 def plan(args):
     addresses=(D/'address').read_text().split()
     require(len(addresses)==1,'No unique management address')
@@ -229,7 +248,7 @@ def plan(args):
         require(not allowed or any(n.subnet_of(x) for x in allowed),'Source not allowed by AdGuard')
         r['src']=str(n)
         rows.append(r)
-    validate(rows)
+    validate_locations(rows,validate(rows),present)
     return rows
 
 def actions(row,proto,port,parsed=None):
@@ -416,6 +435,7 @@ def check_policy(rows,port,apply=False,verify=False,*,previous=None,live=None):
         if previous is not None and previous[0]==key and previous[1]<=now<previous[1]+FULL_CHECK_SECONDS:
             return previous
         changed=False
+    validate_locations(rows,parsed,devs)
     parents={'PREROUTING':[]}
     zones={row['zone']:[] for row in rows}
     zones[HOOK]=[]
@@ -440,7 +460,7 @@ def check_policy(rows,port,apply=False,verify=False,*,previous=None,live=None):
     positions={}
     for row,addr in zip(rows,parsed):
         dev=row['dev']
-        require([d for d,v in devs if v==row['addr']]==[dev] and zone(dev,permissions[HOOK])==row['zone'],
+        require(zone(dev,permissions[HOOK])==row['zone'],
                 f'The LAN or its zone has changed · {dev}')
         for proto in PROTOS:
             positions[dev,proto]=dns_access(row,addr,port,proto,permissions[row['zone']])
@@ -640,6 +660,17 @@ def read_dns_frame(sock, size, deadline):
     return data
 
 
+def marker_answer(query,out,expected):
+    """Match a single local record, with a pointer or a literal answer owner."""
+    owner=b'\xc0\x0c' if out.startswith(b'\xc0\x0c',len(query)) else query[12:-4]
+    rr=len(query)+len(owner)
+    width=len(expected)
+    return (rr+10+width<=len(out)<=1024 and out[:2]==query[:2] and out[2]&0xfa==0x80 and not out[3]&0x4f
+            and out[4:8]==b'\0\1\0\1' and out[12:len(query)]==query[12:]
+            and out.startswith(owner,len(query)) and out[rr:rr+4]==query[-4:]
+            and out[rr+8:rr+10+width]==width.to_bytes(2,'big')+expected)
+
+
 def probe(host,port,tcp):
     # The same reserved test name verifies IPv4 A and IPv6 AAAA blocking.
     v6=':' in host
@@ -659,10 +690,9 @@ def probe(host,port,tcp):
             out=read_dns_frame(s,size,deadline)
         else:
             s.sendall(query)
-            out=s.recv(1024)
-        require(len(out)>=minimum and out[:2]==xid and out[2]&0x82==0x80 and not out[3]&15 and out[4:8]==b'\0\1\0\1'
-                and out[12:38]==query[12:] and out[38:44]==b'\xc0\x0c\0'+kind+b'\0\1'
-                and out[48:minimum]==width.to_bytes(2,'big')+bytes(width),'Could not confirm DNS blocking')
+            out=s.recv(1025)
+        require(marker_answer(query,out,bytes(width)),'Could not confirm DNS blocking')
+
 
 def healthy(rows,port):
     command('systemctl','is-active','--quiet','ucgf-adguard.service')
@@ -860,8 +890,11 @@ def ipv6_dns_match(conditions,dev,addr,proto):
         value=next(fields,'')
         try:
             if option=='-i':
+                if not re.fullmatch(r'[A-Za-z0-9_.-]{1,15}\+?|\+',value):return None
                 hit=dev.startswith(value[:-1]) if value.endswith('+') else dev==value
             elif option=='-p':
+                if value not in ('tcp','udp','6','17','icmp','ipv6-icmp','icmpv6','1','58','all','0'):
+                    return None
                 hit=value in (proto,'all','0','17' if proto=='udp' else '6')
             elif option in ('-s','-d'):
                 network=ip.IPv6Network(value,strict=False)
@@ -874,8 +907,11 @@ def ipv6_dns_match(conditions,dev,addr,proto):
             else:
                 hit=False
                 for part in value.split(','):
+                    if not re.fullmatch(r'[0-9]{1,5}|[0-9]{0,5}:[0-9]{0,5}',part):return None
                     lo,sep,hi=part.partition(':')
-                    if int(lo or 0)<=53<=int((hi if sep else lo) or 65535):hit=True
+                    start,end=int(lo or 0),int((hi if sep else lo) or 65535)
+                    if not 0<=start<=end<=65535:return None
+                    if start<=53<=end:hit=True
         except ValueError:
             certain=False
             continue
@@ -928,8 +964,10 @@ def ipv6_path(dev,entries):
             raise ValueError('Missing UniFi IPv6 input path')
     hooks=rules('filter',HOOK,entries)
     for rule in hooks:
-        require(len(rule)==4 and rule[0]=='-i' and rule[2]=='-j' and '+' not in rule[1],
-                'Unsupported IPv6 input hook')
+        require(len(rule)==4 and rule[0]=='-i' and rule[2]=='-j' and
+                re.fullmatch(r'[A-Za-z0-9_.-]{1,15}\+?',rule[1]),'Unsupported IPv6 input hook')
+        if rule[1].endswith('+'):
+            require(not dev.startswith(rule[1][:-1]),'Ambiguous IPv6 input hook')
         if rule[1]==dev:
             break
     return zone(dev,hooks)

@@ -53,6 +53,20 @@ class Setup(unittest.TestCase):
                 choose.assert_not_called()
                 apply.assert_not_called()
 
+    def test_routing_priority_as_text_is_already_in_use(self):
+        for slot in (20603, '20603'):
+            with self.subTest(slot=slot), self.assertRaisesRegex(ValueError, 'slot'):
+                ms.check(ms.validate(selected('voice')), dict(STATE, priorities=[slot]))
+
+    def test_firewall_inventory_compares_interfaces_and_owner_tags_not_substrings(self):
+        for line in ['-A FORWARD -i wan-mstv2 -j ACCEPT',
+                     '-A INPUT -m comment --comment "avoid wan-mstv" -j DROP',
+                     '-A INPUT -m comment --comment "old ucgf-movistar-2-rules" -j DROP']:
+            self.assertEqual(ms.firewall_conflicts(line), [])
+        for line in ['-A FORWARD -o wan-mstv -j DROP', '-A INPUT -i wan-mstv -j DROP',
+                     '-A INPUT -m comment --comment "ucgf-movistar-2-0000000000000000" -j DROP']:
+            self.assertEqual(ms.firewall_conflicts(line), [ms.TV])
+
     def test_inventory_failure_is_distinct_from_a_missing_vlan(self):
         site=ucg.Facts('arm64',{},set(),False)
         for exc in (sp.CalledProcessError(1,['inspect']),sp.TimeoutExpired(['inspect'],30),
@@ -632,10 +646,27 @@ class RoutingRefresh(unittest.TestCase):
         self.state = {ms.VOICE: dict(parent='eth4', service=self.cfg['voice'], policies=1)}
         ms.save(self.state)
 
+    def test_policy_table_spelling_does_not_change_ownership(self):
+        alias = self.line.replace(' lookup ', ' table ')
+        self.assertFalse(ms.missing_policies(self.state, [alias]))
+        self.assertEqual(list(ms.external_rules([alias, self.line])), [self.line])
+        for rows in ([alias, self.line], [alias + ' fwmark 5'], [alias.replace('br0', 'br9')]):
+            with self.assertRaisesRegex(ValueError, 'Conflicting'):
+                ms.missing_policies(self.state, rows)
+
     def test_no_repair_if_a_bridge_became_a_default_route(self):
         table=[dict(dst='default',nexthops=[dict(dev='ppp0'),dict(dev='br0')])]
         addrs=json.dumps([dict(ifname='br0',addr_info=[dict(local='10.73.0.1',prefixlen=24)])])
         with patch.object(ms,'routes',return_value=table),patch.object(ms,'owner',return_value=True), \
+                patch.object(ms,'read',side_effect=['','',addrs]),patch.object(ms,'command') as cmd:
+            with self.assertRaisesRegex(ValueError,'selected LAN'):
+                ms.restore_policies(self.cfg)
+            cmd.assert_not_called()
+
+    def test_no_repair_if_a_second_global_address_appeared(self):
+        addrs=json.dumps([dict(ifname='br0',addr_info=[
+            dict(local=addr,prefixlen=24,scope='global') for addr in ('10.73.0.1','10.73.1.1')])])
+        with patch.object(ms,'routes',return_value=[]),patch.object(ms,'owner',return_value=True), \
                 patch.object(ms,'read',side_effect=['','',addrs]),patch.object(ms,'command') as cmd:
             with self.assertRaisesRegex(ValueError,'selected LAN'):
                 ms.restore_policies(self.cfg)
@@ -760,10 +791,12 @@ class RoutingRefresh(unittest.TestCase):
             ms.verify_firewall(dev,item,quoted)
         altered=[s.replace('-j RETURN','-j ACCEPT') for s in saved]
         gate=ms.chains(dev,mark)['FORWARD']
+        ms.verify_firewall(dev,item,saved+['-A INPUT -m comment --comment "notes '+gate+' '+mark+'" -j DROP'])
         flip=saved.copy()
         idx=[i for i,line in enumerate(flip) if line.startswith('-A '+gate+' ')]
         flip[idx[0]],flip[idx[-1]]=flip[idx[-1]],flip[idx[0]]
         for damaged in (altered, flip, saved+['-A '+gate+' -j RETURN'],
+                        saved+['-A INPUT -g '+gate],saved+['-A INPUT -j '+gate+' -m comment --comment "test"'],
                         quoted+['-A INPUT -m comment --comment "extra words" -j '+gate]):
             with self.assertRaisesRegex(ValueError,'Firewall rules changed'):
                 ms.verify_firewall(dev,item,damaged)

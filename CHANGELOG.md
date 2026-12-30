@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.8.11](https://github.com/jcastro/unifi-app-store/releases/tag/v1.8.11) · 2026-12-30
+
+**More reliable network and app checks**
+
+- AdGuard Home recognizes equivalent DNS rules and ignores unrelated IPv6 interface prefixes. Setup checks for overlapping networks and changed LAN addresses before writing rules. Ambiguous or conflicting policies still stop the affected change.
+- DNS checks verify the requested name and the returned address. They accept compressed and uncompressed answers, follow aliases during the Internet check and reject incomplete replies.
+- Tailscale recognizes more UniFi route formats and checks for ambiguous paths. NetBird can report a working connection when the peer count is unavailable.
+- Movistar Triple VLAN 0.2.6 distinguishes actual firewall references from comments and checks for conflicting routing priorities. StopLiga 0.1.8 requires a positive VPN status and hides invalid client addresses.
+- The menu reads saved app states independently. The updater stops on unrecognized app version entries to avoid losing an installed app during migration.
+
 ## [1.8.10](https://github.com/jcastro/unifi-app-store/releases/tag/v1.8.10) · 2026-12-30
 
 **AdGuard Home on networks with firewall rules**

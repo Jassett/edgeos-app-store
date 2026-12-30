@@ -32,6 +32,12 @@ class FirewallTests(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
 
+    def test_changed_interfaces_rejected_before_first_write(self):
+        lan.check_policy(self.rows[:1],1054,live=self.live+[('br80','172.29.2.1/24')])
+        for extra in [('br0','172.29.2.1/24'),('br80','10.93.0.65/26')]:
+            with self.subTest(extra=extra),self.assertRaisesRegex(ValueError,'LAN or its zone'):
+                lan.check_policy(self.rows[:1],1054,live=self.live+[extra])
+
     def iptables(self,table,*args,**kwargs):
         if args[0]=='-C' and kwargs.get('absent'):return None
         self.assertEqual(args[0],'-S','preflight must never change firewall rules')
@@ -80,6 +86,18 @@ class FirewallTests(unittest.TestCase):
             self.policy[CUSTOM]=[f'-d {destination} -j DROP',ALLOW]
             with self.assertRaisesRegex(ValueError,'deny policy'):
                 lan.check_policy(shared,1054,apply=True)
+
+    def test_only_equivalent_direct_dns_grants_are_accepted(self):
+        for proto,num in [('udp','17'),('tcp','6')]:
+            for spec in (f'-p {num} --dport 53',f'-p {proto} -m {proto} --destination-port 53',
+                         f'-p {proto} -m multiport --dports 53'):
+                with self.subTest(spec=spec):
+                    self.assertEqual(lan.privilege(INTERNAL,proto,[(spec+' -j ACCEPT').split()]),2)
+            for spec in (f'-p {proto} -m tcp --dport 52',f'-p {proto} -m multiport --dports 53,5353',
+                         f'-p {proto} -s 10.93.0.0/24 --dport 53',f'-p {proto} ! --dport 53',
+                         f'-p {proto} -m set --match-set local src --dport 53'):
+                with self.subTest(spec=spec),self.assertRaises(ValueError):
+                    lan.privilege(INTERNAL,proto,[(spec+' -j ACCEPT').split()])
 
     def test_no_inferred_grant_or_early_jump(self):
         for grant in ([],['-s 10.93.0.0/24 -j ACCEPT'],['-p udp -m udp --dport 53 -j ACCEPT']):

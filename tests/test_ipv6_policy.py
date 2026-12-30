@@ -362,6 +362,8 @@ class IPv6Policy(unittest.TestCase):
                 (['-s','fd42:16::8/128','-d',ADDRESS+'/128'],True),
                 (['!','-s','fd42:16::8/128','-p','tcp','!','--dport','80'],True),
                 (['-m','set','--match-set','some_clients','src','-p','udp','--dport','53'],True),
+                (['-p','future-protocol'],True),(['-p','udp','--dport','100:1'],True),
+                (['-i'],True),(['--dport','70000'],True),(['--dports','80,,443'],True),
                 (['-i','br10'],False),(['!','-i','br+'],False),
                 (['-i','eth4','-p','udp','--dport','53'],False),
                 (['-p','ipv6-icmp'],False),(['-p','tcp','--dport','853'],False),
@@ -530,6 +532,14 @@ class IPv6Policy(unittest.TestCase):
         self.assertEqual(self.cli('auto'),[])
         self.fw.rules['filter'][HOOK]=[['-i','br0','-j','UBIOS_WAN_LOCAL_USER']]
         self.assertEqual(self.cli('auto'),[])
+        self.assertFalse(self.fw.changes)
+
+    def test_only_disjoint_wildcards_can_precede_the_selected_bridge(self):
+        hooks=self.fw.rules['filter'][HOOK]
+        for pattern,expected in [('tlprt+',[record()]),('br10+',[record()]),('br+',[]),('+',[])]:
+            hooks.insert(0,['-i',pattern,'-j','UBIOS_WAN_LOCAL_USER'])
+            with self.subTest(pattern=pattern):self.assertEqual(self.cli('auto'),expected)
+            hooks.pop(0)
         self.assertFalse(self.fw.changes)
 
     def test_device_scoped_native_sockets_and_unifi_hooks(self):
@@ -813,6 +823,13 @@ class IPv6DNSProbe(unittest.TestCase):
                     lan.socket.SOCK_STREAM if tcp else lan.socket.SOCK_DGRAM)
             sock.connect.assert_called_once_with(('::1',PORT))
             self.assertTrue(sock.sendall.call_args[0][0].endswith(b'\x00\x1c\x00\x01'))
+
+    def test_owner_can_be_literal_but_must_match(self):
+        literal=self.reply[:38]+self.reply[12:34]+self.reply[40:]
+        for tcp in (True,False):
+            self.probe(literal,tcp)
+            for packet in (literal[:39]+b'X'+literal[40:], self.reply[:2]+b'\x89'+self.reply[3:]):
+                with self.assertRaises(ValueError):self.probe(packet,tcp)
 
     def test_tcp_fragmentation_udp_and_blocked_aaaa(self):
         for tcp in (True,False):self.probe(self.reply,tcp)

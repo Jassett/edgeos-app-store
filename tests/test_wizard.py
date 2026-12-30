@@ -65,6 +65,15 @@ panel_networks
                       env=dict(os.environ,RULES=rules,RESULT=str(int(failed))),text=True,timeout=10)
         return facts(report+'\n'+output.stdout)
 
+    def test_zone_comments_before_or_after_the_jump(self):
+        hook='-A UBIOS_INPUT_USER_HOOK '
+        zone='UBIOS_LAN_LOCAL_USER'
+        for parts in ('-m comment --comment "Home LAN" -i br0 -j '+zone,
+                      '-i br0 -j '+zone+' -m comment --comment "Home LAN"'):
+            self.assertEqual(self.inventory(hook+parts).zones.get('br0'),zone)
+            self.assertNotIn('br0',self.inventory(hook+parts+'\n'+hook+'-i br0 -j UBIOS_WAN_LOCAL_USER').zones)
+            self.assertNotIn('br0',self.inventory(hook+parts+' -p udp').zones)
+
     def test_express_7_teleport_keeps_real_networks_available(self):
         rules="""-A UBIOS_INPUT_USER_HOOK -i tlprt+ -m comment --comment 00000001095216670481 -j UBIOS_LAN_LOCAL_USER
 -A UBIOS_INPUT_USER_HOOK -i br+ -j UBIOS_LAN_LOCAL_USER
@@ -233,6 +242,25 @@ panel_networks
                 with self.assertRaises(ValueError):w.check_domain(HOST,'example.org')
             server.recv.side_effect=lambda n:answer(b'\xc0\0\2\x7b')
             w.check_domain(HOST,'example.org')
+
+    def test_upstream_requires_a_complete_answer_for_the_requested_name(self):
+        with patch.object(w.socket,'socket') as sock:
+            server=sock.return_value.__enter__.return_value
+            def answer(flags=b'\x81\x80',owner=b'\xc0\x0c',alias=b'',count=1):
+                ask=server.sendall.call_args.args[0]
+                header=ask[:2]+flags+b'\0\1'+count.to_bytes(2,'big')+bytes(4)
+                return header+ask[12:]+alias+owner+b'\0\1\0\1'+bytes(4)+b'\0\4\xc0\0\2\x7b'
+            other=b'\x03cdn\xc0\x0c'
+            cname=b'\xc0\x0c\0\5\0\1'+bytes(4)+b'\0\6'+other
+            for changes in (dict(flags=b'\x83\x80'),dict(flags=b'\x89\x80'),dict(owner=other),
+                            dict(owner=b'\xc0\xff'),dict(owner=b'\xc0\x1d'),dict(count=2),
+                            dict(alias=cname,owner=b'\x03bad\xc0\x0c',count=2)):
+                server.recv.side_effect=lambda n:answer(**changes)
+                with self.subTest(changes=changes),self.assertRaises(ValueError):
+                    w.check_domain(HOST,'example.org')
+            for owner in (other,b'\xc0\x29'):
+                server.recv.side_effect=lambda n:answer(alias=cname,owner=owner,count=2)
+                w.check_domain(HOST,'example.org')
 
     def test_reject_bad_list_before_install(self):
         def fake_curl(argv,check):

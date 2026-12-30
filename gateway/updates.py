@@ -106,7 +106,10 @@ def versions(body, *, store_only=False):
                 and items[1] in PLATFORMS,'Invalid store-only version record')
         return {}
     parsed={}
-    for part in items:
+    # Older installers used a different gateway label. Keep that header
+    # compatible, but never silently drop an unknown app from a migration.
+    require(len(items)>=3 and items[0] and items[1] in PLATFORMS,'Incomplete gateway version record')
+    for part in items[2:]:
         if part.startswith('Local '):
             match=re.fullmatch(r'Local ([a-z][a-z0-9_-]{0,40}) (.+)',part)
             require(match and 'local:'+match[1] not in parsed,'Unrecognized or duplicate local service')
@@ -119,6 +122,9 @@ def versions(body, *, store_only=False):
                 value=part[len(key):]
                 version(value)
                 parsed[app]=value
+                break
+        else:
+            raise ValueError('Unrecognized app version record')
     require(parsed,'Missing app versions')
     return parsed
 
@@ -801,6 +807,7 @@ TECHNITIUM_BETAS = {
     '0.1.0-beta.1': '8869b5e6dc23ee0aa0a9d8a0ac78fe290581e3172a5a8ca92e6249b7c8e84d7b',
     '0.1.0-beta.2': '0e209a42ac4f94037973de0d321d60cf6cdbaa4be593996d663a3881b91cb5ce',
     '0.1.0-beta.3': 'b7e06169727fa31ae9dec86840093e145aeac8c29848c267b047614213994d3a',
+    '0.1.0-beta.4': '6a3819c0e858205aba4632ebcfe5bebdab69c4705c156b3fc7cb13c33a8fc7d7',
 }
 
 

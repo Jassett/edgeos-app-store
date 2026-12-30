@@ -212,7 +212,17 @@ def cli(*args, key=None, timeout=6):
 
 def connected():
     data = json.loads(cli('status', '--json'))
-    return data['management']['connected'] is True, data.get('daemonStatus'), data['peers']['connected']
+    linked = data['management']['connected']
+    require(type(linked) is bool, 'Invalid NetBird connection status.')
+    state = data.get('daemonStatus')
+    if state in ('NeedsLogin', 'LoginFailed', 'SessionExpired', 'Disconnected', 'Idle'):
+        linked = False
+    # Some clients omit counters until peers have been discovered.
+    peers = data.get('peers')
+    count = peers.get('connected') if isinstance(peers, dict) else None
+    if type(count) is not int or count < 0:
+        count = None
+    return linked, state, count
 
 
 def wait_ready(*, online=False):
@@ -245,7 +255,7 @@ def info(item):
             if ok:
                 with socket.create_connection(('127.0.0.1', 11080), timeout=1):
                     reply['status'] = 'Connected'
-                    reply['peers'] = int(count)
+                    reply['peers'] = count
             elif state in ('NeedsLogin', 'LoginFailed', 'SessionExpired'):
                 reply['status'] = 'Check sign-in or approval'
             else:

@@ -16,7 +16,7 @@ import time
 
 import lan
 
-VERSION = '0.1.0-beta.3'
+VERSION = '0.1.0-beta.4'
 STORE = Path('/data/ucg-fiber')
 ROOT = STORE / 'beta-technitium'
 PORT = 8053
@@ -177,12 +177,7 @@ def probe(host, port, tcp, *, positive=False):
         else:
             sock.sendall(query)
             answer = sock.recv(1025)
-    tail = answer[len(query):]
-    require(len(query) < len(answer) <= 1024 and answer[:2] == xid
-            and answer[2] & 0xfa == 0x80 and not answer[3] & 15
-            and answer[4:8] == b'\0\1\0\1' and answer[12:len(query)] == question
-            and tail[:6] == b'\xc0\x0c'+struct.pack('!HH', qtype, 1)
-            and tail[10:12+len(expected)] == struct.pack('!H',len(expected))+expected,
+    require(lan.marker_answer(query, answer, expected),
             'The local DNS record did not resolve.' if positive else 'Blocking check failed.')
 
 

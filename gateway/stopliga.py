@@ -436,6 +436,11 @@ MAC = re.compile(r'[0-9a-f]{2}(?::[0-9a-f]{2}){5}')
 COLLECTIONS = ('/v2/api/site/{}/trafficroutes', '/api/s/{}/rest/trafficroute')
 
 
+def client_mac(value):
+    return (isinstance(value, str) and MAC.fullmatch(value) and
+            not int(value[:2], 16) & 1 and value != '00:00:00:00:00:00')
+
+
 def canonical(value):
     return json.dumps(value, sort_keys=True, separators=(',', ':')).encode()
 
@@ -486,8 +491,7 @@ def validate(data):
     require(isinstance(data['isp'], str) and re.fullmatch(r'[\w .+-]{0,40}', data['isp']), 'Invalid ISP')
     addresses = data['clients']
     require(isinstance(addresses, list) and len(addresses) <= 64
-            and all(isinstance(m, str) and MAC.fullmatch(m) and not int(m[:2], 16) & 1
-                    and m != '00:00:00:00:00:00' for m in addresses)
+            and all(client_mac(m) for m in addresses)
             and len(addresses) == len(set(addresses)), 'Invalid or duplicate client MAC address')
     existing = data['existing']
     if existing is not None:
@@ -623,12 +627,15 @@ def vpn_clients(api, site):
         require(uid not in clients, 'Duplicate VPN client ID')
         # Some Network versions only return the administrative flag. Any
         # explicit negative connection signal takes precedence over that flag.
-        available = all(str(row[k]).strip().lower() in ('true', '1', 'yes', 'on', 'enabled', 'connected', 'up')
-                        for k in ('enabled', 'connected', 'is_connected') if k in row)
-        unavailable = ('disconnected', 'disconnecting', 'connecting', 'reconnecting', 'disabled',
-                       'offline', 'down', 'failed', 'error', 'stopped', 'inactive', 'false', '0')
-        available = available and not any(str(row.get(k, '')).strip().lower() in unavailable
-                                          for k in ('status', 'state'))
+        positive = {'true', '1', 'yes', 'on', 'enabled', 'connected', 'up', 'online', 'active'}
+        flags = [str(row[k]).strip().lower() for k in ('enabled', 'connected', 'is_connected') if k in row]
+        states = {re.sub(r'[ _-]+', '_', str(row[k]).strip().lower()) for k in ('status', 'state') if k in row}
+        negative = {'disconnected', 'disconnecting', 'connecting', 'reconnecting', 'disabled', 'offline',
+                    'down', 'failed', 'error', 'stopped', 'inactive', 'false', '0', 'off', 'no',
+                    'not_connected', 'not_running', 'unavailable', 'paused', 'pending'}
+        # all([]) is true. An ID and name alone are not evidence of availability.
+        available = (bool(flags or states & positive) and all(f in positive for f in flags)
+                     and not states & negative)
         clients[uid] = {'name': label(row.get('name'), uid), 'available': available}
     return clients
 
@@ -681,7 +688,7 @@ def normalize(row):
     if not (len(targets) == 1 and isinstance(targets[0], dict) and targets[0].get('type') == 'ALL_CLIENTS'):
         for target in targets:
             require(isinstance(target, dict) and target.get('type') == 'CLIENT'
-                    and isinstance(target.get('client_mac'), str) and MAC.fullmatch(target['client_mac'].lower()),
+                    and isinstance(target.get('client_mac'), str) and client_mac(target['client_mac'].lower()),
                     'Unsupported policy targets')
             clients.append(target['client_mac'].lower())
     entries = row.get('ip_addresses')
@@ -706,7 +713,7 @@ def clients(api, site):
     result = {}
     for device in api.records('/api/s/' + identifier(site) + '/stat/sta'):
         mac = str(device.get('mac', '')).lower()
-        if MAC.fullmatch(mac):
+        if client_mac(mac):
             result[mac] = label(device.get('name') or device.get('hostname'), 'Device')
     return result
 

@@ -383,6 +383,43 @@ menu_features() {
         END {if (unified) print "unified"}
     ' "${files[@]}"
 }
+app_modes() {
+    # Never infer active settings from a substring or JSON formatting.
+    local -a apps=()
+    if has_nb; then apps+=(netbird); fi
+    if [[ "+$APPS+" == *+stopliga+* ]]; then apps+=(stopliga); fi
+    if [[ "+$APPS+" == *+movistar+* ]]; then
+        if [[ $1 == *" movistar "* ]]; then apps+=(movistar)
+        else echo UCG_MOVISTAR=legacy; fi
+    fi
+    (( ${#apps[@]} )) || return 0
+    python3 -IBS - "$D/apps" "${apps[@]}" <<'PYMODES'
+import json,os,stat,sys
+def mode(app):
+    path=os.path.join(sys.argv[1],app+".json")
+    meta=os.lstat(path)
+    if not stat.S_ISREG(meta.st_mode) or meta.st_size>65536:return "invalid"
+    with open(path,"rb") as f:obj=json.loads(f.read(65537))
+    if obj is None:return "unlinked" if app=="netbird" else "empty"
+    if not isinstance(obj,dict):return "invalid"
+    if app=="netbird":
+        state=obj.get("state")
+        return state if state in ("ready","paused","linking") else "invalid"
+    if app=="movistar":
+        if set(obj)=={"active"} and isinstance(obj["active"],dict):return "active"
+        return "saved" if "parent" in obj and "active" not in obj else "invalid"
+    # StopLiga stores its policy inside the same envelope as its local key.
+    # Only emit the menu state. The app validates the policy before use.
+    policy=obj.get("active")
+    if set(obj)!={"active","key"} or not isinstance(obj["key"],str) or not obj["key"]:return "invalid"
+    return "active" if isinstance(policy,dict) and policy.get("site") and policy.get("vpn") else "invalid"
+
+for app in sys.argv[2:]:
+    try:state=mode(app)
+    except (OSError,ValueError,RecursionError):state="invalid"
+    print("UCG_"+app.upper()+"="+state)
+PYMODES
+}
 doctor() {
     local exists=0 used features=''
     if marked; then load_apps "$C"; exists=1; fi
@@ -396,37 +433,7 @@ doctor() {
         if (( SYSTEMD_VERSION >= 247 )); then echo UCG_BETA_CATALOG=1; fi
     fi
     printf 'UCG_APPS=%s\n' "$APPS"
-    if [[ $exists == 1 ]] && has_nb; then
-        local nb=invalid
-        if [[ -f $D/apps/netbird.json && ! -L $D/apps/netbird.json ]]; then
-            case "$(<"$D/apps/netbird.json")" in
-                null) nb=unlinked ;;
-                *'"state": "ready"'*) nb=ready ;;
-                *'"state": "paused"'*) nb=paused ;;
-                *'"state": "linking"'*) nb=linking ;;
-            esac
-        fi
-        printf 'UCG_NETBIRD=%s\n' "$nb"
-    fi
-    if [[ $exists == 1 && "+$APPS+" == *+stopliga+* ]]; then
-        if [[ -f $D/apps/stopliga.json && ! -L $D/apps/stopliga.json && $(<"$D/apps/stopliga.json") == null ]]; then
-            echo UCG_STOPLIGA=empty
-        else
-            echo UCG_STOPLIGA=active
-        fi
-    fi
-    if [[ $exists == 1 && "+$APPS+" == *+movistar+* ]]; then
-        local mode=legacy
-        if [[ $features == *" movistar "* ]]; then
-            mode=invalid
-            if [[ -s $D/apps/movistar.json && ! -L $D/apps/movistar.json ]]; then
-                if [[ $(<"$D/apps/movistar.json") == null ]]; then mode=empty
-                elif grep -q '^{"active":' "$D/apps/movistar.json"; then mode=active
-                else mode=saved; fi
-            fi
-        fi
-        printf 'UCG_MOVISTAR=%s\n' "$mode"
-    fi
+    if [[ $exists == 1 ]]; then app_modes "$features"; fi
     if [[ $exists == 1 && ! -e $D/enabled && ! -L $D/enabled && ! -e $D/pending && ! -L $D/pending ]]; then
         printf 'UCG_SAVED_ONLY=1\n'
     fi
@@ -488,10 +495,9 @@ panel_networks() {
     local rules
     if rules=$(iptables -w 3 -S UBIOS_INPUT_USER_HOOK 2>/dev/null); then
         awk '
-            $1=="-A" && $2=="UBIOS_INPUT_USER_HOOK" && $3=="-i" &&
-            length($4)<=15 && $4~/^[A-Za-z0-9_.-]+$/ {
-                sub(/[[:space:]]+-m comment --comment ("[^"]*"|[^"[:space:]]+)/, "")
-                if (NF==6 && $5=="-j") {
+            $1=="-A" && $2=="UBIOS_INPUT_USER_HOOK" {
+                sub(/[[:space:]]+-m comment --comment ("[^"]*"|[^"[:space:]]+)([[:space:]]|$)/, " ")
+                if (NF==6 && $3=="-i" && length($4)<=15 && $4~/^[A-Za-z0-9_.-]+$/ && $5=="-j") {
                     count[$4]++
                     zone[$4]=$6
                 }
@@ -511,9 +517,9 @@ dns_check() {
     timeout 3 bash -ec '
         exec 3<>"/dev/$1/127.0.0.1/$4"
         if [[ $2 = allow ]]; then
-            label=ucg-allow; length=09; size=20
+            label=ucg-allow; length=09; size=20; name=097563672d616c6c6f77047465737400
         else
-            label=dns-healthcheck; length=0f; size=26
+            label=dns-healthcheck; length=0f; size=26; name=0f646e732d6865616c7468636865636b047465737400
         fi
         if [[ $1 = tcp ]]; then printf "\x00\x$size" >&3; fi
         printf "\xab\xcd\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x$length%s\x04test\x00\x00\x01\x00\x01" "$label" >&3
@@ -524,7 +530,12 @@ dns_check() {
         else
             reply=$(dd bs=512 count=1 <&3 2>/dev/null | od -An -v -tx1 | tr -d " \n")
         fi
-        [[ $reply =~ ^abcd[89a-f]..000010001 && $reply == *0004"$3"* ]]
+        if [[ $1 = tcp ]]; then (( ${#reply} == 2 * 16#$size )); fi
+        # Standard, complete reply with one question and one answer. Match the
+        # answer owner, type, class and RDATA in place, never in the trailer.
+        question=${name}00010001
+        expected="^abcd8[0145][0-389ab]000010001[0-9a-f]{8}$question(c00c|$name)00010001[0-9a-f]{8}0004$3"
+        [[ $reply =~ $expected ]]
     ' _ "$1" "${2:-block}" "${3:-00000000}" "$DNS_PORT"
 }
 ts() { "$C/tailscale" --socket="$SOCK" "$@"; }
@@ -533,7 +544,16 @@ state() {
     local data
     data=$(timeout 4 "$C/tailscale" --socket="$SOCK" status --json --peers=false 2>/dev/null) ||
         data=$(timeout 4 "$C/tailscale" --socket="$SOCK" status --json 2>/dev/null) || return 1
-    sed -n 's/^ *"BackendState": *"\([^"]*\)".*/\1/p' <<< "$data"
+    python3 -IBS -c '
+import json,sys
+try:
+    state=json.load(sys.stdin)["BackendState"]
+except (ValueError,KeyError,TypeError):
+    sys.exit(1)
+if state not in ("Running","NeedsLogin","NeedsMachineAuth","Starting","Stopped","NoState"):
+    sys.exit(1)
+print(state)
+' <<< "$data"
 }
 ts_policy() {
     # Before registration the daemon discards prefs on restart. After login,

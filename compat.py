@@ -14,7 +14,7 @@ NB_SHA256 = "7715a3e396af81231412bfe63dbbd5ce6d1121532b8a56d0302f8a811da5b065"
 VENDORS = frozenset(('adguard', 'tailscale', 'netbird'))
 AGH = "v1.0.3"
 # The updater reads this JSON line without importing downloaded code.
-BUNDLED_VERSIONS = {"movistar": "0.2.5", "stopliga": "0.1.7"}
+BUNDLED_VERSIONS = {"movistar": "0.2.6", "stopliga": "0.1.8"}
 # Passive setup files in the local menu. Only a selected app gets a live unit.
 APP_TEMPLATES = {
     'adguard': ('adguard.service', 'dns.service', 'panel.service', 'panel.socket', 'lan.py'),
@@ -484,11 +484,16 @@ class Facts:
         if len(apps)!=1:
             raise ValueError("Unrecognized gateway app selection")
         REGISTRY.members(apps[0])
-        peer=(values("PEER") or [""])[0]
+        def one(name, default=''):
+            records=values(name)
+            if len(records)>1:
+                raise ValueError(f"Ambiguous {name} diagnostics")
+            return records[0] if records else default
+        peer=one("PEER")
         if peer:
             try: peer=str(ipaddress.IPv4Address(peer))
             except ValueError: peer=""
-        link=tuple((values("LINK") or [""])[0].split())
+        link=tuple(one("LINK").split())
         if link and (len(link)!=4 or not all(v in ("yes","unknown") for v in link[:2])):
             raise ValueError("Incomplete connectivity check")
         zones={}
@@ -510,12 +515,12 @@ class Facts:
                    values("SAVED_ONLY")==["1"],os_version,network_version,
                    'Verified' if verified else 'Compatible',app_auto=values("APP_AUTO")==["1"],
                    remove_one=values("REMOVE_ONE")==["1"],app_update=values("APP_UPDATE")==["1"],
-                   movistar_mode=(values("MOVISTAR") or ["legacy"])[0],
-                   stopliga_mode=(values("STOPLIGA") or ["active"])[0],
+                   movistar_mode=one("MOVISTAR","legacy"),
+                   stopliga_mode=one("STOPLIGA","active"),
                    unified_updates=values("UNIFIED_UPDATES")==["1"],
                    model=values("MODEL")[0] if len(values("MODEL"))==1 else "",
                    ipv6_dns=values("IPV6_DNS")==["1"],
-                   netbird_mode=(values("NETBIRD") or ["unlinked"])[0],
+                   netbird_mode=one("NETBIRD","unlinked"),
                    technitium_beta={('0',):'available', ('1',):'installed'}.get(tuple(values('TECHNITIUM_BETA')), ''),
                    zerotier_beta={('0',):'available', ('1',):'installed'}.get(tuple(values('ZEROTIER_BETA')), ''),
                    beta_catalog=(values('BETA_CATALOG') == ['1'] or

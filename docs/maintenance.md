@@ -45,6 +45,8 @@ Update AdGuard blocklists in the dashboard. Use the gateway menu to update the a
 
 Select **AdGuard Home → Change DNS networks**. Toggle configured sources with **Space**, then **Continue → Apply**. To add a new source, back up your settings and reinstall AdGuard.
 
+If a LAN is missing from the list, check for overlapping subnets or multiple addresses on the same interface. A VPN interface pattern such as `tlprt+` does not identify a LAN. Refresh the menu after changing a network in UniFi.
+
 If setup reports a DNS deny policy, check the indicated interface, protocol and rule in the gateway firewall. Both port 53 and the configured AdGuard port matter. Leave Device Guard enabled. A restored selection means the previous networks are still in use.
 
 Keep the selection unchanged to [check DHCP](installation.md#check-dns-before-changing-dhcp) without applying changes. Manage [Tailscale DNS](tailscale.md#dns) separately.

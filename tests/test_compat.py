@@ -31,6 +31,13 @@ class Compatibility(unittest.TestCase):
                         ref.replace("6.0.19","7.0.0"),ref.replace("11.1.61","12.0.0")):
             self.assertEqual(compat.Facts.parse(changed).compatibility,"Compatible")
 
+    def test_ambiguous_singleton_fields_do_not_select_the_first_result(self):
+        for name, a, b in [('LINK','yes yes routes dns','unknown yes routes dns'),
+                           ('PEER','10.77.0.2','10.77.0.3'),('NETBIRD','ready','paused'),
+                           ('MOVISTAR','active','empty'),('STOPLIGA','active','empty')]:
+            with self.subTest(name=name),self.assertRaises(ValueError):
+                compat.Facts.parse(REPORT+f'UCG_{name}={a}\nUCG_{name}={b}\n')
+
     def test_platform_match(self):
         for arch in compat.PLATFORMS:
             self.assertEqual(compat.Facts.parse(REPORT.replace("arm64", arch)).arch, arch)
