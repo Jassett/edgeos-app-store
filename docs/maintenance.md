@@ -70,23 +70,22 @@ Open `unifistore` and choose **Preferences → Automatic updates**. Select **Ena
 
 - **On** (default for new installations) checks for and installs verified stable releases every 24 hours. StopLiga and Movistar ship with the store. AdGuard Home, Tailscale and NetBird come from their vendors. Major version changes require review.
 - **Off** keeps manual updates available. DNS filtering, AdGuard list refreshes, StopLiga policy checks and offline recovery keep working.
-- **Upgrading from 1.7.7 or earlier** with StopLiga or Movistar requires one run of [Quick start](../README.md#quick-start) and **Updates → Update and keep selected apps and data**. If the old settings differed, automatic updates start off. Choose **Enable** to opt in. Adding an app or running Repair keeps the current setting.
 - **Manual update** — Choose **Maintenance → Check for store updates → Update**. For AdGuard Home, Tailscale or NetBird, choose the app and select **Check for updates**.
 
 The installer verifies the package before stopping services. Changes to the menu alone keep apps running. An app restart may briefly interrupt service. UniFi can answer DNS queries without filtering while AdGuard restarts. Check DNS, the dashboard, Tailscale and Site Manager afterward.
 
 A manual rollback turns automatic updates off for everything so the rejected version stays uninstalled. Re-enable them when ready.
 
-When running the downloaded installer, choose **Maintenance → Update and keep selected apps and data** to install that version. Older installations show this option under **Updates**.
+<details>
+<summary>Updating an older installation</summary>
+
+Back up first. Run [Quick start](../README.md#quick-start) to download the current installer. Choose **Maintenance → Update and keep selected apps and data**. Older menus list this under **Updates**.
+
+If you use StopLiga or Movistar on 1.7.7 or earlier, run this once. If your previous update settings differed, automatic updates start off. Choose **Preferences → Automatic updates → Enable** to turn them on.
 
 ### Upgrading an older DNS redirect
 
-<details>
-<summary>Only for the retired Tailscale DNS integration or version 1.4.13 and earlier</summary>
-
-Back up first. Run the [installer](../README.md#quick-start) and choose **Updates → Update and keep selected apps and data**.
-
-An active legacy redirect blocks automatic upgrades. Choose **Cancel** to keep it. **Remove and update** permanently removes the redirect even if the update fails. Tailscale may restart. Account DNS stays unchanged, but remote queries may bypass AdGuard. Test remote filtering separately.
+This only applies to the retired Tailscale DNS integration or version 1.4.13 and earlier. An active legacy redirect blocks automatic upgrades. Choose **Cancel** to keep it. **Remove and update** permanently removes the redirect even if the update fails. Tailscale may restart. Account DNS stays unchanged, but remote queries may bypass AdGuard. Test remote filtering separately.
 
 </details>
 
@@ -98,4 +97,4 @@ Deleting the last stable app also removes the manager unless a beta is installed
 
 To keep all settings, choose **Maintenance → Uninstall… → Uninstall and keep data**. This removes the shortcut. Run `/data/ucg-fiber/current/open` and select **Saved data → Restore saved apps and settings** to bring it back with your apps.
 
-[Recovery](recovery.md) · [Visual guide](README.md)
+[Recovery](recovery.md) · [App guides](README.md#app-guides)

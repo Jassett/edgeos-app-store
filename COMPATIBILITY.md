@@ -4,10 +4,11 @@ The installer checks each gateway’s capabilities before making changes.
 
 | Gateway | UniFi OS | Network | Hardware tests |
 | --- | --- | --- | --- |
-| [UCG Fiber](TESTING.md#ucg-fiber-results) | 6.1.12 | 11.1.65 | Automatic recovery of the store, AdGuard Home, Tailscale and StopLiga after an upgrade from 6.0.19 |
-| [UCG Fiber](TESTING.md#ucg-fiber-results) | 6.0.19 | 11.1.61 | AdGuard Home and Tailscale running after reboot |
-| [UCG Fiber](TESTING.md#ucg-fiber-results) | 6.0.19 | 11.1.65 | AdGuard Home and Tailscale stayed running during a Network update from 11.1.61. StopLiga sync was tested separately. |
-| [UniFi Express 7 (UX7)](TESTING.md#unifi-express-7-results) | 5.2.17 | 10.6.111 | AdGuard Home and Tailscale passed isolated tests, separately and together. Tailscale remained signed out. |
+| UCG Fiber | 6.1.13 | 11.1.65 | Store update with AdGuard Home, Tailscale and StopLiga running. Settings and DNS checks passed. |
+| UCG Fiber | 6.1.12 | 11.1.65 | Automatic recovery of the store, AdGuard Home, Tailscale and StopLiga after an upgrade from 6.0.19 |
+| UCG Fiber | 6.0.19 | 11.1.61 | AdGuard Home and Tailscale running after reboot |
+| UCG Fiber | 6.0.19 | 11.1.65 | AdGuard Home and Tailscale stayed running during a Network update from 11.1.61. StopLiga sync was tested separately. |
+| UniFi Express 7 (UX7) | 5.2.17 | 10.6.111 | AdGuard Home and Tailscale passed isolated tests, separately and together. Tailscale remained signed out. |
 
 [Movistar Triple VLAN](docs/movistar.md) is experimental. The lab tests used virtual interfaces on ARM64 Linux. The table above does not certify TV or phone service on a Movistar line.
 

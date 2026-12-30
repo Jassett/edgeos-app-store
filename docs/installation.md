@@ -1,6 +1,6 @@
 # Install your first app
 
-[Compatibility](../COMPATIBILITY.md) · [Screenshots](README.md) · [Recovery](recovery.md)
+[Compatibility](../COMPATIBILITY.md) · [App guides](README.md#app-guides) · [Recovery](recovery.md)
 
 ## 1. Open the console
 

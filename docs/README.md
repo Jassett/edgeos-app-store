@@ -1,32 +1,33 @@
-# Visual guide
+# Setup and troubleshooting
 
-| I want to… | Start here |
+| What do you need? | Where to start |
 | --- | --- |
-| Install my first app | [Open Debug and run the installer](installation.md) |
-| Block ads | [Set up AdGuard Home](installation.md#adguard-home) · [Test DNS](installation.md#check-dns-before-changing-dhcp) |
-| Connect remotely | [Set up Tailscale or Headscale](tailscale.md) |
-| Connect to NetBird | [Choose a server and role](netbird.md) |
-| Set up Movistar TV or phone | [Configure or remove Triple VLAN](movistar.md) · Experimental |
-| Route affected IPs through my VPN | [Set up StopLiga](stopliga.md) |
-| Filter DNS with Technitium | [Technitium DNS](technitium.md) · Beta on UCG Fiber |
-| Join a private ZeroTier network | [ZeroTier](zerotier.md) · Beta on UCG Fiber |
-| Manage apps | [Add or remove apps](maintenance.md) · [Update](maintenance.md#update-the-manager) · [Restrict dashboard access](maintenance.md#change-dashboard-access) |
-| Fix a problem | [Recovery](recovery.md) · [What the installer changes](security.md) |
+| Check your gateway | [Requirements](../COMPATIBILITY.md) · [What the installer changes](security.md) |
+| Install your first app | [Step-by-step setup with screenshots](installation.md) |
+| Manage an installation | [Add, update or remove apps](maintenance.md) |
+| Fix a problem | [Check DNS, recover after a reboot or roll back](recovery.md) |
 
-![App catalog with example data](screenshots/choose.png)
+## App guides
 
-## Try it without a gateway
-
-Extract the [latest release ZIP](https://github.com/jcastro/unifi-app-store/releases/latest). In that folder, run this with Python 3.9 or later installed.
-
-```sh
-sh setup.sh --demo-wizard
-```
-
-Choose **1** for AdGuard Home, **2** for Tailscale, **3** for Movistar Triple VLAN, **4** for StopLiga or **5** for NetBird. The preview uses sample data and stops before installation.
+- [AdGuard Home](installation.md#adguard-home) · [Check DNS](installation.md#check-dns-before-changing-dhcp) · [Restrict dashboard access](maintenance.md#change-dashboard-access)
+- [Tailscale and Headscale](tailscale.md)
+- [Movistar Triple VLAN](movistar.md)
+- [StopLiga](stopliga.md)
+- [NetBird](netbird.md)
+- [Technitium DNS](technitium.md) · Beta
+- [ZeroTier](zerotier.md) · Beta
 
 <details>
-<summary>More previews</summary>
+<summary>Video chapters (Spanish)</summary>
+
+[04:05 Open the store](https://www.youtube.com/watch?v=pc4fJRRQOwQ&t=245s) · [05:26 Install AdGuard Home](https://www.youtube.com/watch?v=pc4fJRRQOwQ&t=326s) · [09:18 Set up Tailscale](https://www.youtube.com/watch?v=pc4fJRRQOwQ&t=558s)
+
+</details>
+
+<details>
+<summary>Try it without a gateway</summary>
+
+Extract the [latest release ZIP](https://github.com/jcastro/unifi-app-store/releases/latest). With Python 3.9 or later installed, run `sh setup.sh --demo-wizard` in the extracted folder. The preview uses sample data and stops before installation.
 
 | Preview | Command |
 | --- | --- |
@@ -40,5 +41,3 @@ Choose **1** for AdGuard Home, **2** for Tailscale, **3** for Movistar Triple VL
 | Search a larger catalog | `sh setup.sh --demo 20` |
 
 </details>
-
-[Test your gateway](../TESTING.md#test-your-gateway) · [Share your results](https://github.com/jcastro/unifi-app-store/issues/new?template=gateway-test.yml)

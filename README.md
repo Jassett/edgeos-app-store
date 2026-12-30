@@ -1,14 +1,10 @@
 # UniFi App Store
 
-Install **one app at a time** on your UniFi gateway. Already installed? [Update from the menu](#update-unifi-app-store).
-
-[Latest stable](https://github.com/jcastro/unifi-app-store/releases/latest)  [![Installer checks](https://github.com/jcastro/unifi-app-store/actions/workflows/checks.yml/badge.svg?branch=main&event=push)](https://github.com/jcastro/unifi-app-store/actions/workflows/checks.yml)
-
-![UniFi App Store terminal tour showing how to find beta apps, choose AdGuard Home networks, share a routed subnet through Tailscale and manage automatic updates](https://raw.githubusercontent.com/jcastro/unifi-app-store/main/docs/screenshots/menu-tour.gif)
+Run AdGuard Home, Tailscale and more directly on your UniFi gateway. Install **one app at a time**.
 
 ## Quick start
 
-Back up UniFi and [check compatibility](COMPATIBILITY.md) first. UniFi Network must run on the gateway. This community installer runs as root and may affect your warranty.
+Your gateway must run UniFi Network. Back up UniFi first. This community installer runs as root and may affect your warranty.
 
 **1.** Open **UniFi Network → Devices → your gateway → Settings → Debug**. SSH can stay off.
 
@@ -18,52 +14,29 @@ Back up UniFi and [check compatibility](COMPATIBILITY.md) first. UniFi Network m
 ( installer=$(curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 https://raw.githubusercontent.com/jcastro/unifi-app-store/v1.8.9/install.sh) && bash -c "$installer" )
 ```
 
-**3.** Choose an app, review its options and select **Continue → Install**.
+**3.** Choose an app with **↑ ↓** and **Enter**. Review its settings and select **Continue → Install**.
 
-Use **↑ ↓** to move, **Space** to toggle, **Tab** to jump to Continue and **Enter** to select.
+[Setup and troubleshooting guide](https://github.com/jcastro/unifi-app-store/blob/main/docs/README.md)
 
-## Tested gateways
-
-| Gateway | UniFi OS | UniFi Network |
-| --- | --- | --- |
-| [UCG Fiber](TESTING.md#ucg-fiber-results) | 6.1.12 | 11.1.65 |
-| [UCG Fiber](TESTING.md#ucg-fiber-results) | 6.0.19 | 11.1.61, 11.1.65 |
-| [UniFi Express 7 (UX7)](TESTING.md#unifi-express-7-results) | 5.2.17 | 10.6.111 |
-
-The Express 7 passed isolated tests only.
-
-### Update tests on the UCG Fiber
-
-| Update | From → To | App Store | Result |
-| --- | --- | --- | --- |
-| UniFi Network | 11.1.61 → 11.1.65 | 1.6.1 | ✅ Apps stayed running |
-| UniFi OS | 6.0.19 → 6.1.12 | 1.7.11 | ✅ Apps restarted automatically |
-
-Both updates kept the store and app settings. [Test results and downtime](TESTING.md#ucg-fiber-results) · [Recovery guide](docs/recovery.md#after-a-restart-or-firmware-upgrade)
+![UniFi App Store terminal tour showing how to find beta apps, choose AdGuard Home networks, share a routed subnet through Tailscale and manage automatic updates](https://raw.githubusercontent.com/jcastro/unifi-app-store/main/docs/screenshots/menu-tour.gif)
 
 ## Catalog · 5 stable apps and 2 betas
 
-| App | Type | Getting started |
+| App | Type | What it does |
 | --- | --- | --- |
-| 🛡️ [AdGuard Home](https://github.com/jcastro/unifi-app-store/blob/main/docs/installation.md#adguard-home) | DNS | Block ads on one device. Type **a**, press **Enter** and choose **Test on this computer only**. |
-| 🔗 [Tailscale](https://github.com/jcastro/unifi-app-store/blob/main/docs/tailscale.md) | VPN | Use Tailscale or Headscale. Share a LAN, a [network behind another router](docs/tailscale.md#networks-behind-another-router) or an exit node. |
-| 📺 [Movistar Triple VLAN](docs/movistar.md) | ISP | **Experimental · Spain.** Requires Movistar Internet on VLAN 6. Choose TV, phone or both. |
-| 🔀 [StopLiga](docs/stopliga.md) | VPN | Send affected IPs through an existing UniFi VPN. Requires a local UniFi API key. |
-| 🌐 [NetBird](docs/netbird.md) | VPN | Choose NetBird Cloud or your own server. Start with **Client only** or share resources as a routing peer. |
-| 🔎 [Technitium DNS](docs/technitium.md) **Beta** | DNS | Filter selected networks on a UCG Fiber. Only one app can filter port 53. |
-| 🌍 [ZeroTier](docs/zerotier.md) **Beta** | VPN | Join a private IPv4 network on a UCG Fiber. LAN sharing is optional. |
+| 🛡️ AdGuard Home | DNS | Block ads and create local DNS records. |
+| 🔗 Tailscale | VPN | Access your LAN remotely or use an exit node. Supports Headscale. |
+| 📺 Movistar Triple VLAN | ISP | Set up TV and phone in Spain. Requires internet on VLAN 6. **Experimental**. |
+| 🔀 StopLiga | VPN | Route affected IPs through an existing UniFi VPN. Requires a local API key. |
+| 🌐 NetBird | VPN | Connect to NetBird Cloud or your own server. |
+| 🔎 Technitium DNS **Beta** | DNS | Filter DNS on selected networks. UCG Fiber only. |
+| 🌍 ZeroTier **Beta** | VPN | Join a private IPv4 network. UCG Fiber only. |
 
-Select an installed app to manage its settings or remove it. [Beta apps](docs/maintenance.md#try-a-beta) appear directly in **Apps** on supported gateways. Choose **Install beta** to confirm.
-
-**AdGuard** selects all eligible networks by default and adds [IPv6 DNS](docs/installation.md#ipv6-dns) automatically where supported. Guests can reach the login screen if UniFi allows it. Save the dashboard URL and password during setup. Using [AdGuard Home Sync](docs/recovery.md#adguard-home-sync)? Keep the DNS test rule and local access settings.
-
-[Suggest another app](https://github.com/jcastro/unifi-app-store/issues/new?title=App+suggestion+%C2%B7+) · [Add an app](ADVANCED.md#add-an-app)
+**AdGuard Home** selects all eligible networks by default. Use **Space** to deselect a network. Check who can access the dashboard, including guests, and save the password shown once.
 
 ## Update UniFi App Store
 
-By default, the store and installed stable apps check for updates every 24 hours and install them automatically.
-
-Reopen the menu from **Debug** or SSH on your gateway.
+Reopen the store in **Debug** or SSH on the gateway.
 
 ```sh
 unifistore
@@ -71,13 +44,21 @@ unifistore
 
 If the shortcut is unavailable, run `/data/ucg-fiber/current/open`.
 
-- **Turn updates on or off** — Choose **Preferences → Automatic updates → Enable** or **Disable**. Beta apps stay out of automatic updates.
-- **Update now** — Choose **Maintenance → Check for store updates → Update**. StopLiga and Movistar update with the store. To update AdGuard Home, Tailscale or NetBird now, open the app and choose **Check for updates**.
-- **Coming from 1.7.7 or earlier with StopLiga or Movistar?** Run [Quick start](#quick-start) once and choose **Updates → Update and keep selected apps and data**. If the two old settings differed, enable automatic updates after upgrading.
+The store and installed stable apps update every 24 hours by default.
 
-Your apps and settings stay in place. Services may restart briefly. [See the update menu](https://github.com/jcastro/unifi-app-store/blob/main/docs/maintenance.md#update-the-manager).
+- **Update now** — Choose **Maintenance → Check for store updates → Update**.
+- **Switch automatic updates on or off** — Open **Preferences → Automatic updates**.
+- **Manage an app** — Select an installed app to change its settings or remove it.
 
-[Visual guide](https://github.com/jcastro/unifi-app-store/blob/main/docs/README.md) · [Recovery](https://github.com/jcastro/unifi-app-store/blob/main/docs/recovery.md) · [Test results](TESTING.md#gateway-results) · [Report a result](https://github.com/jcastro/unifi-app-store/issues/new?template=gateway-test.yml) · [Changelog](https://github.com/jcastro/unifi-app-store/blob/main/CHANGELOG.md)
+## Tested gateways
+
+| Gateway | UniFi OS | UniFi Network |
+| --- | --- | --- |
+| UCG Fiber | 6.1.12, 6.1.13 | 11.1.65 |
+| UCG Fiber | 6.0.19 | 11.1.61, 11.1.65 |
+| UniFi Express 7 (UX7) · isolated tests only | 5.2.17 | 10.6.111 |
+
+✅ On the UCG Fiber, apps stayed online during a Network update and restarted automatically after a UniFi OS upgrade.
 
 ## But can it run DOOM?
 
@@ -92,5 +73,3 @@ Remember the five letters that made you invincible in ’93? The app list does.
 </a>
 
 ▶ **[Install AdGuard Home and Tailscale on a UniFi gateway](https://www.youtube.com/watch?v=pc4fJRRQOwQ)** · Jonatan Castro · Spanish
-
-[04:05 Open the store](https://www.youtube.com/watch?v=pc4fJRRQOwQ&t=245s) · [05:26 Install AdGuard Home](https://www.youtube.com/watch?v=pc4fJRRQOwQ&t=326s) · [09:18 Set up Tailscale](https://www.youtube.com/watch?v=pc4fJRRQOwQ&t=558s)

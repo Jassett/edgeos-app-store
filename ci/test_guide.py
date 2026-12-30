@@ -9,7 +9,8 @@ from compat import APPLICATIONS, BETA_APPS
 
 class PublicGuide(unittest.TestCase):
     def test_readme_catalog(self):
-        intro = (ci.ROOT / 'README.md').read_text(encoding='utf-8').split('## Catalog', 1)[1]
+        readme = (ci.ROOT / 'README.md').read_text(encoding='utf-8')
+        intro = readme.split('## Catalog', 1)[1].partition('\n## ')[0]
         betas = tuple(app for key,app in BETA_APPS.items() if key != 'store')
         count = re.search(r'\b(\d+) stable apps? and (\d+) betas?\b', intro)
         self.assertIsNotNone(count, 'Include the stable and beta app counts in the README')
@@ -35,13 +36,22 @@ class PublicGuide(unittest.TestCase):
                 text=(ci.ROOT/guide).read_text(encoding='utf-8')
                 self.assertLess(text.index('unifistore'),text.index('/data/ucg-fiber/current/open'))
 
-    def test_gateway_feedback_links(self):
+    def test_setup_guide_is_reachable(self):
+        home = (ci.ROOT / 'README.md').read_text(encoding='utf-8')
+        self.assertIn(f'({ci.notes.REPO}/blob/main/docs/README.md)', home)
+        guide = (ci.ROOT / 'docs/README.md').read_text(encoding='utf-8')
+        for page in ('installation.md', 'maintenance.md', 'recovery.md'):
+            with self.subTest(page=page):
+                self.assertIn(f'({page})', guide)
+
+    def test_gateway_feedback_belongs_in_testing_guide(self):
         template = 'gateway-test.yml'
         self.assertTrue((ci.ROOT / '.github' / 'ISSUE_TEMPLATE' / template).is_file())
         link = f'({ci.notes.REPO}/issues/new?template={template})'
-        for guide in ('README.md', 'TESTING.md', 'docs/README.md'):
+        self.assertIn(link, (ci.ROOT / 'TESTING.md').read_text(encoding='utf-8'))
+        for guide in ('README.md', 'docs/README.md'):
             with self.subTest(guide=guide):
-                self.assertIn(link, (ci.ROOT / guide).read_text(encoding='utf-8'))
+                self.assertNotIn(template, (ci.ROOT / guide).read_text(encoding='utf-8'))
 
     def test_first_command(self):
         version = ci.pack.version(ci.pack.collect(ci.ROOT)[1])
