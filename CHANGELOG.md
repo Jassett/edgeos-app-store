@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.8.9](https://github.com/jcastro/unifi-app-store/releases/tag/v1.8.9) · 2026-12-30
+
+**Terminal compatibility and resource limits**
+
+- Optional terminal sessions require confirmation before downloading their files. They use incremental redraws and adapt to the available space, even when UniFi Debug reports a window size of zero.
+- These sessions run under a temporary account with no network access, a 64 MiB memory limit and a cap of 35% of one CPU core. They close after two minutes of inactivity or 15 minutes in total.
+
 ## [1.8.8](https://github.com/jcastro/unifi-app-store/releases/tag/v1.8.8) · 2026-12-30
 
 **Independent app setup, faster network discovery and fewer DNS interruptions**

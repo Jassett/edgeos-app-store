@@ -561,7 +561,7 @@ def menu_picker(labels, default, sections, ink, *, destructive=()):
 
 
 def catalog(ink, apps=APPLICATIONS, bundles=BUNDLES, *, preview=False, registry=None, single=False,
-            states=None, tools=None, initial=None):
+            states=None, tools=None, initial=None, extra_commands=()):
     picker = Selection(apps,bundles,registry=registry)
     picker.single = single
     if single:
@@ -606,6 +606,9 @@ def catalog(ink, apps=APPLICATIONS, bundles=BUNDLES, *, preview=False, registry=
                 return None
             try:
                 if single:
+                    if tools and not preview and command in extra_commands:
+                        if fd is not None:print()
+                        return ':terminal-extra'
                     if command in ('UP','DOWN','p','n') or command.startswith('/'):
                         picker.update(command,size)
                         continue

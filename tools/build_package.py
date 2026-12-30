@@ -23,6 +23,8 @@ gateway/stopliga.py gateway/stopliga.service docs/stopliga.md tests/test_stoplig
 gateway/netbird.py gateway/netbird.service docs/netbird.md tests/test_netbird.py docs/zerotier.md docs/technitium.md
 gateway/local.service examples/summary.py gateway/__init__.py gateway/manage gateway/adguard.service gateway/dns.service gateway/tailscale.service gateway/panel.service gateway/panel.socket gateway/on-boot gateway/exercise gateway/lan.py gateway/ts_options.py
 helper/main.go helper/LICENSE-Go helper/ucg-amd64 helper/ucg-arm helper/ucg-arm64
+extras/README.md extras/LICENSE extras/LICENSE-musl extras/LICENSE-Zig extras/COPYING.txt extras/CREDITS.txt extras/CREDITS-MUSIC.txt
+extras/build.py extras/engine/display.c extras/upstream.tar.xz extras/terminal-arm64 extras/__init__.py extras/test_terminal.py tests/test_terminal_session.py
 tools/build_package.py
 tests/test_ipv6_policy.py tests/test_ipv6_settings.py tests/test_ipv6_menu.py tests/test_ipv6_recovery.py
 tests/test_betas.py tests/test_zerotier.py tests/test_technitium.py tests/test_child_status.py tests/test_shortcut.py tests/test_memory.py tests/test_ts_echo.py tests/test_headscale.py tests/test_busy_views.py
@@ -81,6 +83,8 @@ def collect(root):
         if path.startswith('helper/'):
             require(digest(contents[path]).encode('ascii') in contents['compat.py'],
                     'Unknown helper checksum · '+path)
+    for key,source in (('extras/terminal-arm64','router.py'),('extras/upstream.tar.xz','extras/build.py')):
+        require(digest(contents[key]).encode() in contents[source], 'Unexpected optional asset · '+key)
     for path,body in contents.items():
         if not path.startswith('helper/ucg-'):
             require(not re.search(rb'-----BEGIN (?:OPENSSH |RSA |EC )?PRIVATE KEY-----|\$2[abxy]\$[0-9]{2}\$[./a-zA-Z0-9]{53}',body),

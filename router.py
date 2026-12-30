@@ -208,6 +208,108 @@ def edit_dns(*,ipv6=False):
     else:w.resume_menu()
 
 
+# Optional, interactive-only session. Keep the entry point here so gateways
+# upgrading through older managers need no new persistent menu templates.
+TERMINAL_KEYS = ('doom', 'iddqd')
+TERMINAL_READY = 86
+TERMINAL_ENGINE = '9b35bff1e2dbd4b5b132c8503f8e7aeccf73ffd38c4d384dfad65d0da1873ddf'
+TERMINAL_DATA = '7323bcc168c5a45ff10749b339960e98314740a734c30d4b9f3337001f9e703d'
+TERMINAL_ARCHIVE = '3f9b264f3e3ce503b4fb7f6bdcb1f419d93c7b546f4df3e874dd878db9688f59'
+
+
+def terminal_ready():
+    for line in Path('/proc/meminfo').read_text().splitlines():
+        if line.startswith('MemAvailable:'):
+            return int(line.split()[1]) >= 384 * 1024
+    return False
+
+
+def terminal_verified(path, expected):
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > 32 << 20:
+        return False
+    checksum = hashlib.sha256()
+    with path.open('rb') as stream:
+        for chunk in iter(lambda: stream.read(131072), b''):
+            checksum.update(chunk)
+    return checksum.hexdigest() == expected
+
+
+def terminal_fetch(url, dest, limit, pin):
+    sp.run(['curl', '-q', '--proto', '=https', '--proto-redir', '=https', '-fsSL',
+            '--max-filesize', str(limit), '--connect-timeout', '10', '--max-time', '120',
+            '--retry', '1', '-o', str(dest), url], check=True, timeout=260)
+    if dest.stat().st_size > limit or not terminal_verified(dest, pin):
+        raise ValueError('Unverified download')
+
+
+def terminal_files(folder, need_engine, need_data):
+    import zipfile
+    folder.mkdir(mode=0o700, exist_ok=True)
+    if folder.is_symlink() or not folder.is_dir():
+        raise ValueError('Invalid cache')
+    with tempfile.TemporaryDirectory(dir=folder) as temp:
+        stage = Path(temp)
+        if need_engine:
+            terminal_fetch('https://raw.githubusercontent.com/jcastro/unifi-app-store/v'
+                           + ucg.VERSION + '/extras/terminal-arm64', stage/'engine',
+                           2 << 20, TERMINAL_ENGINE)
+        if need_data:
+            terminal_fetch('https://github.com/freedoom/freedoom/releases/download/v0.13.0/'
+                           'freedoom-0.13.0.zip', stage/'files.zip', 26 << 20, TERMINAL_ARCHIVE)
+            with zipfile.ZipFile(stage/'files.zip') as archive:
+                item = archive.getinfo('freedoom-0.13.0/freedoom1.wad')
+                if item.file_size != 28795076:
+                    raise ValueError('Unexpected data size')
+                with archive.open(item) as src, (stage/'phase1.wad').open('xb') as dst:
+                    shutil.copyfileobj(src, dst, 131072)
+            if not terminal_verified(stage/'phase1.wad', TERMINAL_DATA):
+                raise ValueError('Invalid data')
+        for path, mode in (('engine', 0o755), ('phase1.wad', 0o644)):
+            if (stage/path).is_file():
+                (stage/path).chmod(mode)
+                (stage/path).replace(folder/path)
+
+
+def terminal_session():
+    """Only the verified on-device launcher handles the explicit handoff."""
+    import zipfile
+    w.next_page()
+    w.heading('Freedoom · Phase 1', 'SECRET LEVEL')
+    try:
+        if (os.geteuid() or os.uname().machine not in ('arm64', 'aarch64')
+                or not sys.stdin.isatty() or not sys.stdout.isatty() or not shutil.which('systemd-run')):
+            raise w.SetupBlocked('Use an interactive terminal on an ARM64 gateway with systemd.')
+        if not terminal_ready():
+            raise w.SetupBlocked('The gateway needs 384 MiB of available memory to play.')
+        folder = D/'terminal'
+        if folder.is_symlink():
+            raise ValueError('Invalid cache')
+        engine = not (terminal_verified(folder/'engine', TERMINAL_ENGINE) and os.access(folder/'engine', os.X_OK))
+        data = not terminal_verified(folder/'phase1.wad', TERMINAL_DATA)
+        if engine or data:
+            if shutil.disk_usage(D).free < (160 << 20):
+                raise w.SetupBlocked('Free at least 160 MiB of storage before playing.')
+            size = '24 MiB' if data else '1 MiB'
+            w.note(f'Download about {size} from GitHub. Verified files stay on the gateway (28 MiB).')
+        w.note('Offline play · 64 MiB limit · 35% of one core · 15 minutes max')
+        w.note('Press Q to return. Progress is temporary. Idle timeout is 2 minutes.')
+        w.note('doom-cli · © id Software and contributors · GPLv2 · No warranty')
+        w.note('Free to redistribute under extras/LICENSE. Data by Freedoom contributors.')
+        if not w.actions('Download and play' if engine or data else 'Play', safe_default=engine or data):
+            return
+        if engine or data:
+            w.note('Downloading and verifying…')
+            terminal_files(folder, engine, data)
+        if not terminal_ready():
+            raise w.SetupBlocked('Available memory dropped below 384 MiB. Try again later.')
+        raise SystemExit(TERMINAL_READY)
+    except w.SetupBlocked as error:
+        w.note(str(error), tone='gold')
+    except (OSError, ValueError, IndexError, KeyError, zipfile.BadZipFile, sp.SubprocessError):
+        w.note('Could not verify the session files. Check connectivity and free space.', tone='gold')
+    w.actions('Back', None)
+
+
 def maintenance(run,facts,host,installed):
     dns_setup=None
     manager=D/'current/manage'
@@ -225,7 +327,8 @@ def maintenance(run,facts,host,installed):
     if (w.REGISTRY.has(facts.apps,'adguard') and (D/'address').is_file() and (D/'current/lan.py').is_file()
             and not (D/'scope').exists() and not (D/'lan.json').exists()):
         dns_setup=lambda:reenable(facts,run)
-    result=w.maintenance([],run,facts,host,offline=installed,dns_setup=dns_setup)
+    terminal=(TERMINAL_KEYS,terminal_session) if installed and not facts.saved_only else None
+    result=w.maintenance([],run,facts,host,offline=installed,dns_setup=dns_setup,terminal=terminal)
     if result in ('exit','removed','purged') or w.addition_key(result,facts):return result
     return 'again'
 

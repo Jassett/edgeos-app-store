@@ -2610,7 +2610,7 @@ def store_actions(facts,offline):
     return tools
 
 
-def maintenance_choice(facts,offline,can_activate):
+def maintenance_choice(facts,offline,can_activate,*,terminal=None):
     """Choose one app or one shared store action. Rendering is read-only."""
     installed=REGISTRY.members(facts.apps)
     available=available_apps(facts)
@@ -2640,7 +2640,12 @@ def maintenance_choice(facts,offline,can_activate):
                     note('Update setting not confirmed. Check the schedule before retrying.',tone='gold')
                 expected=None
             focus=selector.catalog(ink,cards,registry=REGISTRY,single=True,states=states,
-                                   tools={key:title for key,(title,_) in tools.items()},initial=focus)
+                                   tools={key:title for key,(title,_) in tools.items()},initial=focus,
+                                   extra_commands=terminal[0] if terminal and offline and not facts.saved_only else ())
+            if focus==':terminal-extra' and terminal and offline and not facts.saved_only:
+                terminal[1]()
+                focus=''
+                continue
             if focus is None:return ('Exit','exit','')
         nested=False
         position.focus,position.action=focus,''
@@ -3102,8 +3107,8 @@ def first_beta(ssh,run,facts,key,host):
     return 'again'
 
 
-def maintenance(ssh,run,facts,host,offline=False,dns_setup=None):
-    label,act,word=maintenance_choice(facts,offline,bool(dns_setup))
+def maintenance(ssh,run,facts,host,offline=False,dns_setup=None,*,terminal=None):
+    label,act,word=maintenance_choice(facts,offline,bool(dns_setup),terminal=terminal)
     if act=='exit':return 'exit'
     if act=='add':return 'add:'+word
     next_page()
