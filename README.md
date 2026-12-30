@@ -79,12 +79,11 @@ Your apps and settings stay in place. Services may restart briefly. [See the upd
 
 [Visual guide](https://github.com/jcastro/unifi-app-store/blob/main/docs/README.md) · [Recovery](https://github.com/jcastro/unifi-app-store/blob/main/docs/recovery.md) · [Test results](TESTING.md#gateway-results) · [Report a result](https://github.com/jcastro/unifi-app-store/issues/new?template=gateway-test.yml) · [Changelog](https://github.com/jcastro/unifi-app-store/blob/main/CHANGELOG.md)
 
-<details>
-<summary><strong>But can it run DOOM?</strong></summary>
+## But can it run DOOM?
 
 Remember the five letters that made you invincible in ’93? The app list does.
 
-</details>
+<img src="https://raw.githubusercontent.com/jcastro/unifi-app-store/main/docs/screenshots/terminal-gameplay.gif" width="640" alt="A player moves through the first level of Freedoom in the UniFi App Store terminal">
 
 ## YouTube videos
 
