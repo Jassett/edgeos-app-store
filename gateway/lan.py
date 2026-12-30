@@ -65,23 +65,101 @@ def zone(dev,entries=None):
     require(len(choices)==1 and re.fullmatch(ZONES,choices[0]),f'Unknown UniFi zone or external interface · {dev}')
     return choices[0]
 
-def privilege(chain,proto,entries=None):
+def source_guard(rule):
+    """A native source-only set still blocks the same clients after DNAT."""
+    return (len(rule)==7 and rule[:3]==['-m','set','--match-set'] and
+            re.fullmatch(r'UBIOS_[A-Za-z0-9_.-]+',rule[3]) and rule[4:]==['src','-j','DROP'])
+
+
+def unrelated_deny(rule,proto,scope):
+    """Prove that a simple deny cannot match either side of the DNS translation.
+
+    Never infer permission from a rule name, a comment or a partial parse.
+    Negated, dynamic and unknown matches stay conservative.
+    """
+    if not scope or '-j' not in rule or '!' in rule:
+        return False
+    dev,source,original,target,port=scope
+    start=rule.index('-j')
+    action=rule[start+1:]
+    if action not in (['DROP'],['REJECT']) and not (
+            len(action)==3 and action[:2]==['REJECT','--reject-with'] and
+            re.fullmatch(r'[a-z0-9-]+',action[2])):
+        return False
+    fields=iter(rule[:start])
+    seen=set()
+    excluded=False
+    try:
+        for option in fields:
+            value=next(fields)
+            if option=='-m':
+                if value not in ('tcp','udp','multiport','icmp','icmp6'):return False
+                continue
+            if option in seen:return False
+            seen.add(option)
+            if option=='-i':
+                if not re.fullmatch(r'[A-Za-z0-9_.-]{1,15}\+?',value):return False
+                match=dev.startswith(value[:-1]) if value.endswith('+') else dev==value
+                excluded |= not match
+            elif option in ('-s','-d'):
+                network=ip.ip_network(value)
+                if network.version!=source.version:return False
+                if option=='-s':excluded |= not source.overlaps(network)
+                else:excluded |= original not in network and target not in network
+            elif option=='-p':
+                if value not in ('tcp','udp','6','17','icmp','ipv6-icmp','icmpv6','1','58','all','0'):
+                    return False
+                excluded |= value not in (proto,'6' if proto=='tcp' else '17','all','0')
+            elif option in ('--dport','--destination-port','--dports','--destination-ports'):
+                if 'ports' in seen:return False
+                seen.add('ports')
+                parts=value.split(',') if option.endswith('s') else [value]
+                hit=False
+                for item in parts:
+                    if not re.fullmatch(r'[0-9]{1,5}(?::[0-9]{1,5})?',item):return False
+                    low,_,high=item.partition(':')
+                    lo,hi=int(low),int(high or low)
+                    if not 0<=lo<=hi<=65535:return False
+                    hit |= lo<=53<=hi or lo<=port<=hi
+                excluded |= not hit
+            else:
+                return False
+    except (ValueError, StopIteration):
+        return False
+    return excluded
+
+
+def privilege(chain,proto,entries=None,*,scope=None):
     # Only a plain permit for DNS qualifies. Never jump ahead of a block.
     if entries is None:entries=rules('filter',chain)
     for i,r in enumerate(entries,1):
-        if (len(r)>2 and r[-2]=='-j' and r[-1].startswith('UCGF_ACL_')
-                and '-p' in r and r[r.index('-p')+1]==proto):
-            raise ValueError(f'Managed rule precedes the UniFi DNS allowance · {chain}')
         if r==['-j','ACCEPT']:
             return 0
         if r==['-p',proto,'-m',proto,'--dport','53','-j','ACCEPT']:
             return i+1
-        if 'DROP' in r or 'REJECT' in r:
-            blocked=(len(r)==7 and r[:3]==['-m','set','--match-set'] and
-                     r[3].startswith('UBIOS_blocked_clients_') and r[4:]==['src','-j','DROP'])
-            if not blocked:
-                raise ValueError(f'Custom deny policy or missing DNS permission · {chain}')
+        jump=r.index('-j') if '-j' in r else len(r)
+        action=r[jump+1] if jump+1<len(r) else ''
+        if action.startswith('UCGF_ACL_'):
+            # Our own link for the other protocol can follow its grant.
+            other='udp' if proto=='tcp' else 'tcp'
+            if '!' not in r and '-p' in r and r[r.index('-p')+1:][:1]==[other]:
+                continue
+            raise ValueError(f'Managed rule precedes the UniFi DNS allowance · {chain}')
+        if action in ('ACCEPT','LOG','NFLOG'):
+            continue
+        if action in ('DROP','REJECT') and (source_guard(r) or unrelated_deny(r,proto,scope)):
+            continue
+        # A RETURN, a goto or a jump to an unknown chain may bypass the grant.
+        dev=scope[0] if scope else chain
+        raise ValueError(f'Check the {proto.upper()} DNS deny policy for {dev} · {chain} rule {i}')
     raise ValueError(f'Missing direct DNS allowance · {chain}')
+
+
+def dns_access(row,parsed,port,proto,entries=None):
+    addr,source=parsed
+    target=ip.IPv4Address(row['target']) if 'target' in row else addr.ip
+    return privilege(row['zone'],proto,entries,scope=(row['dev'],source,addr.ip,target,port))
+
 
 def parse_row(row):
     fields={'dev','addr','src','zone'}
@@ -357,13 +435,19 @@ def check_policy(rows,port,apply=False,verify=False,*,previous=None,live=None):
             (len(r)==4 or (len(r)==8 and r[2:5]==['-m','comment','--comment']))]
     require(len(native)==1,'Cannot verify the order of native UniFi rules')
     require(not own or min(own)>native[0],'Native UniFi rules must take priority')
-    for row in rows:
+    # Validate the entire selection before writing the first redirect. A later
+    # network in the same zone may be subject to a different source policy.
+    positions={}
+    for row,addr in zip(rows,parsed):
         dev=row['dev']
         require([d for d,v in devs if v==row['addr']]==[dev] and zone(dev,permissions[HOOK])==row['zone'],
                 f'The LAN or its zone has changed · {dev}')
         for proto in PROTOS:
-            chain=row['zone']
-            pos=privilege(chain,proto,permissions.get(chain))
+            positions[dev,proto]=dns_access(row,addr,port,proto,permissions[row['zone']])
+    for row,addr in zip(rows,parsed):
+        dev,chain=row['dev'],row['zone']
+        for proto in PROTOS:
+            pos=positions[dev,proto] if chain in permissions else dns_access(row,addr,port,proto)
             allow,nat_rule=pairs[dev,proto]
             if apply:
                 # An insertion or removal shifts the following rule numbers.
@@ -851,7 +935,7 @@ def ipv6_path(dev,entries):
     return zone(dev,hooks)
 
 
-def ipv6_policy(row,entries):
+def ipv6_policy(row,entries,address,port):
     dev,chain=row['dev'],row['zone']
     require(chain!='UBIOS_GUEST_LOCAL_USER' and
             ipv6_path(dev,entries)==chain,'Unsupported IPv6 zone')
@@ -860,9 +944,11 @@ def ipv6_policy(row,entries):
     for rule in rules('filter',chain,entries):
         if rule==['-j','ACCEPT']:
             return
-        if (len(rule)==7 and rule[:3]==['-m','set','--match-set'] and
-                rule[3].startswith('UBIOS_blocked_clients_') and rule[4:]==['src','-j','DROP']):
-            continue
+        if source_guard(rule):continue
+        if 'DROP' in rule or 'REJECT' in rule:
+            addr=ip.IPv6Interface(address)
+            scope=(dev,addr.network,addr.ip,addr.ip,port)
+            if all(unrelated_deny(rule,proto,scope) for proto in PROTOS):continue
         require('-j' in rule and rule[rule.index('-j')+1:][:1] in (['LOG'],['NFLOG']),
                 'Unsupported IPv6 policy')
     raise ValueError('Missing IPv6 DNS permission')
@@ -1082,7 +1168,7 @@ def ipv6_inventory(rows,records,port,*,reselect=False,preview=False):
                     reason='dns'
                 else:
                     ipv6_retire(dict(address=current),port,check=True)
-                    try:ipv6_policy(row,entries)
+                    try:ipv6_policy(row,entries,current,port)
                     except V6_FAILURES:reason='policy'
         except V6_FAILURES:
             reason='unavailable'
@@ -1177,7 +1263,7 @@ def ipv6_check(rows,records,port,*,apply,previous=None,live=None,cold=False):
         try:
             require(ipv6_current(live,row),'Missing or ambiguous IPv4 LAN')
             require(not ipv6_nat_conflict(paths,dev,r['address']),'UniFi already handles IPv6 DNS')
-            ipv6_policy(row,entries)
+            ipv6_policy(row,entries,r['address'],port)
         except ValueError as error:
             if not isolate:raise
             failed[dev]=str(error)
@@ -2703,6 +2789,16 @@ def main(action,*args):
             ipv6_cleanup(ipv6_saved(),port)
     if action=='verify':
         check_policy(rows,port,verify=True)
+        if args:
+            # An edit must pass the new zone checks before the old supervisor
+            # is stopped. replace reads live rules again after detaching it.
+            proposed=plan(args)
+            zones={r['zone']:[] for r in proposed}
+            inventory('filter',zones)
+            for row,addr in zip(proposed,validate(proposed)):
+                chain=row['zone']
+                entries=rules('filter',chain,zones[chain])
+                for proto in PROTOS:dns_access(row,addr,port,proto,entries)
     elif action=='watch':
         last=''
         previous=None

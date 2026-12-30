@@ -49,6 +49,8 @@ def run(base,uid,gid,stack):
                                     ('filter',lan.HOOK,'INPUT',[]),('filter',ZONE,lan.HOOK,['-i','br8'])]:
         lan.ipt(table,'-N',chain)
         lan.ipt(table,'-A',parent,*args,'-j',chain)
+    # An unrelated Internal-zone block must remain ahead of the grant.
+    lan.ipt('filter','-A',ZONE,'-p','tcp','--dport','443','-j','DROP')
     lan.ipt('filter','-A',ZONE,'-j','ACCEPT')
     native=stack.enter_context(socket.socket(socket.AF_INET,socket.SOCK_DGRAM))
     native.bind((GW,53))

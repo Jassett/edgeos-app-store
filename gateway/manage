@@ -788,7 +788,7 @@ dns_recover_change() {
     if [[ -f $D/dns-previous ]]; then multi_dns dns-journal restore; fi
     if [[ $restart != boot ]]; then
         if [[ $restart == yes ]]; then systemctl start "$AG"; fi
-        if [[ -f $D/lan.json ]]; then systemctl start "$LAN"; wait_rules; fi
+        if [[ -f $D/lan.json ]]; then systemctl start "$LAN"; wait_rules >/dev/null; fi
     fi
     log 'Previous DNS networks restored'
 }
@@ -2263,7 +2263,7 @@ edit_dns() {
         -s $D/lan.json && ! -L $D/lan.json && ! -e $D/scope &&
         $(sha256sum "$D/lan.json" | cut -d' ' -f1) == "$digest" ]] || die 'DNS settings changed. Reopen the menu.'
     verify_release "$C"
-    multi_dns verify
+    multi_dns verify "$@"
     # Check before pausing DNS, then recheck the committed selection in
     # ipv6_sync in case the live prefix or policy changed during the edit.
     if [[ -e $D/lan6.json || -e $D/ipv6-deferred ]]; then

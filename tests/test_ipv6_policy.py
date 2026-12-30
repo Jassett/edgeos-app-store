@@ -506,6 +506,20 @@ class IPv6Policy(unittest.TestCase):
         recovery.assert_not_called()
         clean.assert_not_called()
 
+    def test_scoped_ipv6_blocks_never_override_a_dns_deny(self):
+        rules=self.fw.rules['filter'][LAN]
+        rules[0:0]=[r.split() for r in (
+            '-s fd00:98::/64 -j DROP',
+            '-p tcp -m tcp --dport 443 -j REJECT --reject-with tcp-reset',
+            '-m set --match-set UBIOS_quarantined src -j DROP')]
+        self.assertEqual(self.cli('auto'),[record()])
+        for r in ('-p udp --dport 53 -j DROP','-p tcp --dport 1053 -j REJECT',
+                  '-s '+ADDRESS+'/128 -j DROP','-m set --match-set UBIOS_q dst -j DROP'):
+            rules.insert(0,r.split())
+            with self.subTest(rule=r):self.assertEqual(self.cli('auto'),[])
+            rules.pop(0)
+        self.assertFalse(self.fw.changes)
+
     def test_unknown_zone_grants_and_mixed_deny_policies_fail_closed(self):
         for rule in (['-j','DROP'],['-p','udp','--dport','53','-j','REJECT'],
                      ['-j','CUSTOM'],['-m','set','--match-set','other','src','-j','DROP'],

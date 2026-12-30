@@ -45,6 +45,8 @@ Update AdGuard blocklists in the dashboard. Use the gateway menu to update the a
 
 Select **AdGuard Home → Change DNS networks**. Toggle configured sources with **Space**, then **Continue → Apply**. To add a new source, back up your settings and reinstall AdGuard.
 
+If setup reports a DNS deny policy, check the indicated interface, protocol and rule in the gateway firewall. Both port 53 and the configured AdGuard port matter. Leave Device Guard enabled. A restored selection means the previous networks are still in use.
+
 Keep the selection unchanged to [check DHCP](installation.md#check-dns-before-changing-dhcp) without applying changes. Manage [Tailscale DNS](tailscale.md#dns) separately.
 
 ## Change dashboard access

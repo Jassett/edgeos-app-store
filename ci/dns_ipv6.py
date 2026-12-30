@@ -63,6 +63,8 @@ def prepare(stack,ns,row,raw):
             ('filter',lan.HOOK,'INPUT',[]),('filter',row['zone'],lan.HOOK,['-i','br8'])):
         lan.ip6t(table,'-N',chain)
         lan.ip6t(table,'-A',parent,*match,'-j',chain)
+    # An unrelated Internal-zone block must remain ahead of the grant.
+    lan.ip6t('filter','-A',row['zone'],'-p','tcp','--dport','443','-j','DROP')
     lan.ip6t('filter','-A',row['zone'],'-j','ACCEPT')
     native=[]
     for kind in (socket.SOCK_DGRAM,socket.SOCK_STREAM):

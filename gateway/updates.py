@@ -800,6 +800,7 @@ def beta_owner(root, label):
 TECHNITIUM_BETAS = {
     '0.1.0-beta.1': '8869b5e6dc23ee0aa0a9d8a0ac78fe290581e3172a5a8ca92e6249b7c8e84d7b',
     '0.1.0-beta.2': '0e209a42ac4f94037973de0d321d60cf6cdbaa4be593996d663a3881b91cb5ce',
+    '0.1.0-beta.3': 'b7e06169727fa31ae9dec86840093e145aeac8c29848c267b047614213994d3a',
 }
 
 

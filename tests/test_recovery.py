@@ -64,6 +64,7 @@ check_units(){ :; }
 verify_release(){ :; }
 verify_files(){ [[ $1 == lan.py ]]; }
 multi_dns(){
+ if [[ $1 == verify && $MODE == denied && $2 == test ]]; then return 36; fi
  if [[ $1 == ipv6-edit-check && $MODE == unavailable ]]; then return 34; fi
  if [[ $1 == ipv6-auto ]]; then
     [[ $MODE != fail-race ]] || return 35
@@ -87,10 +88,13 @@ tsdns_off(){ exit 82; }
 ts_dns(){ exit 83; }
 # Use the real clear_rules. In a Linux EXIT trap, implicit return could
 # propagate the original error after the cleanup itself succeeded.
-wait_rules(){ [[ $MODE != fail-after || $(cat "$D/lan.json") == old ]]; }
+wait_rules(){
+ [[ $MODE != fail-after || $(cat "$D/lan.json") == old ]] || return 1
+ echo 'DNS rules verified on all selected networks'
+}
 edit_dns "$3" test
 """
-        for mode,remote in product(('stale','ok','unavailable','fail-before','fail-after','fail-race'),(True,False)):
+        for mode,remote in product(('stale','ok','denied','unavailable','fail-before','fail-after','fail-race'),(True,False)):
             with self.subTest(mode=mode,remote=remote),tempfile.TemporaryDirectory() as d:
                 base=Path(d)
                 if remote:(base/'tsdns.json').write_text('remote configuration')
@@ -110,7 +114,8 @@ edit_dns "$3" test
                     self.assertIn('Previous DNS networks restored',result.stdout,result.stderr)
                     self.assertIn('start ucgf-dns.service',(base/'log').read_text())
                 self.assertFalse((base/'dns-previous').exists())
-                if mode in ('stale','unavailable'):self.assertFalse((base/'log').exists())
+                if mode in ('stale','unavailable','denied'):self.assertFalse((base/'log').exists())
+                if mode!='ok':self.assertNotIn('DNS rules verified on all selected networks',result.stdout)
 
 
 class PanelStartupTests(unittest.TestCase):

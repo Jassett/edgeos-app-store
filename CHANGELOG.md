@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.8.10](https://github.com/jcastro/unifi-app-store/releases/tag/v1.8.10) · 2026-12-30
+
+**AdGuard Home on networks with firewall rules**
+
+- Fixed a false rejection when a block in Internal or another UniFi zone clearly applies to a different source, interface, destination, protocol or port. [Issue #23](https://github.com/jcastro/unifi-app-store/issues/23)
+- Check both UDP and TCP on port 53 and the configured AdGuard port. UniFi keeps control of quarantined clients. An overlapping or ambiguous block still stops setup.
+- Check every proposed IPv4 network before pausing existing filtering. If a change fails later, the recovery message now describes the restored selection only.
+
 ## [1.8.9](https://github.com/jcastro/unifi-app-store/releases/tag/v1.8.9) · 2026-12-30
 
 **Terminal compatibility and resource limits**
