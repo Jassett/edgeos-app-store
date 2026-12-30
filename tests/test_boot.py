@@ -217,6 +217,32 @@ ip() {
             for mode in ('routes','addresses'):
                 self.assertNotEqual(invoke(mode).returncode,0)
 
+    def test_lan_inventory_covers_vlan_names_host_addresses_and_tunnel_families(self):
+        source=(ucg.GATEWAY/'manage').read_text()
+        fake_ip=r'''
+ip() {
+    if [[ $1 == -4 ]]; then
+        printf '%s\n' 'unicast default dev br4093@if200 table 43' '0.0.0.0/0 dev wan.9'
+        if [[ $3 != -batch ]]; then return 0; fi
+    fi
+    printf '%s\n' '2: br2@if5 inet 10.77.2.1/24' '2: br2@if5 inet 10.77.2.22/32 scope global secondary' \
+        '3: bond0.30@bond0 inet 192.168.213.1/24' '4: br-lab_2 inet 172.31.0.1/20' \
+        '5: br4093 inet 10.77.9.1/24' '6: br4094 inet 10.78.1.1/24' '7: eth1.4@eth1 inet 10.73.1.1/24'
+    for dev in tlprt0 wt0 wgclt1 wgsrv1 WG2 Tailscale0 netbird0 veth0 ZT123 ovpn1 l2tp4 wan.9 tun0 tap1 br+; do
+        echo "8: $dev inet 10.77.210.1/24"
+    done
+}
+'''
+        script=source.replace('D=/data/ucg-fiber\n','D=$TEST_DIR\n'+fake_ip)
+        expected=['br2 10.77.2.1/24','br2 10.77.2.22/32','bond0.30 192.168.213.1/24',
+                  'br-lab_2 172.31.0.1/20','br4094 10.78.1.1/24','eth1.4 10.73.1.1/24']
+        with tempfile.TemporaryDirectory() as tmp:
+            for args in ([],['--batch']):
+                result=sp.run(['bash','-s','--','lan-records',*args],input=script,
+                              env=dict(os.environ,TEST_DIR=tmp),text=True,capture_output=True,timeout=10)
+                self.assertEqual(result.returncode,0,result.stderr)
+                self.assertEqual(result.stdout.splitlines(),expected)
+
     def test_fast_lan_inventory_preserves_selection_and_wan_exclusions(self):
         source=(ucg.GATEWAY/'manage').read_text()
         with tempfile.TemporaryDirectory() as tmp:

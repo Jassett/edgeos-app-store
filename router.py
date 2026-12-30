@@ -124,7 +124,7 @@ def reenable(facts,run):
             scopes.insert(0,'--shared-listener')
         w.note('Resume filtering for the last selected devices or networks.')
     else:
-        scopes=initial_dns_scopes()
+        scopes=initial_dns_scopes(facts)
         if not scopes:
             w.resume_menu()
             return
@@ -134,7 +134,33 @@ def reenable(facts,run):
         w.show_dhcp([],scopes)
         if getattr(after,'ipv6_dns',False) is True:w.ipv6_summary([])
 
-def initial_dns_scopes():
+def live_dns_entries(entries,facts,current=()):
+    """Keep installed scope limits, even when a temporary LAN disappears."""
+    # Older managers can omit both inventories. Their normal live preflight
+    # is still mandatory. A partial inventory is not proof of availability.
+    if facts is None or (not facts.addresses and not facts.zones):return entries
+    available={str(net) for net in w.eligible_lans(facts)}
+    live={e for e in entries if e.partition('=')[0] in available}
+    if not live:
+        raise ValueError('No configured DNS networks are available. Refresh the menu and check UniFi.')
+    # Never silently remove an applied rule when another network is selected.
+    # Keep it visible so the user can explicitly deselect it.
+    if any(e not in live for e in current):
+        w.note('A selected network is unavailable. Check UniFi before applying changes.',tone='gold')
+    return [e for e in entries if e in live or e in current]
+
+
+def pick_dns_entries(entries,initial,facts):
+    labels=[]
+    sources=[]
+    for entry in entries:
+        addr,_,src=entry.partition('=')
+        sources.append(ip.IPv4Network(src))
+        labels.append(w.dns_label(facts,addr,src))
+    return w.dns_picker(labels,sources,ssh=[],initial=initial)
+
+
+def initial_dns_scopes(facts=None):
     """Choose from configured sources if an older manager discarded the selection."""
     endpoints=[ucg.lan((D/'address').read_text().strip())]
     if (D/'extra-lans').exists():
@@ -151,15 +177,17 @@ def initial_dns_scopes():
             raise ValueError('Multiple exceptions or a missing network source. Check the scopes with lan-preview.')
         scopes.append(str(net)+'='+ucg.source(str(matches[0]),net))
     if not scopes:raise ValueError('No configured DNS sources')
-    if len(scopes)>1:
+    review=len(scopes)>1
+    scopes=live_dns_entries(scopes,facts)
+    if review:
         w.note('No previous selection saved. Choose which networks should use AdGuard.')
-        chosen=w.selector.network_picker([v.split('=')[1] for v in scopes],w.ink,initial=[])
+        chosen=pick_dns_entries(scopes,[],facts)
         if not chosen:return
         scopes=[scopes[i] for i in chosen]
     if scopes[0].startswith(str(endpoints[0])+'='):scopes.insert(0,'--shared-listener')
     return scopes
 
-def edit_dns(*,ipv6=False):
+def edit_dns(*,ipv6=False,facts=None):
     """Only offer networks already authorized by the AdGuard configuration."""
     raw=(D/'lan.json').read_bytes()
     rows=json.loads(raw)
@@ -177,10 +205,10 @@ def edit_dns(*,ipv6=False):
     if not set(current)<=set(entries) or len({e.split('=')[0] for e in entries})!=len(entries):
         raise ValueError('Custom DNS sources detected. Check the original configuration.')
     w.heading('AdGuard Home','LOCAL DNS')
+    entries=live_dns_entries(entries,facts,current)
     w.note('Choose which devices or networks use AdGuard on port 53.')
     if ipv6:w.note('Full networks include IPv6 where supported.',tone='muted')
-    chosen=w.selector.network_picker([v.split('=')[1] for v in entries],w.ink,
-                                     initial=[entries.index(v) for v in current])
+    chosen=pick_dns_entries(entries,[entries.index(v) for v in current],facts)
     if chosen is None:
         w.resume_menu()
         return
@@ -323,7 +351,7 @@ def maintenance(run,facts,host,installed):
     del commands
     if facts.edit_dns:
         ipv6=getattr(facts,'ipv6_dns',False) is True and not facts.legacy_filter
-        dns_setup=lambda:edit_dns(ipv6=ipv6)
+        dns_setup=lambda:edit_dns(ipv6=ipv6,facts=facts)
     if (w.REGISTRY.has(facts.apps,'adguard') and (D/'address').is_file() and (D/'current/lan.py').is_file()
             and not (D/'scope').exists() and not (D/'lan.json').exists()):
         dns_setup=lambda:reenable(facts,run)

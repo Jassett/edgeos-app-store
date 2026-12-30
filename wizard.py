@@ -628,7 +628,41 @@ def change_panel(ssh,facts):
     note('Dashboard access updated.',tone='green')
 
 
-def adguard_settings(facts,host,*,profile=None,registry=REGISTRY):
+def dhcp_name(entry):
+    if (isinstance(entry,list) and len(entry)==2 and isinstance(entry[0],str)
+            and re.fullmatch(r'[\w .-]{1,64}',entry[0])):
+        return entry[0].strip()
+    return ''
+
+
+def dns_label(facts,addr,source):
+    """Keep the network visible first, even on narrow terminals."""
+    devices=facts.addresses.get(addr,[]) if facts else []
+    zone=facts.zones.get(devices[0]) if len(devices)==1 else None
+    return f"{source} · {devices[0]} · {zone.split('_')[1]}" if zone else source
+
+
+def dns_picker(labels,networks,*,ssh,initial=None):
+    """A DHCP name can suggest a default, never grant or revoke access."""
+    # Only inspect local hints when running on the gateway (Debug or SSH).
+    # The legacy desktop client and preview must not make an extra connection.
+    records=read_dhcp(ssh,[str(net) for net in networks if net.prefixlen!=32]) if ssh==[] else {}
+    marked=set()
+    labels=list(labels)
+    for i,net in enumerate(networks):
+        name=dhcp_name(records.get(str(net)))
+        if re.fullmatch(r'device[ _.-]*guard(?:[ _.-]+(?:network|quarantine))?',name,re.ASCII|re.IGNORECASE):
+            labels[i]+=' · Device Guard'
+            marked.add(i)
+        elif name:
+            labels[i]+=' · '+name
+    if marked and initial is None:
+        note('Networks named Device Guard start unchecked. Review them before continuing.',tone='gold')
+        return selector.network_picker(labels,ink,unchecked=marked)
+    return selector.network_picker(labels,ink,initial=initial)
+
+
+def adguard_settings(facts,host,*,profile=None,registry=REGISTRY,ssh=None):
     available=networks(facts,host)
     a=available[0]
     if profile is not None:
@@ -638,12 +672,8 @@ def adguard_settings(facts,host,*,profile=None,registry=REGISTRY):
             raise ValueError('No unique management LAN for the dashboard.')
         if a in choices and len(eligible)<=16:
             note('Choose networks for DNS filtering.',tone='accent')
-            labels=[]
-            for net in choices:
-                dev=facts.addresses[str(net)][0]
-                zone=facts.zones[dev].split('_')[1]
-                labels.append(f'{net.network}  ·  {zone}  ·  {dev}')
-            picked=selector.network_picker(labels,ink)
+            labels=[dns_label(facts,str(net),str(net.network)) for net in choices]
+            picked=dns_picker(labels,[net.network for net in choices],ssh=ssh)
             if picked is None:return None
             if picked!='advanced':
                 chosen=[choices[i] for i in picked]
@@ -802,16 +832,7 @@ def check_domain(host,name,port=53):
         requested=aliases[requested]
     raise ValueError(f'No usable address for {name}. Check the filters and upstream DNS.')
 
-def dhcp_advice(ssh,scopes):
-    """Compare option 6 only for whole LANs the user actually selected."""
-    targets=[]
-    for scope in scopes:
-        if scope=='--shared-listener':continue
-        address,_,source=scope.partition('=')
-        gateway=ucg.lan(address)
-        origin=ip.IPv4Network(source)
-        targets.append((str(gateway.ip),str(origin),origin==gateway.network))
-    networks=[source for _,source,whole in targets if whole]
+def read_dhcp(ssh,networks):
     records={}
     if networks:
         try:
@@ -826,16 +847,27 @@ def dhcp_advice(ssh,scopes):
                 if len(data)<=16384:records=json.loads(data)
         except (OSError,ValueError,sp.SubprocessError):
             records={}
+    return records if isinstance(records,dict) else {}
+
+
+def dhcp_advice(ssh,scopes):
+    """Compare option 6 only for whole LANs the user actually selected."""
+    targets=[]
+    for scope in scopes:
+        if scope=='--shared-listener':continue
+        address,_,source=scope.partition('=')
+        gateway=ucg.lan(address)
+        origin=ip.IPv4Network(source)
+        targets.append((str(gateway.ip),str(origin),origin==gateway.network))
+    records=read_dhcp(ssh,[source for _,source,whole in targets if whole])
     result=[]
     for gateway,source,whole in targets:
         if not whole:
             result.append(('device',source.removesuffix('/32'),gateway,[]))
             continue
-        entry=records.get(source) if isinstance(records,dict) else None
-        name,servers='',None
+        entry=records.get(source)
+        name,servers=dhcp_name(entry),None
         if isinstance(entry,list) and len(entry)==2:
-            if isinstance(entry[0],str) and re.fullmatch(r'[\w .-]{1,64}',entry[0]):
-                name=entry[0].strip()
             if isinstance(entry[1],list) and len(entry[1])<=8 and all(isinstance(s,str) for s in entry[1]):
                 try:servers=[str(ip.IPv4Address(s)) for s in entry[1]]
                 except ValueError:pass
@@ -1592,10 +1624,10 @@ class AdGuardStep:
     scopes: list[str]
 
     @classmethod
-    def collect(cls,apps,facts,host,registry):
+    def collect(cls,apps,facts,host,registry,*,ssh=None,sample=None):
         if not facts.gateway_python:
             raise ValueError('The dashboard requires Python 3.9 or later on the gateway')
-        settings=adguard_settings(facts,host,profile=apps,registry=registry)
+        settings=adguard_settings(facts,host,profile=apps,registry=registry,ssh=ssh)
         return cls(*settings) if settings is not None else None
 
     def show(self):
@@ -2216,7 +2248,7 @@ def configure(apps,facts,host,*,registry=REGISTRY,first_heading=False,ssh=None,s
         if position or not first_heading:app_heading(apps,key,registry=registry)
         if key in registry.local:
             step=LocalStep.collect(registry.local[key],apps,facts,registry)
-        elif key in NETWORK_APPS:
+        elif key in NETWORK_APPS or key=='adguard':
             step=STEPS[key].collect(apps,facts,host,registry,ssh=ssh,sample=sample)
         else:
             step=STEPS[key].collect(apps,facts,host,registry)

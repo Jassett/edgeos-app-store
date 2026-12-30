@@ -518,7 +518,7 @@ class DNSChains(unittest.TestCase):
             previous=watch(previous)
             self.assertIn('-C',[c.args[1] for c in self.ipt.call_args_list])
             live.return_value=[('br5',row['addr'])]
-            with self.assertRaisesRegex(ValueError,'LAN or its zone'):watch(previous)
+            with self.assertRaisesRegex(ValueError,'overlaps another interface.*br4'):watch(previous)
             live.return_value=[('br4',row['addr'])]
             redirect=lan.actions(row,'udp',1053)[1]
             chain=lan.chain_id(redirect)
@@ -576,12 +576,14 @@ class SharedDNS(unittest.TestCase):
         for dest in ['8.8.8.8','10.24.0.2','127.0.0.1','172.30.0.17',None]:
             with self.assertRaises(ValueError):lan.validate([self.rows[0],dict(self.rows[1],target=dest)])
     def test_shared_plan(self):
-        with TemporaryDirectory() as tmp,patch.object(lan,'D',Path(tmp)),patch.object(lan,'zone',side_effect=[r['zone'] for r in self.rows]), \
+        hooks=[['-i',r['dev'],'-j',r['zone']] for r in self.rows]
+        with TemporaryDirectory() as tmp,patch.object(lan,'D',Path(tmp)),patch.object(lan,'rules',return_value=hooks) as read, \
              patch.object(lan,'available',return_value=[(r['dev'],r['addr']) for r in self.rows]):
             (Path(tmp)/'address').write_text(self.rows[0]['addr'])
             (Path(tmp)/'extra-lans').write_text(self.rows[1]['addr'])
             got=lan.plan(['--shared-listener']+[r['addr']+'='+r['src'] for r in self.rows])
             self.assertEqual(got,self.rows)
+            read.assert_called_once_with('filter',lan.HOOK)
     def test_shared_probe_checks_existing_socket(self):
         lines='\n'.join(f'{p} x x x {HOST}:1053' for p in lan.PROTOS)
         with patch.object(lan,'command',return_value=lines),patch.object(lan,'probe'):

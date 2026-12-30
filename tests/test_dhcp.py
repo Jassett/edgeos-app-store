@@ -159,6 +159,56 @@ class DHCP(unittest.TestCase):
             lan.main('dhcp-dns','172.21.9.32/27')
         self.assertEqual(json.loads(out.getvalue()),{'172.21.9.32/27':['Guest_WiFi',['1.1.1.1']]})
 
+    def test_device_guard_name_is_a_hint_only_and_advanced_stays_available(self):
+        self.guest.write_text(pool(GUEST_TAG.replace('Guest_WiFi','Device_Guard')))
+        for answer,expected in [('',[MAIN]),('all',[MAIN,GUEST]),('2',[GUEST])]:
+            with self.subTest(answer=answer),patch('builtins.input',return_value=answer), \
+                    redirect_stdout(io.StringIO()) as view:
+                step=w.configure('adguard',facts(),HOST,ssh=[]).steps['adguard']
+                self.assertEqual(step.scopes,expected)
+                self.assertIn('Device Guard',view.getvalue())
+                self.assertIn('Advanced',view.getvalue())
+        # A partial name, subnet number or a missing DHCP record proves nothing.
+        self.guest.write_text(pool(GUEST_TAG.replace('Guest_WiFi','MyDeviceGuard')))
+        with patch('builtins.input',return_value=''),redirect_stdout(io.StringIO()):
+            self.assertEqual(w.configure('adguard',facts(),HOST,ssh=[]).steps['adguard'].scopes,[MAIN,GUEST])
+
+    def test_names_never_replace_network_keys_or_reset_a_selection(self):
+        labels=['10.30.0.0/23 · br2','172.21.9.32/27 · br20']
+        networks=[lan.ip.IPv4Network(item.split()[0]) for item in labels]
+        for name in ('DeviceGuard','DEVICE_GUARD','Device - Guard','device.guard',
+                     'Device Guard Network','Device_Guard_Quarantine','  Device Guard '):
+            records={str(n):[name,None] for n in networks}
+            with self.subTest(name=name),patch.object(w,'read_dhcp',return_value=records), \
+                    patch.object(w.selector,'network_picker') as picker,redirect_stdout(io.StringIO()):
+                w.dns_picker(labels,networks,ssh=[])
+                self.assertEqual(picker.call_args.kwargs['unchecked'],{0,1})
+                self.assertEqual(picker.call_args.args[0],[text+' · Device Guard' for text in labels])
+                w.dns_picker(labels,networks,ssh=[],initial=[1])
+                self.assertEqual(picker.call_args.kwargs,dict(initial=[1]))
+        for name in ('Device Guardian','My Device Guard','Guard','Guest','Invitados','Niños_2','3. IoT'):
+            self.guest.write_text(pool(GUEST_TAG.replace('Guest_WiFi',name)))
+            with self.subTest(name=name),patch.object(w.selector,'network_picker') as picker:
+                w.dns_picker(labels,networks,ssh=[])
+                self.assertEqual(picker.call_args.kwargs,dict(initial=None))
+                self.assertEqual(picker.call_args.args[0],[labels[0],labels[1]+' · '+name])
+        for name in ('\x1b[2J','Device Guard\n','a'*65,'test\u202eabc'):
+            self.assertEqual(w.dhcp_name([name,None]),'')
+
+    def test_saved_device_guard_selection_is_never_silently_removed(self):
+        self.guest.write_text(pool(GUEST_TAG.replace('Guest_WiFi','Device-Guard')))
+        (self.root/'address').write_text(MAIN.split('=')[0])
+        (self.root/'extra-lans').write_text(GUEST.split('=')[0])
+        raw=json.dumps([dict(addr='172.21.9.33/27',src='172.21.9.32/27',dev='br22',zone='UBIOS_GUEST_LOCAL_USER')])
+        (self.root/'lan.json').write_text(raw)
+        with patch.object(router,'D',self.root),patch.object(ucg,'execute') as write, \
+                patch.object(w.selector,'network_picker',return_value=None) as picker,redirect_stdout(io.StringIO()):
+            router.edit_dns(facts=facts())
+            self.assertIn('Device Guard',picker.call_args.args[0][1])
+            self.assertEqual(picker.call_args.kwargs['initial'],[1])
+            self.assertEqual((self.root/'lan.json').read_text(),raw)
+            write.assert_not_called()
+
     def test_review_and_recheck_without_changing_selection(self):
         self.main.write_text(pool(servers='9.9.9.9'))
         with redirect_stdout(io.StringIO()) as out,patch('builtins.input',side_effect=['1','2']):

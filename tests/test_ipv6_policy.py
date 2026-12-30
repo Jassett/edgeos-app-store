@@ -508,6 +508,16 @@ class IPv6Policy(unittest.TestCase):
         recovery.assert_not_called()
         clean.assert_not_called()
 
+    def test_ipv6_client_guard_stays_ahead_of_dns(self):
+        rules=self.fw.rules['filter'][LAN]
+        guard='-m set --match-set UBIOS_guard src -m conntrack --ctstate NEW'
+        rules.insert(0,(guard+' -j DROP').split())
+        self.assertEqual(self.cli('auto'),[record()])
+        for condition in ('-p udp --dport 53','-p tcp --dport 1053','-m set --match-set UBIOS_other dst'):
+            rules[0]=(guard+' '+condition+' -j DROP').split()
+            with self.subTest(condition=condition):self.assertEqual(self.cli('auto'),[])
+        self.assertFalse(self.fw.changes)
+
     def test_scoped_ipv6_blocks_never_override_a_dns_deny(self):
         rules=self.fw.rules['filter'][LAN]
         rules[0:0]=[r.split() for r in (
@@ -697,6 +707,26 @@ class IPv6Policy(unittest.TestCase):
         with self.assertRaises(RuntimeError):self.cli('guard')
         self.assertEqual(self.fw.rules['filter']['INPUT'],initial)
         self.assertFalse(self.fw.flows or self.fw.targets)
+
+    def test_host_only_ipv4_alias_keeps_dual_stack_but_moving_it_fails_closed(self):
+        host=['br0','10.22.0.250/32']
+        self.live.return_value.insert(0,host)
+        self.assertEqual(self.cli('auto'),[record()])
+        self.start()
+        lan.watch_ipv6(self.rows,PORT)
+        previous=lan.watch_ipv6(self.rows,PORT)
+        self.assertEqual(len(self.fw.targets),2)
+        self.live.return_value.remove(host)
+        previous=lan.watch_ipv6(self.rows,PORT,previous)
+        self.assertEqual(len(self.fw.targets),2)
+        self.live.return_value.append(['br8',host[1]])
+        with self.assertRaises(ValueError):lan.watch_ipv6(self.rows,PORT,previous)
+        self.assertFalse(self.fw.targets)
+        self.assertEqual(len(self.fw.guards),8)
+        self.live.return_value[-1]=host
+        lan.watch_ipv6(self.rows,PORT)
+        self.cli('verify')
+        self.assertEqual(len(self.fw.targets),2)
 
     def test_vlan_drift_ipv4_alias_and_changed_receipt_clear_old_mapping(self):
         self.start()

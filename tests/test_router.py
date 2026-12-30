@@ -38,6 +38,34 @@ class Native(unittest.TestCase):
             self.assertEqual(cmd.call_args.args[1],'edit-dns')
             self.assertEqual(cmd.call_args.args[2][1:],('172.30.0.17/28=172.30.0.16/28',))
 
+    def test_dns_editor_omits_retired_sources_without_forgetting_them(self):
+        primary='10.24.0.1/23'
+        extra='172.30.0.17/28'
+        active=dict(addr=primary,src='10.24.0.0/23',dev='br0',zone='UBIOS_LAN_LOCAL_USER')
+        f=facts()
+        with tempfile.TemporaryDirectory() as d,patch.object(router,'D',Path(d)), \
+                patch.object(router.w.selector,'network_picker',return_value=None) as picker, \
+                patch.object(ucg,'execute') as write:
+            base=Path(d)
+            (base/'address').write_text(primary)
+            (base/'extra-lans').write_text(extra)
+            (base/'lan.json').write_text(json.dumps([active]))
+            dev=f.addresses.pop(extra)
+            router.edit_dns(facts=f)
+            self.assertEqual(picker.call_args.args[0],['10.24.0.0/23 · br0 · LAN'])
+            self.assertEqual(picker.call_args.kwargs['initial'],[0])
+            self.assertEqual((base/'extra-lans').read_text(),extra)
+            f.addresses[extra]=dev
+            router.edit_dns(facts=f)
+            self.assertEqual(picker.call_args.args[0],['10.24.0.0/23 · br0 · LAN','172.30.0.16/28 · br4 · GUEST'])
+            self.assertEqual(picker.call_args.kwargs['initial'],[0])
+            f.addresses.pop(extra)
+            router.edit_dns(facts=f)
+            f.addresses.clear()
+            with self.assertRaisesRegex(ValueError,'available'):
+                router.edit_dns(facts=f)
+            write.assert_not_called()
+
     def test_local_network_editor_with_remote_filter(self):
         rows=[dict(addr=addr,src=src,dev=dev,zone='UBIOS_LAN_LOCAL_USER') for addr,src,dev in
               [('10.24.0.1/23','10.24.0.0/23','br0'),('10.24.2.1/24','10.24.2.0/24','br2')]]

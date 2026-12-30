@@ -173,7 +173,7 @@ lan_records() {
             ip -o -4 addr show scope global
         fi
     } | awk '
-        $1=="default" || $1=="0.0.0.0/0" {
+        $1=="default" || $1=="0.0.0.0/0" || ($1=="unicast" && ($2=="default" || $2=="0.0.0.0/0")) {
             for(i=1;i<NF;i++) if($i=="dev"){
                 dev=$(i+1); sub(/@.*/,"",dev); wan[dev]=1
             }
@@ -181,8 +181,8 @@ lan_records() {
         }
         $1 !~ /^[0-9]+:$/ || $3!="inet" {next}
         { dev=$2;sub(/@.*/,"",dev) }
-        dev ~ /^(lo$|tun|tap|tailscale|wg|tlprt|teleport|wt[0-9]+$|vtun|vti|ipsec|ppp|wan|docker|veth|zt)/ || wan[dev] {next}
-        length(dev)>15 || dev !~ /^[A-Za-z0-9_.-]+$/ || $4 !~ /^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)/ {next}
+        tolower(dev) ~ /^(lo$|tun|tap|tailscale|wg|tlprt|teleport|wt[0-9]+$|netbird|vtun|vti|ipsec|ppp|wan|docker|veth|zt|ovpn|l2tp)/ || wan[dev] {next}
+        length(dev)>15 || dev=="." || dev==".." || dev !~ /^[A-Za-z0-9_.-]+$/ || $4 !~ /^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.)/ {next}
         {print dev,$4}'
 }
 # This read-only operation runs on every DNS watch cycle and on Tailscale

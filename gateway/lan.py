@@ -60,23 +60,40 @@ def rules(table,chain,entries=None):
     return results
 
 def zone(dev,entries=None):
+    require(re.fullmatch(r'[A-Za-z0-9_.-]{1,15}',dev) and dev not in ('.','..'),
+            'Invalid LAN interface')
     if entries is None:entries=rules('filter',HOOK)
-    choices=[r[3] for r in entries if len(r)==4 and r[:3]==['-i',dev,'-j']]
-    require(len(choices)==1 and re.fullmatch(ZONES,choices[0]),f'Unknown UniFi zone or external interface · {dev}')
-    return choices[0]
+    choices=[(i,r[3]) for i,r in enumerate(entries) if len(r)==4 and r[:3]==['-i',dev,'-j']]
+    require(len(choices)<=1,f'Multiple UniFi zone assignments · {dev}')
+    require(choices and re.fullmatch(ZONES,choices[0][1]),f'Unknown UniFi zone or external interface · {dev}')
+    index,chain=choices[0]
+    # A prefix cannot establish a LAN. An earlier jump may shadow the
+    # concrete binding. A different VPN or VLAN must not affect this one.
+    for r in entries[:index]:
+        if len(r)>=2 and r[0]=='-i' and re.fullmatch(r'[A-Za-z0-9_.-]{1,15}\+?|\+',r[1]):
+            pattern=r[1]
+            if not (dev.startswith(pattern[:-1]) if pattern.endswith('+') else dev==pattern):
+                continue
+            if r[2:]==['-j',chain]:continue
+        if r[-2:] in (['-j','LOG'],['-j','NFLOG']):continue
+        raise ValueError(f'Another firewall rule precedes the UniFi zone · {dev}')
+    return chain
 
-def source_guard(rule):
-    """A native source-only set still blocks the same clients after DNAT."""
-    return (len(rule)==7 and rule[:3]==['-m','set','--match-set'] and
-            re.fullmatch(r'UBIOS_[A-Za-z0-9_.-]+',rule[3]) and rule[4:]==['src','-j','DROP'])
+def client_set(name):
+    return re.fullmatch(r'UBIOS_[A-Za-z0-9_.-]{1,25}',name) is not None
 
 
-def unrelated_deny(rule,proto,scope):
-    """Prove that a simple deny cannot match either side of the DNS translation.
+def safe_dns_deny(rule,proto,scope):
+    """Prove a deny is disjoint or still enforced for the same UniFi clients.
 
-    Never infer permission from a rule name, a comment or a partial parse.
-    Negated, dynamic and unknown matches stay conservative.
+    A source set may change while the watcher is asleep. Never infer permission
+    from today's members. The original filter must still see the same inputs
+    after DNAT, before any store grant. A separate native permit is required.
     """
+    # Common UniFi block list, also checked without a LAN scope by older callers.
+    if (len(rule)==7 and rule[:3]==['-m','set','--match-set'] and
+            client_set(rule[3]) and rule[4:]==['src','-j','DROP']):
+        return True
     if not scope or '-j' not in rule or '!' in rule:
         return False
     dev,source,original,target,port=scope
@@ -93,6 +110,21 @@ def unrelated_deny(rule,proto,scope):
         for option in fields:
             value=next(fields)
             if option=='-m':
+                if value=='set':
+                    if 'client' in seen or next(fields)!='--match-set':return False
+                    if not client_set(next(fields)) or next(fields)!='src':return False
+                    seen.add('client')
+                    continue
+                if value in ('state','conntrack'):
+                    name='--state' if value=='state' else '--ctstate'
+                    if 'state' in seen or next(fields)!=name:return False
+                    states=next(fields).split(',')
+                    # In particular, SNAT and DNAT are translation-dependent.
+                    if (len(states)!=len(set(states)) or
+                            not set(states).issubset({'NEW','ESTABLISHED','RELATED','INVALID','UNTRACKED'})):
+                        return False
+                    seen.add('state')
+                    continue
                 if value not in ('tcp','udp','multiport','icmp','icmp6'):return False
                 continue
             if option in seen:return False
@@ -126,7 +158,9 @@ def unrelated_deny(rule,proto,scope):
                 return False
     except (ValueError, StopIteration):
         return False
-    return excluded
+    # Only source, ingress, protocol and ordinary connection state survive
+    # translation unconditionally. Ports and destinations need disjoint proof.
+    return excluded or ('client' in seen and seen.isdisjoint(('-d','ports')))
 
 
 def direct_dns_grant(rule,proto):
@@ -158,7 +192,7 @@ def privilege(chain,proto,entries=None,*,scope=None):
             raise ValueError(f'Managed rule precedes the UniFi DNS allowance · {chain}')
         if action in ('ACCEPT','LOG','NFLOG'):
             continue
-        if action in ('DROP','REJECT') and (source_guard(r) or unrelated_deny(r,proto,scope)):
+        if action in ('DROP','REJECT') and safe_dns_deny(r,proto,scope):
             continue
         # A RETURN, a goto or a jump to an unknown chain may bypass the grant.
         dev=scope[0] if scope else chain
@@ -216,13 +250,38 @@ def validate(rows):
                 'Shared destination must match the first selected LAN')
     return parsed
 
+def lan_inventory(live):
+    return [(dev,raw,ip.IPv4Interface(raw)) for dev,raw in live]
+
+
+def location_error(row,addr,source,inventory):
+    """A /32 on this bridge can be a local service IP, never another gateway."""
+    dev=row['dev']
+    found=False
+    for other,raw,item in inventory:
+        if other!=dev:
+            if addr.network.overlaps(item.network):
+                return 'The LAN overlaps another interface'
+        elif raw==row['addr']:
+            if found:return 'Duplicate gateway address'
+            found=True
+        elif (raw.endswith('/32') and item.ip in addr.network and
+              item.ip not in (addr.ip,addr.network.network_address,addr.network.broadcast_address)):
+            # The redirect matches the exact gateway IP, never this host.
+            if source.prefixlen==32 and item.ip==source.network_address:
+                return 'The selected client is a local router address'
+        else:
+            return 'Multiple LAN addresses or a changed gateway'
+    if not found:return 'The selected gateway is missing'
+    return None
+
+
 def validate_locations(rows,parsed,live):
     # Re-check all interfaces, including unselected networks, before any write.
-    inventory=[(dev,value,ip.IPv4Interface(value).network) for dev,value in live]
-    for row,(addr,_) in zip(rows,parsed):
-        dev=row['dev']
-        matches=[(d,v) for d,v,net in inventory if d==dev or addr.network.overlaps(net)]
-        require(matches==[(dev,row['addr'])],f'The LAN or its zone has changed · {dev}')
+    inventory=lan_inventory(live)
+    for row,(addr,source) in zip(rows,parsed):
+        error=location_error(row,addr,source,inventory)
+        if error:raise ValueError(f"{error} · {row['dev']}")
 
 def plan(args):
     addresses=(D/'address').read_text().split()
@@ -235,6 +294,7 @@ def plan(args):
     if (D/'allowed-dns').exists():
         allowed=[ip.IPv4Network(v) for v in (D/'allowed-dns').read_text().split()]
     present=available()
+    hooks=rules('filter',HOOK)
     rows=[]
     for arg in args:
         addr,sep,src=arg.partition('=')
@@ -242,7 +302,7 @@ def plan(args):
         candidates=[d for d,v in present if v==addr]
         require(len(candidates)==1,'Missing or ambiguous interface')
         dev=candidates[0]
-        r=dict(dev=dev,addr=addr,src=src,zone=zone(dev))
+        r=dict(dev=dev,addr=addr,src=src,zone=zone(dev,hooks))
         if shared:r['target']=str(ip.IPv4Interface(addresses[0]).ip)
         _,n=parse_row(r)
         require(not allowed or any(n.subnet_of(x) for x in allowed),'Source not allowed by AdGuard')
@@ -461,7 +521,7 @@ def check_policy(rows,port,apply=False,verify=False,*,previous=None,live=None):
     for row,addr in zip(rows,parsed):
         dev=row['dev']
         require(zone(dev,permissions[HOOK])==row['zone'],
-                f'The LAN or its zone has changed · {dev}')
+                f'The UniFi firewall zone has changed · {dev}')
         for proto in PROTOS:
             positions[dev,proto]=dns_access(row,addr,port,proto,permissions[row['zone']])
     for row,addr in zip(rows,parsed):
@@ -982,11 +1042,10 @@ def ipv6_policy(row,entries,address,port):
     for rule in rules('filter',chain,entries):
         if rule==['-j','ACCEPT']:
             return
-        if source_guard(rule):continue
         if 'DROP' in rule or 'REJECT' in rule:
             addr=ip.IPv6Interface(address)
             scope=(dev,addr.network,addr.ip,addr.ip,port)
-            if all(unrelated_deny(rule,proto,scope) for proto in PROTOS):continue
+            if all(safe_dns_deny(rule,proto,scope) for proto in PROTOS):continue
         require('-j' in rule and rule[rule.index('-j')+1:][:1] in (['LOG'],['NFLOG']),
                 'Unsupported IPv6 policy')
     raise ValueError('Missing IPv6 DNS permission')
@@ -1152,11 +1211,6 @@ def ipv6_filter(listing):
     return [tokens(line) for line in listing.splitlines() if line.startswith(prefixes)]
 
 
-def ipv6_current(live,row):
-    dev,addr=row['dev'],row['addr']
-    return ([v for d,v in live if d==dev]==[addr] and [d for d,v in live if v==addr]==[dev])
-
-
 def ipv6_inventory(rows,records,port,*,reselect=False,preview=False):
     """Read-only compatibility report. Even stale choices can be switched off."""
     parsed=validate(rows) if rows else []
@@ -1186,6 +1240,7 @@ def ipv6_inventory(rows,records,port,*,reselect=False,preview=False):
                     ipv6_backend()
                     listeners=ipv6_sockets()
                     live=available(manager=Path(__file__).with_name('manage')) if preview else available()
+                    locations=lan_inventory(live)
                     entries=ipv6_filter(ip6t('filter','-S'))
                     targets=ipv6_rules(records,port)[1] if records else []
                     nat=ip6t('nat','-S')
@@ -1194,7 +1249,7 @@ def ipv6_inventory(rows,records,port,*,reselect=False,preview=False):
                     shared=True
                 if not shared:
                     reason='unavailable'
-                elif not ipv6_current(live,row):
+                elif location_error(row,addr,source,locations):
                     reason='stale'
                 elif not 1024<=port<=65535:
                     reason='unavailable'
@@ -1294,12 +1349,14 @@ def ipv6_check(rows,records,port,*,apply,previous=None,live=None,cold=False):
         entries=ipv6_filter(filtering)
     existing=ipv6_redirects(nat,targets)
     paths=ipv6_nat_paths(nat)
+    locations=lan_inventory(live)
     for r in records:
         dev=r['dev']
         if dev in failed:continue
         row=bydev[dev]
         try:
-            require(ipv6_current(live,row),'Missing or ambiguous IPv4 LAN')
+            error=location_error(row,*parse_row(row),locations)
+            if error:raise ValueError(f'{error} · {dev}')
             require(not ipv6_nat_conflict(paths,dev,r['address']),'UniFi already handles IPv6 DNS')
             ipv6_policy(row,entries,r['address'],port)
         except ValueError as error:

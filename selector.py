@@ -637,12 +637,12 @@ def catalog(ink, apps=APPLICATIONS, bundles=BUNDLES, *, preview=False, registry=
                 message = str(exc)
 
 
-def network_picker(labels, ink, *, initial=None, noun='network', limit=16):
+def network_picker(labels, ink, *, initial=None, noun='network', limit=16, unchecked=()):
     """Return selected zero-based indices, 'advanced' or None (cancel)."""
     if not labels:
         raise ValueError('No eligible networks found')
     all_ids = set(range(len(labels)))
-    chosen = all_ids.copy() if initial is None else set(initial)
+    chosen = all_ids.difference(unchecked) if initial is None else set(initial)
     focus = 0
     proceed = len(labels)+1
     message = ''

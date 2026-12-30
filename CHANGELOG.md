@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.8.12](https://github.com/jcastro/unifi-app-store/releases/tag/v1.8.12) · 2026-12-30
+
+**AdGuard Home on gateways with multiple networks**
+
+- Setup and the DNS supervisor now agree when a bridge has an extra host address inside its subnet. Changing the selected networks keeps the original gateway as the DNS target. [Issue #23](https://github.com/jcastro/unifi-app-store/issues/23)
+- AdGuard recognizes more UniFi client quarantine rules while keeping them in force. Overlapping networks, conflicting DNS policies and ambiguous firewall zones still stop the change before rules are applied.
+- The network picker shows the interface, zone and DHCP name when available. Device Guard networks start unchecked on new installations. Existing selections are preserved.
+
 ## [1.8.11](https://github.com/jcastro/unifi-app-store/releases/tag/v1.8.11) · 2026-12-30
 
 **More reliable network and app checks**
