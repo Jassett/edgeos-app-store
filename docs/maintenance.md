@@ -67,6 +67,8 @@ When a list spans several screens, type `n` or `p` and press Enter to move betwe
 
 Use `all` to allow the eligible LANs listed at confirmation, including guests where UniFi permits. New VLANs are not added automatically. To include one, review the complete list again before choosing **Apply**.
 
+If an update asks you to review dashboard access, select only the networks you still approve and retry the update. If an approved guest network is missing, cancel and check your UniFi network settings first.
+
 Keep a management device on the list. Reserve its IP and test from both allowed and excluded devices. Dashboard access does not change DNS filtering.
 
 ### Teleport

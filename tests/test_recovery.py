@@ -786,10 +786,27 @@ load_apps "$C"
         self.run_manager(self.dashboard_fixture()+r"""
 : >events
 previous_panel_rejected "$C" || exit 1
+panel_handoff_supported "$C" @none || exit 1
 for v in 1.8.11 1.8.15 1.8.120 1.8.14-beta.1; do
     echo "UniFi Gateway $v · arm64" > "$C/versions"
-    if previous_panel_rejected "$C"; then exit 1; fi
+    if panel_handoff_supported "$C" @none; then exit 1; fi
 done
+""",real_check=True)
+
+    def test_incompatible_dashboard_rollback_stops_before_touching_services(self):
+        for plan,previous in (('adguard','1.8.11'),('@all','1.8.12'),('adguard','1.8.14')):
+            with self.subTest(plan=plan,previous=previous):
+                self.run_manager(self.dashboard_fixture(plan,previous=previous)+r"""
+: >events
+policy=$(<"$D/panel.conf")
+set +e
+( set -e; deploy update ) >message 2>&1
+rc=$?
+set -e
+[[ $rc != 0 && ! -e $D/pending && ! -e $D/previous && $(readlink "$C") == rel.old ]] || exit 1
+[[ $(<"$D/panel.conf") == "$policy" && -e $D/enabled ]] || exit 1
+grep -q 'Change dashboard access' message || { cat message >&2; exit 1; }
+if grep -E '^(start|stop|restart|disable|enable) ' events; then exit 1; fi
 """,real_check=True)
 
     def test_interrupted_dashboard_rechecks_and_finishes_the_exact_update(self):
