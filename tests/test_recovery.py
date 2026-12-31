@@ -231,7 +231,7 @@ multi_dns(){
 BROKEN=''
 '''
 
-    def run_manager(self,body,expect_ok=True):
+    def run_manager(self,body,expect_ok=True,*,real_check=False):
         source=ucg.manager_source().decode().split('\ncase "${1:-}" in\n    trial|exercise|',1)[0]
         setup=r'''
 if [[ $BASH_VERSINFO -lt 4 ]]; then set +u; fi
@@ -273,7 +273,13 @@ verify_release(){
 python3(){
     if [[ ${3:-} == restart-scope ]]; then echo "$PLAN"; fi
 }
-check(){
+fixture_check(){
+    # Only an early preflight may check a subset. Post-switch checks stay global.
+    if [[ $(readlink "$C") == rel.old && ! -e $D/pending && ! -e $D/previous ]]; then
+        case "${PLAN:-}:$APPS" in
+            stopliga:both|adguard:stopliga+tailscale|tailscale:adguard+stopliga) return 0 ;;
+        esac
+    fi
     [[ $APPS == adguard+stopliga+tailscale ]] || die 'Incomplete health check'
     if [[ ${FAIL_SWITCH:-no} == yes && $(readlink "$C") != rel.old ]]; then
         echo rejected >>events
@@ -292,6 +298,8 @@ if [[ $OSTYPE == darwin* ]]; then
     }
 fi
 '''
+        if not real_check:
+            setup+='\ncheck(){ fixture_check "$@"; }\n'
         with tempfile.TemporaryDirectory() as tmp:
             r=sp.run(['bash','-c',source+setup+body],cwd=tmp,text=True,capture_output=True,
                      env={'PY':sys.executable,'PATH':'/usr/bin:/bin'},timeout=15)
@@ -514,6 +522,66 @@ echo different > tailscale
 if (stage_binary tailscale yes stage); then exit 1; fi
 [[ $(cat stage/tailscale) == candidate ]]
 ''')
+
+    health_fixture=r'''
+sleep(){ :; }
+curl(){ echo 401; }
+dns_check(){ [[ ! -f $D/missing-probe ]]; }
+state(){ [[ ! -f $D/offline ]] || return 1; echo NeedsLogin; }
+panel_ready(){ :; }
+wait_rules(){ :; }
+systemctl(){
+    case "$*" in
+        'show -p Result'*) echo success ;;
+        'show -p LoadState'*) echo loaded ;;
+        'is-active --quiet ucgf-tailscale.service') [[ ! -f $D/offline ]] ;;
+        'is-active --quiet ucgf-app-stopliga.service') [[ ! -f $D/stopped ]] ;;
+        'is-active --quiet '*) return 0 ;;
+        *) echo "$*" >>events ;;
+    esac
+}
+'''
+
+    def test_partial_update_checks_unaffected_apps_before_staging(self):
+        for fault in ('missing-probe','offline'):
+            with self.subTest(fault=fault):
+                events=self.run_manager(self.health_fixture+'touch "$D/'+fault+'"\n'+r'''
+PLAN=stopliga
+trap 'if [[ ! -e $D/pending && ! -e $D/previous && $(readlink "$C") == rel.old ]]; then echo unchanged >>events; fi' EXIT
+deploy update
+''',False,real_check=True)
+                self.assertEqual(events,['unchanged'])
+
+    def test_partial_update_can_repair_the_service_it_restarts(self):
+        events=self.run_manager(self.health_fixture+r'''
+PLAN=stopliga
+touch "$D/stopped"
+restore_units(){ echo "start $APPS" >>events; rm "$D/stopped"; }
+deploy update
+[[ ! -e $D/pending && $(readlink "$C") != rel.old ]]
+''',real_check=True)
+        self.assertIn('start stopliga',events)
+
+    def test_unrelated_failure_after_switch_keeps_recovery_until_healthy(self):
+        events=self.run_manager(self.health_fixture+r'''
+PLAN=stopliga
+restore_units(){
+    echo "start $APPS" >>events
+    if [[ $(readlink "$C") != rel.old ]]; then touch "$D/offline"; fi
+}
+# Preserve errexit inside the transaction, including its rollback trap.
+set +e
+( set -e; deploy update )
+rc=$?
+set -e
+[[ $rc != 0 && $(readlink "$C") == rel.old && -s $D/pending/previous ]]
+rm "$D/offline"
+load_apps "$C"
+restore_previous "$D/pending"
+[[ $(readlink "$C") == rel.old && ! -e $D/pending ]]
+echo recovered >>events
+''',real_check=True)
+        self.assertEqual(events[-1],'recovered')
 
     def test_staging_failure_leaves_every_unit_running(self):
         events=self.run_manager('PLAN=stopliga\nFAIL_STAGE=yes\ndeploy update\n',False)

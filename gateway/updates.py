@@ -2,6 +2,7 @@
 """Update apps to stable versions independently of UniFi OS and the installer."""
 from __future__ import annotations
 import json
+import os
 from pathlib import Path
 import sys
 import time
@@ -56,8 +57,15 @@ def schedule():
 
 def next_delay():
     plan=schedule()
-    # A lock or temporary failure may leave a due job pending.
-    return plan if isinstance(plan,int) else 60
+    if isinstance(plan,int):return plan
+    # A full filesystem can prevent saving the retry time. Avoid fetching
+    # the same releases every minute while there are no blocks or inodes.
+    try:
+        fs=os.statvfs(D)
+        if fs.f_bavail==0 or (fs.f_files and fs.f_favail==0):return 900
+    except OSError:
+        return 900
+    return 60
 
 
 if __name__=='__main__' and sys.argv[1:] in (['schedule'],['delay']):
@@ -70,7 +78,6 @@ if __name__=='__main__' and sys.argv[1:] in (['schedule'],['delay']):
 
 import errno
 import hashlib
-import os
 import re
 import shutil
 import stat
@@ -584,6 +591,13 @@ def record(ok,message,name='last-update.json'):
         tmp.unlink(missing_ok=True)
         raise
 
+def save_status(ok,message,name='last-update.json'):
+    # A failed receipt cannot undo a confirmed update or hide its real error.
+    try:
+        record(ok,message,name)
+    except OSError:
+        print('Update status could not be saved. Check free space and write access.',file=sys.stderr)
+
 REPOSITORY='jcastro/unifi-app-store'
 RELEASES='https://api.github.com/repos/'+REPOSITORY+'/releases?per_page=100'
 
@@ -812,6 +826,7 @@ TECHNITIUM_BETAS = {
     '0.1.0-beta.5': '53b5a3952561525ebf6e66e683c5af729c16d238bf8ea6f7ef2781102edf84cf',
     '0.1.0-beta.6': '1d4d4571009b9f8bb375efd8eb0ec135fbcf3baacc779f31513bc4f6e999eb66',
     '0.1.0-beta.7': '7e2b7b917ad730c704797c5004c6d2f1ae01f68105571917e309aae7707bac97',
+    '0.1.0-beta.8': '17244305822bc08f9367f0bd5fff34eb7d0305a8b4a9541dbeee0620f762fe16',
 }
 
 
@@ -1234,7 +1249,7 @@ def manager(action,expected=None):
             require((C/'versions').read_text().startswith('UniFi Gateway '+number+' · '),'Manager update not confirmed')
             message='Manager updated to '+number
     print(message,flush=True)
-    if daily:record(True,message,MANAGER_LOG)
+    if daily:save_status(True,message,MANAGER_LOG)
 
 
 def check(action, selected=None):
@@ -1285,12 +1300,9 @@ def check(action, selected=None):
             sp.run(['./manage','update',old,'',scope],cwd=tmp,check=True)
     require(not errors,'Check updates for '+', '.join(errors))
     if not selected:
-        record(True,','.join(f'{x.app} {x.release}' for x in changes) or 'up to date')
+        save_status(True,','.join(f'{x.app} {x.release}' for x in changes) or 'up to date')
 
-if __name__=='__main__':
-    from compat import restore_child_status
-    restore_child_status()
-    os.umask(0o077)
+def main():
     try:
         if sys.argv[1]=='retain':retain_newer(C,Path.cwd())
         elif sys.argv[1]=='without':without_app(C,sys.argv[2],Path(sys.argv[3]))
@@ -1327,8 +1339,14 @@ if __name__=='__main__':
             if isinstance(err,ValueError) and not isinstance(err,json.JSONDecodeError):
                 sys.exit('Beta stopped · '+str(err))
             sys.exit('Beta stopped. Check connectivity, available memory and service status.')
-        if sys.argv[1]=='manager-daily' and D.is_dir():record(False,'check manager update',MANAGER_LOG)
-        if len(sys.argv)==2 and sys.argv[1] in ('apply','daily') and D.is_dir():record(False,'check update')
+        if sys.argv[1]=='manager-daily' and D.is_dir():save_status(False,'check manager update',MANAGER_LOG)
+        if len(sys.argv)==2 and sys.argv[1] in ('apply','daily') and D.is_dir():save_status(False,'check update')
         if isinstance(err,ValueError) and not isinstance(err,json.JSONDecodeError):
             sys.exit('Update stopped · '+str(err))
         sys.exit('Update stopped. Check connectivity, free space and service status.')
+
+if __name__=='__main__':
+    from compat import restore_child_status
+    restore_child_status()
+    os.umask(0o077)
+    main()

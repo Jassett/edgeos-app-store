@@ -1451,7 +1451,7 @@ def ipv6_inventory(rows,records,port,*,reselect=False,preview=False):
         # A usable replacement prefix is different from a missing one.
         # In the latter case the UI must not offer to discard a saved LAN.
         waiting=bool(expected and reason!='ready')
-        if expected and expected!=current and not reselect:
+        if expected and expected!=current and reason=='ready' and not reselect:
             reason='stale'
         if expected and reason!='ready':
             report['orphaned']=True

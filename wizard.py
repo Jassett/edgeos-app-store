@@ -1119,7 +1119,12 @@ def status_summary(output, *, failed=False):
         elif not ready or services.get('adguard',('active',))[0]!='active':
             add('AdGuard','Check DNS and dashboard','error')
         elif rules and dns==('active','enabled'):
-            add('AdGuard','Filtering DNS','green')
+            if '· IPv6 filtering unconfirmed. Check AdGuard Home → IPv6 DNS.' in report:
+                add('AdGuard','IPv4 active · Check IPv6 DNS','gold')
+            elif '· IPv6 DNS filtering verified over UDP and TCP' in report:
+                add('AdGuard','Filtering DNS · IPv4 + IPv6','green')
+            else:
+                add('AdGuard','Filtering DNS','green')
         elif not rules and dns==('inactive','disabled') and not after('[{') and not after('· Selective DNS '):
             add('AdGuard','On · LAN filtering off','gold')
         else:add('AdGuard','LAN filtering unconfirmed','gold')
@@ -2474,7 +2479,7 @@ def ipv6_lines(rows,verified,*,compact=0):
         reason=row['reason']
         waiting=row.get('waiting',False)
         if waiting:
-            status='Waiting' if compact or reason=='ready' else 'Waiting · '+short[reason]
+            status='Waiting' if reason=='ready' else short[reason] if compact else 'Waiting · '+short[reason]
             tone='gold'
         elif reason!='ready':
             status=IPV6_REASONS[reason]
@@ -2500,7 +2505,8 @@ def ipv6_summary(ssh):
     waiting=sum(row.get('waiting',False) for row in rows)
     if waiting:
         noun='network' if waiting==1 else 'networks'
-        return note(f'IPv6 DNS · {waiting} {noun} waiting. Selection saved. The router checks again automatically.',tone='gold')
+        warning='Check UniFi IPv6 DNS. ' if any(row.get('waiting') and row['reason']=='dns' for row in rows) else ''
+        return note(f'IPv6 DNS · {waiting} {noun} waiting. {warning}Selection saved. The router checks again automatically.',tone='gold')
     active=[row for row in rows if row['enabled'] and row['reason']=='ready']
     if verified=='yes' and active and len(active)==sum(row['enabled'] for row in rows):
         detail('IPv6 DNS',f'Active on {len(active)} of {len(rows)} networks on this router.','green')

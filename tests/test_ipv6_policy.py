@@ -312,7 +312,7 @@ class IPv6Policy(unittest.TestCase):
                 previous=lan.watch_ipv6(self.rows,PORT)
                 self.fw.links[-1]=dict(link,**attrs)
                 self.assertEqual(self.cli('auto'),[record()])
-                self.assertNotEqual(self.cli('info')['networks'][1]['reason'],'ready')
+                self.assertEqual(self.cli('info')['networks'][1]['reason'],'missing')
                 with self.assertRaisesRegex(ValueError,'address changed'):self.cli('verify')
                 with self.assertRaisesRegex(lan.IPv6Partial,'br5'):lan.watch_ipv6(self.rows,PORT,previous)
                 self.assertEqual(len(self.fw.targets),2)
@@ -322,6 +322,24 @@ class IPv6Policy(unittest.TestCase):
                 lan.watch_ipv6(self.rows,PORT)
                 self.cli('verify')
                 self.assertEqual(len(self.fw.targets),4)
+
+    def test_renumbering_keeps_the_cause_until_a_replacement_is_ready(self):
+        self.start()
+        lan.watch_ipv6(self.rows,PORT)
+        saved=self.saved.read_bytes()
+        self.fw.links=[bridge(address(GLOBAL,dynamic=True))]
+        self.fw.changes.clear()
+        for reason in ('dns','stale'):
+            row=self.cli('info')['networks'][0]
+            self.assertEqual(row['reason'],reason)
+            self.assertEqual(row.get('waiting',False),reason=='dns')
+            self.assertTrue(row['enabled'])
+            if reason=='dns':
+                with self.assertRaises(ValueError):self.cli('auto','apply')
+                self.fw.listen(GLOBAL,53)
+        self.assertEqual(self.cli('auto','apply'),[record(GLOBAL)])
+        self.assertEqual(self.saved.read_bytes(),saved)
+        self.assertFalse(self.fw.changes)
 
     def test_native_dns_subchain_on_one_lan_remains_untouched_and_recovers(self):
         self.start_multiple()

@@ -224,6 +224,61 @@ class IPv6Menu(unittest.TestCase):
         self.buttons.assert_not_called()
         self.execute.assert_not_called()
 
+    def test_missing_native_listener_is_visible_while_waiting_on_a_small_screen(self):
+        row=dict(network(reason='dns',enabled=True),waiting=True)
+        self.command.return_value=report(row,state='no',orphaned=True)
+        with patch.object(w.selector,'viewport',return_value=(30,8)):
+            w.ipv6_menu([])
+        self.assertIn('br0 · No UniFi IPv6 DNS',self.text())
+        self.assertNotIn('Apply',self.text())
+        self.assertNotIn('fd42:',self.text())
+        w.ipv6_summary([])
+        self.assertIn('Check UniFi IPv6 DNS.',self.text())
+        self.execute.assert_not_called()
+
+    def test_status_checks_only_saved_ipv6_and_never_treats_a_failure_as_success(self):
+        source=(ucg.GATEWAY/'manage').read_text()
+        functions,unused=source.split('\ncase "${1:-}" in\n    trial|exercise|',1)
+        script=functions+r"""
+D=$1 C=$1 REC_STATUS=$1/recovery APPS=adguard mode=$2
+marked(){ :; }
+ports(){ :; }
+selected_units(){ ACTIVE=("$AG"); }
+systemctl(){
+    case "$1" in
+        is-active) echo active ;;
+        is-enabled) echo enabled ;;
+        is-failed) return 1 ;;
+        *) exit 71 ;;
+    esac
+}
+check(){
+    log 'AdGuard Home · DNS blocking verified over UDP and TCP · private dashboard HTTP 401'
+    log 'DNS rules verified on all selected networks'
+}
+multi_dns(){
+    echo "$*" >>"$D/commands"
+    echo 'private output' >&2
+    [[ $mode == healthy ]]
+}
+updates_needed(){ return 1; }
+connectivity(){ :; }
+show
+"""
+        for mode,expected in [('off',('Filtering DNS','green')),('healthy',('Filtering DNS · IPv4 + IPv6','green')),
+                              ('deferred',('IPv4 active · Check IPv6 DNS','gold')),
+                              ('failed',('IPv4 active · Check IPv6 DNS','gold'))]:
+            with self.subTest(mode=mode),tempfile.TemporaryDirectory() as work:
+                root=Path(work)
+                for name in ('versions','lan.json','commands'):(root/name).touch()
+                if mode!='off':
+                    (root/('ipv6-deferred' if mode=='deferred' else 'lan6.json')).write_text('saved')
+                p=sp.run(['bash','-c',script,'test',work,mode],capture_output=True,text=True,timeout=5)
+                self.assertEqual(p.returncode,0,p.stderr)
+                self.assertNotIn('private output',p.stdout+p.stderr)
+                self.assertIn(('AdGuard',*expected),w.status_summary(p.stdout))
+                self.assertEqual((root/'commands').read_text(),'ipv6-verify\n' if mode in ('healthy','failed') else '')
+
     def test_waiting_plain_terminal_keeps_the_number_and_back_on_one_line(self):
         # Exercise the actual numbered prompt on consoles without arrow keys.
         self.command.return_value=report(dict(network(12,'missing'),waiting=True))

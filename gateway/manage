@@ -707,6 +707,14 @@ show() {
         log "Selective DNS configured for $(cat "$D/scope")"
     fi
     check
+    # The general rule check covers IPv4. Report saved IPv6 separately.
+    if has_ag && [[ -f $D/lan.json && ( -e $D/lan6.json || -e $D/ipv6-deferred ) ]]; then
+        if [[ -s $D/lan6.json && ! -L $D/lan6.json ]] && multi_dns ipv6-verify >/dev/null 2>&1; then
+            log 'IPv6 DNS filtering verified over UDP and TCP'
+        else
+            log 'IPv6 filtering unconfirmed. Check AdGuard Home → IPv6 DNS.'
+        fi
+    fi
     if has_ts && [[ -f $C/ts_options.py ]] && command -v python3 >/dev/null; then
         python3 -IB "$C/ts_options.py" report || log 'Cannot read public node preferences.'
     fi
@@ -1655,6 +1663,25 @@ select_restarts() {
     done
 }
 
+# A scoped manager update still checks every app after switching. Reject a
+# pre-existing failure in a service we will not restart before stopping its
+# peers. Isolate the temporary selection from the deployment and rollback.
+check_unchanged_apps() (
+    local installed=$1 changed=$APPS key
+    local -a ids
+    if [[ $installed == both ]]; then installed=adguard+tailscale; fi
+    if [[ $changed == both ]]; then changed=adguard+tailscale; fi
+    IFS=+ read -r -a ids <<< "$installed"
+    APPS=''
+    for key in "${ids[@]}"; do
+        if [[ "+$changed+" != *"+$key+"* ]]; then APPS+="${APPS:++}$key"; fi
+    done
+    [[ -n $APPS ]] || die 'Invalid partial restart plan'
+    if [[ $APPS == adguard+tailscale ]]; then APPS=both; fi
+    parse_apps
+    check
+)
+
 keep_lan_panel() {
     local other=$1 mode=$2 validator=$C
     [[ $TEST == 0 && $other =~ ^rel\.[A-Za-z0-9]+$ && ! -L $D/$other &&
@@ -2250,6 +2277,9 @@ deploy() {
         if has_ts; then ts_before=$(state || true); fi
         if has_ag; then save_ag=yes; fi
         select_restarts "$restart"
+        if [[ $restart != @all && $restart != @none ]]; then
+            check_unchanged_apps "$full_selection"
+        fi
     fi
     # Stage and verify the full release while live apps are still serving.
     # A full disk or a bad package must never trigger a service stop.

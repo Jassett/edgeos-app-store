@@ -577,6 +577,42 @@ class ManagerUpdates(unittest.TestCase):
         self.assertEqual(set(self.data.iterdir()),before)
         self.assertEqual(other.read_text(),'unchanged')
 
+    def test_full_disk_preserves_the_update_result_and_the_previous_status(self):
+        def activate(args,cwd,check):
+            Path(cwd).rename(self.data/'rel.new')
+            self.current.unlink()
+            self.current.symlink_to('rel.new')
+        up.record(True,'previous',up.MANAGER_LOG)
+        old=up.last(up.MANAGER_LOG)
+        with patch.object(up.time,'time',return_value=old['time']+86400), \
+                patch.object(up.sys,'argv',['updates.py','manager-daily']), \
+                patch.object(up.tempfile,'mkstemp',side_effect=OSError(errno.ENOSPC,'full')) as write, \
+                patch.object(up,'get',side_effect=self.fetch),patch.object(up.sp,'run',side_effect=activate) as deploy, \
+                contextlib.redirect_stderr(io.StringIO()) as err,contextlib.redirect_stdout(io.StringIO()):
+            with patch.object(up.shutil,'disk_usage') as space:
+                space.return_value.free=0
+                with self.assertRaisesRegex(SystemExit,'Not enough space'):
+                    up.main()
+                deploy.assert_not_called()
+                space.return_value.free=700*1024**2
+                up.main()
+                up.main()
+            self.assertEqual(self.current.resolve(),self.data/'rel.new')
+            deploy.assert_called_once()
+            self.assertEqual(write.call_count,3)
+            self.assertEqual(err.getvalue().count('Update status could not be saved'),3)
+            self.assertEqual(up.last(up.MANAGER_LOG),old)
+
+    def test_full_disk_slows_unrecorded_retries_until_space_returns(self):
+        with patch.object(up.os,'statvfs') as usage:
+            fs=usage.return_value
+            fs.f_files=50
+            for blocks,inodes,delay in ((0,10,900),(10,0,900),(10,5,60)):
+                fs.f_bavail,fs.f_favail=blocks,inodes
+                self.assertEqual(up.next_delay(),delay)
+            usage.side_effect=OSError('unavailable')
+            self.assertEqual(up.next_delay(),900)
+
     def test_reject_modified_assets_and_external_locations(self):
         with patch.object(up,'get',self.fetch),patch.object(up.sp,'run') as run:
             for field,value in [('browser_download_url','https://example.invalid/installer.zip'),
