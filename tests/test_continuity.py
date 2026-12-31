@@ -217,6 +217,23 @@ class SafeRelease(unittest.TestCase):
             self.replace('local/stopliga.py','worker change')
             self.assertEqual(scope(),'stopliga')
 
+    def test_joint_helper_reload_keeps_dns_only_after_verified_check(self):
+        self.network_installation()
+        self.names.append('ui/panel_access.py')
+        for root,number in ((self.old,'1.8.12'),(self.new,'1.8.13')):
+            (root/'ui/panel_access.py').write_text(root.name)
+            file=root/'versions'
+            file.write_text('UniFi Gateway '+number+' · '+file.read_text().split(' · ',1)[1])
+            up.refresh_manifest(root,self.names)
+        self.replace('lan.py','new watcher')
+        with patch.object(up,'probe_unchanged',return_value=False) as probe:
+            self.assertEqual(up.restart_scope(self.old,self.new,separate_dns=True),'adguard')
+            probe.return_value=True
+            self.assertEqual(up.restart_scope(self.old,self.new,separate_dns=True),'@none')
+            self.assertEqual(up.restart_scope(self.old,self.new),'adguard')
+            self.replace('panel.service','unit change')
+            self.assertEqual(up.restart_scope(self.old,self.new,separate_dns=True),'adguard')
+
     def test_modern_watcher_update_requires_an_unchanged_probe_and_identical_runtime(self):
         for root,number in ((self.old,'1.8.4'),(self.new,'1.8.6')):
             file=root/'versions'

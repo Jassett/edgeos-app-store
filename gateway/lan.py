@@ -83,6 +83,37 @@ def client_set(name):
     return re.fullmatch(r'UBIOS_[A-Za-z0-9_.-]{1,25}',name) is not None
 
 
+def set_type(name):
+    """Consult kernel metadata only. Never list clients or infer access from membership."""
+    if not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]{0,30}',name):
+        return ''
+    try:
+        info=command('ipset','list',name,'-terse')
+    except (OSError,RuntimeError,sp.SubprocessError):
+        return ''
+    if re.findall(r'^Name: (\S+)$',info,re.M)!=[name]:return ''
+    kinds=re.findall(r'^Type: (\S+)$',info,re.M)
+    return kinds[0] if len(kinds)==1 else ''
+
+
+def guard_selector(name,direction,same_address):
+    # A generated set name is not proof of what it matches. In particular a
+    # destination selector could be a port, which changes during redirection.
+    if direction=='src' and client_set(name):return 'client'
+    if direction not in ('src','src,src','dst','src,dst'):return ''
+    if 'dst' in direction and not same_address:return ''
+    kind=set_type(name)
+    if direction=='src' and kind in ('hash:ip','hash:net','hash:mac','bitmap:ip'):
+        return 'client'
+    if direction=='src,src' and kind in ('hash:ip,mac','bitmap:ip,mac'):
+        return 'client'
+    if direction=='dst' and kind in ('hash:ip','hash:net','bitmap:ip'):
+        return 'destination'
+    if direction=='src,dst' and kind in ('hash:ip,ip','hash:net,net'):
+        return 'client'
+    return ''
+
+
 def safe_dns_deny(rule,proto,scope):
     """Prove a deny is disjoint or still enforced for the same UniFi clients.
 
@@ -111,8 +142,14 @@ def safe_dns_deny(rule,proto,scope):
             value=next(fields)
             if option=='-m':
                 if value=='set':
-                    if 'client' in seen or next(fields)!='--match-set':return False
-                    if not client_set(next(fields)) or next(fields)!='src':return False
+                    if next(fields)!='--match-set':return False
+                    kind=guard_selector(next(fields),next(fields),original==target)
+                    if not kind or kind in seen:return False
+                    seen.add(kind)
+                    continue
+                if value=='mac':
+                    if 'client' in seen or next(fields)!='--mac-source':return False
+                    if not re.fullmatch(r'(?:[a-fA-F0-9]{2}:){5}[a-fA-F0-9]{2}',next(fields)):return False
                     seen.add('client')
                     continue
                 if value in ('state','conntrack'):
@@ -163,6 +200,18 @@ def safe_dns_deny(rule,proto,scope):
     return excluded or ('client' in seen and seen.isdisjoint(('-d','ports')))
 
 
+def policy_hint(rule):
+    """Describe the unsupported match without exposing addresses, IDs or set names."""
+    hints=[]
+    for token,label in (('!', 'inverted'),('--match-set','address set'),('--mac-source','MAC'),
+                        ('-s','source'),('-d','destination'),('-i','interface'),
+                        ('--ctstate','connection state'),('--state','state')):
+        if token in rule:hints.append(label)
+    if any(t in rule for t in ('--dport','--dports','--destination-port','--destination-ports')):
+        hints.append('port')
+    return ', '.join(hints) or 'unconditional or unsupported match'
+
+
 def direct_dns_grant(rule,proto):
     # Only spelling aliases of the same unconditional, single-port grant.
     if rule[-2:]!=['-j','ACCEPT'] or rule[:2] not in (['-p',proto],['-p','6' if proto=='tcp' else '17']):
@@ -196,7 +245,7 @@ def privilege(chain,proto,entries=None,*,scope=None):
             continue
         # A RETURN, a goto or a jump to an unknown chain may bypass the grant.
         dev=scope[0] if scope else chain
-        raise ValueError(f'Check the {proto.upper()} DNS deny policy for {dev} · {chain} rule {i}')
+        raise ValueError(f'Check the {proto.upper()} DNS deny policy for {dev} · {chain} rule {i} ({policy_hint(r)})')
     raise ValueError(f'Missing direct DNS allowance · {chain}')
 
 

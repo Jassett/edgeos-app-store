@@ -2,6 +2,7 @@
 import contextlib
 import hashlib
 import io
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -51,6 +52,104 @@ class Access(unittest.TestCase):
         self.assertEqual(panel.encode(self.f,A,"10.73.0.2"),OLD)
         self.assertEqual(panel.encode(self.f,A,"10.73.0.0/24,10.73.10.7"),NEW)
         self.assertEqual(panel.describe(NEW),"10.73.0.0/24, 10.73.10.7")
+
+    def test_teleport_is_only_an_explicit_dashboard_source(self):
+        self.f.teleport = ('tlprt0 10.73.40.1/24',)
+        default = panel.encode(self.f, A, 'local')
+        self.assertNotIn('tlprt', default)
+        self.assertEqual(w.eligible_lans(self.f), [A, B, lan('10.73.20.1/24')])
+        for raw, net in [('10.73.40.3', '10.73.40.3/32'), ('10.73.40.0/24', '10.73.40.0/24'),
+                         ('3', '10.73.40.0/24')]:
+            with self.subTest(raw=raw), patch('builtins.input',return_value=raw):
+                pick = w.panel_prompt(self.f,A,current=default)
+                policy = panel.edit_policy(self.f,A,default,pick)
+                self.assertEqual(policy, default+',teleport@tlprt0@10.73.40.1/24@'+net)
+                self.assertEqual(panel.interfaces(A,policy,'br0')['tlprt0'],[net])
+                self.assertEqual(panel.edit_policy(self.f,A,policy,'local'),default)
+                self.assertIn('Teleport',panel.describe(policy))
+        with self.assertRaises(ValueError):
+            panel.encode(self.f,A,'10.73.40.3')
+
+    def test_teleport_never_uses_an_arbitrary_vpn_interface_or_zone(self):
+        jump = '-A UBIOS_INPUT_USER_HOOK -i tlprt+ -m comment --comment "Teleport VPN" -j UBIOS_VPN_LOCAL_USER'
+        self.assertTrue(panel.tunnel_zone('tlprt0',jump))
+        for bad in (jump.replace('tlprt+','tlpr+'), jump.replace('VPN_LOCAL','WAN_LOCAL'),
+                    jump.replace('VPN_LOCAL','GUEST_LOCAL'), jump.replace('tlprt+','tlprt10'),
+                    jump.replace('-i','! -i'), jump+'\n'+jump, jump.replace('-j','-p tcp -j')):
+            self.assertFalse(panel.tunnel_zone('tlprt0',bad))
+        for dev in ('wgclt1', 'wg0', 'br0', 'wan', 'tlprt+', 'tlprt0.1', 'tlprtBAD'):
+            self.f.teleport = (dev+' 10.73.40.1/24',)
+            self.assertFalse(panel.tunnel_networks(self.f))
+
+    def test_teleport_live_inventory_checks_wireguard_default_routes_and_addresses(self):
+        meta = dict(ifname='tlprt1',addr_info=[dict(family='inet',local='10.73.40.1',prefixlen=24,scope='global')])
+        rules = '-A UBIOS_INPUT_USER_HOOK -i tlprt+ -j UBIOS_LAN_LOCAL_USER'
+        for route, rows, want in [('',[meta],['tlprt1 10.73.40.1/24']),
+                                  ('default dev tlprt1 table 7',[meta],[]),
+                                  ('default nexthop dev br0 nexthop dev tlprt1 weight 2',[meta],[]),
+                                  ('',[dict(meta,addr_info=meta['addr_info']*2)],[]),
+                                  ('',[dict(meta,ifname='wg0')],[])]:
+            with patch.object(panel.sp,'check_output',side_effect=['tlprt1 wg0',rules,route,json.dumps(rows)]):
+                self.assertEqual(panel.detect_teleport(),want)
+        meta['addr_info'][0]['prefixlen']=32
+        routes=[dict(dst='10.73.40.3'),dict(dst='10.73.40.0/24'),dict(dst='10.73.40.4',gateway='10.73.40.1')]
+        with patch.object(panel.sp,'check_output',side_effect=['tlprt1',rules,'',json.dumps([meta]),json.dumps(routes)]):
+            self.f.teleport=tuple(panel.detect_teleport())
+        self.assertEqual(self.f.teleport,('tlprt1 10.73.40.3/32',))
+        self.assertIn('tlprt1',panel.edit_policy(self.f,A,OLD,'10.73.40.3'))
+        with self.assertRaises(ValueError):
+            panel.edit_policy(self.f,A,OLD,'10.73.40.0/24')
+
+    def test_overlapping_tunnels_are_never_available(self):
+        for rows in [('tlprt0 10.73.40.1/24','tlprt1 10.73.40.3/32'),
+                     ('tlprt0 10.73.20.1/24',),('tlprt0 10.73.0.2/32',),
+                     ('tlprt0 10.73.0.1/15',),('tlprt1 203.0.113.1/24',)]:
+            self.f.teleport=rows
+            self.assertFalse(panel.tunnel_networks(self.f))
+
+    def test_teleport_disappearance_keeps_local_panel_and_never_grants_new_device(self):
+        tunnel = 'tlprt0 10.73.40.1/24'
+        self.f.teleport=(tunnel,)
+        policy=panel.edit_policy(self.f,A,OLD,'10.73.40.3')
+        for entry in ['','tlprt2 10.73.40.1/24','tlprt0 10.73.45.1/24',tunnel]:
+            report=REPORT+('UCG_PANEL_TELEPORT='+entry if entry else '')
+            with patch.object(panel.sp,'check_output',return_value=report):
+                self.assertEqual(panel.live_access(A,policy,require_tunnel=False),
+                                 ('br0',policy if entry==tunnel else OLD))
+                if entry!=tunnel:
+                    with self.assertRaises(ValueError):
+                        panel.validate_live(A,policy)
+        for bad in ['10.73.40.1','10.73.40.255','10.73.40.3,10.73.40.4','10.73.40.0/23']:
+            with self.assertRaises(ValueError):
+                panel.edit_policy(self.f,A,OLD,bad)
+
+    def test_teleport_rebind_only_after_the_same_peer_returns(self):
+        tunnel='tlprt0 10.73.40.3/32'
+        self.f.teleport=(tunnel,)
+        with patch('builtins.input',return_value='3'):
+            selected=w.panel_prompt(self.f,A,current=OLD)
+        self.assertEqual(selected,'10.73.40.3/32')
+        policy=panel.edit_policy(self.f,A,OLD,selected)
+        local='LISTEN 0 128 10.73.0.1%br0:13443 0.0.0.0:*\n'
+        up=local+local.replace('br0','tlprt0')
+        stale=up.replace('tlprt0','if54')
+        for listing,record,changed,want in [(up,tunnel,False,0),(stale,tunnel,False,1),
+                                            (local,tunnel,False,1),('',tunnel,False,0),
+                                            (local,tunnel,True,0),(local,'',False,0),
+                                            (stale,'tlprt0 10.73.40.4/32',False,0)]:
+            inventory=REPORT+('UCG_PANEL_TELEPORT='+record if record else '')
+            with self.subTest(listing=listing,record=record), \
+                 patch.object(panel,'read_config',side_effect=[(A,policy,'v1'),(A,policy,'v2' if changed else 'v1')]), \
+                 patch.object(panel.socket,'if_nameindex',return_value=[(55,'tlprt0')]), \
+                 patch.object(panel.sp,'check_output',side_effect=[listing,inventory]), \
+                 patch.object(panel,'restart') as restart:
+                panel.recover_tunnel(13443)
+                self.assertEqual(restart.call_count,want)
+        with patch.object(panel,'read_config',return_value=(A,policy,'v1')), \
+             patch.object(panel.socket,'if_nameindex',return_value=[(1,'lo')]), \
+             patch.object(panel.sp,'check_output') as absent:
+            panel.recover_tunnel(13443)
+            absent.assert_not_called()
 
     def test_nested_lans_and_untrusted_addresses_block_overlap(self):
         for entries in (['10.74.0.1/16','10.74.0.2/24','10.74.130.2/24'],
@@ -186,6 +285,50 @@ class Access(unittest.TestCase):
         for changed in [REPORT.replace("br10","br99"),REPORT.replace("CUSTOM1","GUEST")]:
             with patch.object(panel.sp,"check_output",return_value=changed), self.assertRaises(ValueError):
                 panel.validate_live(A,NEW)
+
+    def test_keep_only_verified_lan_dashboard_during_upgrade(self):
+        with tempfile.TemporaryDirectory() as td, patch.object(panel,'D',Path(td)), \
+                patch.object(panel,'PROC',Path(td)/'proc'), patch.object(panel.time,'monotonic',return_value=10):
+            root = Path(td)
+            proc = panel.PROC/'55'
+            proc.mkdir(parents=True)
+            (root/'current').mkdir()
+            (root/'tls').mkdir()
+            panel.save(A, panel.encode(self.f,A,'local'))
+            for path in ('ports.conf', 'tls/key.pem', 'tls/cert.pem', 'current/ucg-helper'):
+                (root/path).touch()
+            (proc/'exe').symlink_to(root/'current/ucg-helper')
+            (proc/'environ').write_bytes(b'UCG_WEB_PORT=13000\0LISTEN_FDS=3\0')
+            groups = '10.73.0.0/24;10.73.20.0/24;10.73.10.0/24'
+            args = [str(root/'current/ucg-helper'),'panel',f'{A.ip}:13443',groups,
+                    str(root/'tls/cert.pem'),str(root/'tls/key.pem'),'']
+            (proc/'cmdline').write_bytes('\0'.join(args).encode())
+            status = 'MainPID=55\nExecMainStartTimestampMonotonic=5000000\n'
+            sockets = ''.join(f'LISTEN 0 128 {A.ip}%{dev}:13443 0.0.0.0:* users:(("ucg-helper",pid=55,fd={fd}))\n'
+                              for fd,dev in enumerate(('br10','br0','br20'),3))
+            def keep(rows=sockets, cmd=status, elapsed=20, upstream=13000):
+                with patch.object(panel.sp,'check_output',side_effect=[REPORT,cmd,rows]), \
+                        patch.object(panel.time,'time',return_value=(root/'panel.conf').stat().st_ctime+elapsed):
+                    return panel.same_lan_worker(13443,upstream)
+            self.assertTrue(keep())
+            self.assertFalse(keep(cmd='MainPID=0'))
+            self.assertFalse(keep(elapsed=1))
+            self.assertFalse(keep(upstream=13001))
+            for changed in ('',sockets.replace('br20','wan0'),sockets.replace('%br0',''),
+                            sockets.replace('pid=55','pid=555'),sockets+sockets,sockets.replace('13443','1443')):
+                self.assertFalse(keep(changed))
+            (proc/'cmdline').write_bytes('\0'.join(args).replace('10.73.20.0/24','10.73.20.0/23').encode())
+            self.assertFalse(keep())
+
+    def test_never_reuse_teleport_or_unverified_access(self):
+        with patch.object(panel,'read_config',return_value=(A,OLD+',teleport@tlprt0@a@b','digest')), \
+                patch.object(panel.sp,'check_output') as command:
+            self.assertFalse(panel.same_lan_worker(13443,13000))
+            command.assert_not_called()
+        with patch.object(panel,'read_config',return_value=(A,NEW,'digest')), \
+                patch.object(panel.sp,'check_output',return_value=REPORT.replace('br10','br99')):
+            with self.assertRaises(ValueError):
+                panel.same_lan_worker(13443,13000)
 
     def test_atomic_save_and_revert(self):
         with tempfile.TemporaryDirectory() as td, patch.object(panel,"D",Path(td)), \

@@ -48,6 +48,7 @@ class Firewall:
                       LAN:[['-m','set','--match-set','UBIOS_blocked_clients_v6','src','-j','DROP'],
                            ['-m','comment','--comment','test fixture','-j','ACCEPT']]}}
         self.commands=[]
+        self.set_types={}
         self.changes=[]
         self.flows=[]
         self.fail=None
@@ -68,6 +69,10 @@ class Firewall:
         if args==('ip','-j','-6','route','show','table','all'):return json.dumps(self.routes)
         if args==('ss','-H','-6','-lntu'):return '\n'.join(self.sockets)
         if args==('ip6tables','--version'):return self.version
+        if len(args)==4 and args[:2]==('ipset','list') and args[3]=='-terse':
+            if args[2] not in self.set_types:
+                raise RuntimeError('No such set')
+            return f'Name: {args[2]}\nType: {self.set_types[args[2]]}\n'
         assert args[:4]==('ip6tables','-w','3','-t'),args
         table,action,*tail=args[4:]
         listing=self.rules[table]
@@ -516,6 +521,16 @@ class IPv6Policy(unittest.TestCase):
         for condition in ('-p udp --dport 53','-p tcp --dport 1053','-m set --match-set UBIOS_other dst'):
             rules[0]=(guard+' '+condition+' -j DROP').split()
             with self.subTest(condition=condition):self.assertEqual(self.cli('auto'),[])
+        self.assertFalse(self.fw.changes)
+
+    def test_typed_ipv6_quarantine_always_requires_verified_metadata(self):
+        guard='-m set --match-set managed_clients src -m conntrack --ctstate NEW -j DROP'
+        self.fw.rules['filter'][LAN].insert(0,guard.split())
+        self.assertEqual(self.cli('auto'),[])
+        self.fw.set_types['managed_clients']='hash:ip'
+        self.assertEqual(self.cli('auto'),[record()])
+        self.fw.set_types['managed_clients']='bitmap:port'
+        self.assertEqual(self.cli('auto'),[])
         self.assertFalse(self.fw.changes)
 
     def test_scoped_ipv6_blocks_never_override_a_dns_deny(self):

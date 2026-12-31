@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.8.13](https://github.com/jcastro/unifi-app-store/releases/tag/v1.8.13) · 2026-12-31
+
+**AdGuard Home dashboard access and DNS checks**
+
+- In **Change dashboard access**, choose a connected UniFi Teleport client by IPv4 address or select a detected subnet. Teleport stays outside the default LAN selection. Existing dashboard access and DNS settings stay unchanged unless you edit them. [Issue #24](https://github.com/jcastro/unifi-app-store/issues/24)
+- DNS checks recognize additional client blocks by MAC address or verified address set. UniFi keeps enforcing the blocks. If a rule is ambiguous, the error shows its match type without exposing client identifiers. [Issue #23](https://github.com/jcastro/unifi-app-store/issues/23)
+- Compatible updates and manual rollbacks keep existing AdGuard dashboard connections open after verifying the running LAN proxy, permissions and listeners. When only the store changes, the new DNS supervisor can take over verified rules while AdGuard keeps filtering.
+
 ## [1.8.12](https://github.com/jcastro/unifi-app-store/releases/tag/v1.8.12) · 2026-12-30
 
 **AdGuard Home on gateways with multiple networks**

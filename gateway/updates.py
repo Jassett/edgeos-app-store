@@ -474,10 +474,11 @@ def restart_scope(installed, target, *, separate_dns=False):
         if not runtime <= old:
             return '@all'
         affected = changes & runtime
-        # Reload a single helper only on a compatible layout. A migration,
-        # changed unit, proxy binary or simultaneous worker change still
-        # requires the full AdGuard sequence. Keep offline checks conservative.
-        if (separate_dns and app == 'adguard' and affected in ({'lan.py'}, {panel}) and v1[key]==v2[key]):
+        # Both refresh hooks run on upgrade and rollback on recent layouts.
+        # A migration, changed unit, or proxy binary still requires a full restart.
+        helpers = affected in ({'lan.py'}, {panel}) or (
+            affected == {'lan.py', panel} and min(previous, candidate) >= (1,8,12))
+        if separate_dns and app == 'adguard' and helpers and v1[key]==v2[key]:
             if affected == {'lan.py'} and previous >= (1,7,3) and candidate[:2] == (1,7):
                 affected.clear()
             elif previous[:2] == candidate[:2] == (1,8) and probe_unchanged(installed,target):
@@ -809,6 +810,7 @@ TECHNITIUM_BETAS = {
     '0.1.0-beta.3': 'b7e06169727fa31ae9dec86840093e145aeac8c29848c267b047614213994d3a',
     '0.1.0-beta.4': '6a3819c0e858205aba4632ebcfe5bebdab69c4705c156b3fc7cb13c33a8fc7d7',
     '0.1.0-beta.5': '53b5a3952561525ebf6e66e683c5af729c16d238bf8ea6f7ef2781102edf84cf',
+    '0.1.0-beta.6': '1d4d4571009b9f8bb375efd8eb0ec135fbcf3baacc779f31513bc4f6e999eb66',
 }
 
 

@@ -249,6 +249,42 @@ fi
             self.assertEqual(r.returncode==0,expect_ok,r.stdout+r.stderr)
             return (Path(tmp)/'events').read_text().splitlines()
 
+    def test_lan_worker_continuity_requires_verified_policy_in_both_directions(self):
+        events=self.run_manager(r'''
+mkdir -p "$D/rel.next/ui" "$D/tls"
+ln "$C/ucg-helper" "$D/rel.next/ucg-helper"
+echo policy > "$D/panel.conf"
+echo stable > "$C/ui/panel_access.py"
+echo next > "$D/rel.next/ui/panel_access.py"
+touch "$D/tls/panel.service" "$D/tls/panel.socket" "$UNITS/$WEB.service" "$UNITS/$WEB.socket"
+verify_files(){ [[ $pins == pass ]] || die 'Mismatch'; }
+python3(){
+    echo "$3" >> events
+    case "$3" in
+        validate) [[ $validate == pass ]] ;;
+        keep-lan) [[ $keep == pass ]] ;;
+        *) return 1 ;;
+    esac
+}
+pins=pass validate=pass keep=pass
+refresh_panel @none rel.next update
+refresh_panel @none rel.next rollback
+refresh_panel @none rel.next recovery
+pins=fail
+refresh_panel @none rel.next rollback
+pins=pass validate=fail
+refresh_panel @none rel.next rollback
+keep=fail
+refresh_panel @none rel.next update
+keep=pass
+echo changed > "$UNITS/$WEB.socket"
+refresh_panel @none rel.next update
+''')
+        self.assertEqual(events, ['keep-lan','validate','keep-lan'] +
+                         ['restart ucgf-panel.service'] * 2 +
+                         ['validate','restart ucgf-panel.service','keep-lan'] +
+                         ['restart ucgf-panel.service'] * 2)
+
     def test_scoped_update_and_rollback_preserve_the_live_panel_and_configuration(self):
         for plan in ('@none','stopliga','tailscale'):
             with self.subTest(plan=plan):

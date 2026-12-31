@@ -26,6 +26,10 @@ class FirewallTests(unittest.TestCase):
         self.rows=[network(i) for i in range(6)]
         self.live=[(r['dev'],r['addr']) for r in self.rows]
         self.policy={CUSTOM:[ALLOW],INTERNAL:[ALLOW]}
+        # A missing set must fail closed without contacting the host firewall.
+        cmd=patch.object(lan,'command',side_effect=RuntimeError('No such set'))
+        cmd.start()
+        self.addCleanup(cmd.stop)
         for key,value in [('D',root),('FILE',root/'lan.json'),
                           ('available',lambda:self.live),('ipt',self.iptables)]:
             p=patch.object(lan,key,value)
@@ -120,6 +124,50 @@ class FirewallTests(unittest.TestCase):
         for comment in ('"Guest Wi-Fi 2"','"-i br2 -j UBIOS_WAN_LOCAL_USER"','"Cámara · 1"'):
             lines=[lan.tokens(f'-A {lan.HOOK} -i br2 -m comment --comment {comment} -j {CUSTOM}')]
             self.assertEqual(lan.zone('br2',lan.rules('filter',lan.HOOK,lines)),CUSTOM)
+
+    def test_client_selectors_remain_ahead_of_both_grants(self):
+        row=self.rows[0]
+        for kind,flags in [('hash:mac','src'),('hash:ip','src'),('hash:net','src'),
+                           ('bitmap:ip','src'),('hash:ip,mac','src,src'),
+                           ('bitmap:ip,mac','src,src'),('hash:ip,ip','src,dst'),
+                           ('hash:net,net','src,dst')]:
+            with self.subTest(kind=kind),patch.object(lan,'command',return_value=f'Name: group_2\nType: {kind}\n') as cmd:
+                for proto in ('tcp','udp'):
+                    rule=f'-m set --match-set group_2 {flags} -m conntrack --ctstate NEW -j DROP'
+                    entries=[rule.split(),f'-p {proto} --dport 53 -j ACCEPT'.split(),['-j','DROP']]
+                    self.assertEqual(lan.dns_access(row,lan.parse_row(row),1053,proto,entries),3)
+                cmd.assert_called_with('ipset','list','group_2','-terse')
+        mac='-m mac --mac-source 02:00:00:ba:be:12'
+        self.policy[INTERNAL]=[mac+' -j DROP',ALLOW]
+        lan.check_policy(self.rows,1053)
+        with patch.object(lan,'set_type',return_value='hash:ip'):
+            self.policy[INTERNAL]=[mac+' -m set --match-set group_2 dst -j DROP',ALLOW]
+            lan.check_policy(self.rows,1053)
+            changed=dict(row,target='10.93.1.1')
+            with self.assertRaisesRegex(ValueError,'DNS deny'):
+                lan.dns_access(changed,lan.parse_row(changed),1053,'udp')
+
+    def test_unverified_guard_selectors_never_grant_dns_or_leak_details(self):
+        key='test_group_35'
+        for output in ('', 'Name: other\nType: hash:ip\n',f'Name: {key}\nType: bitmap:port\n',
+                       f'Name: {key}\nType: hash:ip,port\n',f'Name: {key}\nType: hash:ip\nType: hash:mac\n'):
+            with self.subTest(output=output),patch.object(lan,'command',return_value=output):
+                self.policy[INTERNAL]=[f'-m set --match-set {key} src -j DROP',ALLOW]
+                with self.assertRaisesRegex(ValueError,'address set') as failure:
+                    lan.check_policy(self.rows[:1],1053)
+                self.assertNotIn(key,str(failure.exception))
+        with patch.object(lan,'command',side_effect=RuntimeError) as cmd:
+            for name in ('-help','..','invalid/key','a'*32):
+                self.assertEqual(lan.set_type(name),'')
+            cmd.assert_not_called()
+            self.assertEqual(lan.set_type(key),'')
+        mac='-m mac --mac-source 02:00:00:ba:be:12'
+        for rule in (mac+' -p tcp --dport 53',mac+' -p udp --dport 1053',
+                     mac+' -m conntrack --ctstate DNAT','! '+mac,mac[:-1]):
+            self.policy[INTERNAL]=[rule+' -j DROP',ALLOW]
+            with self.assertRaisesRegex(ValueError,'MAC') as failure:
+                lan.check_policy(self.rows[:1],1053)
+            self.assertNotIn('02:00:',str(failure.exception))
 
     def test_internal_custom_and_all_six(self):
         self.policy[INTERNAL]=[

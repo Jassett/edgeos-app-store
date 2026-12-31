@@ -571,6 +571,16 @@ def panel_prompt(facts, primary, current='', peer=''):
     for i,a in enumerate(available,1):
         dev = facts.addresses[str(a)][0]
         option(i, f'{a.network} · {dev} · router {a.ip}', digits=len(str(len(available))))
+    tunnels = panel_access.tunnel_networks(facts) if current else []
+    if tunnels:
+        note('Teleport · HTTPS only. Select a listed entry or enter a client IP.',tone='accent')
+        for dev,a in tunnels:
+            available.append(a)
+            label = str(a.ip) if a.network.prefixlen == 32 else str(a.network)
+            option(len(available), f'{label} · {dev} · Teleport')
+        note('A single IP grants only that address. Your current LAN access is kept if you select only Teleport.',tone='muted')
+    elif current:
+        note('For Teleport, connect first and reopen this menu.',tone='muted')
     print()
     note('Enter network numbers or IP addresses separated by commas.')
     if current:
@@ -598,11 +608,14 @@ def panel_prompt(facts, primary, current='', peer=''):
             if not current and not any(ip.IPv4Address(peer) in n for n in selected):
                 raise ValueError(f'Include your device ({peer}) or its network to verify the initial installation')
             sources = ','.join(str(n) for n in selected)
-            policy = panel_access.encode(facts,primary,sources)
+            policy = (panel_access.edit_policy(facts,primary,current,sources) if current
+                      else panel_access.encode(facts,primary,sources))
         except ValueError as exc:
             note(str(exc) + '. Try again or press Ctrl+C to cancel.',tone='gold')
             continue
         note('Selected access · ' + panel_access.describe(policy),tone='green')
+        if panel_access.SUFFIX in policy:
+            note('UniFi must allow HTTPS to the gateway. A Teleport IP can be reassigned.',tone='gold')
         if any(n.prefixlen < 32 for n in selected):
             note('Current and future devices on these networks can reach the sign-in page.',tone='gold')
         return sources
@@ -615,8 +628,8 @@ def change_panel(ssh,facts):
     sources = panel_prompt(facts,primary,current=old)
     if sources is None:
         return resume_menu()
-    policy = panel_access.encode(facts,primary,sources)
-    if set(policy.split(',')) == set(old.split(',')):
+    policy = panel_access.edit_policy(facts,primary,old,sources)
+    if panel_access.SUFFIX not in policy and set(policy.split(',')) == set(old.split(',')):
         note('The dashboard already allows these sources.')
         return
     note('This replaces the current list. Omitted IPs will lose dashboard access.',tone='gold')

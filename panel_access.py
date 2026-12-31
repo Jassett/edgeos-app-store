@@ -4,21 +4,136 @@ from __future__ import annotations
 import array
 import hashlib
 import ipaddress as ip
+import json
 import os
 from pathlib import Path
 import re
 import select
+import shlex
 import socket
 import subprocess as sp
 import sys
 import tempfile
 import time
 
-from compat import lan, source, unique_interfaces, valid_choice
+from compat import PRIVATE, lan, source, unique_interfaces, valid_choice
 
 D = Path('/data/ucg-fiber')
+PROC = Path('/proc')
 UNIT = 'ucgf-panel.service'
 GUEST = 'UBIOS_GUEST_LOCAL_USER'
+TELEPORT = re.compile(r'(?:tlprt|teleport)[0-9]{0,7}')
+SUFFIX = ',teleport@'
+
+
+def tunnel_zone(dev, rules):
+    """Require one unambiguous UniFi binding for this WireGuard interface."""
+    zones = []
+    for line in rules.splitlines():
+        rule = shlex.split(line)
+        if rule[:2] != ['-A', 'UBIOS_INPUT_USER_HOOK']:
+            continue
+        fields = rule[2:]
+        if fields[:1] != ['-i'] or len(fields) < 4:
+            return False
+        match = fields[1]
+        if not (dev.startswith(match[:-1]) if match.endswith('+') else match == dev):
+            continue
+        if fields[2:5] == ['-m', 'comment', '--comment']:
+            fields = fields[:2] + fields[6:]
+        if match not in (dev, 'tlprt+', 'teleport+') or fields[2:3] != ['-j'] or len(fields) != 4:
+            return False
+        zones.append(fields[3])
+    return len(zones) == 1 and bool(re.fullmatch(r'UBIOS_(?:LAN|VPN|CUSTOM[0-9]+)_LOCAL_USER', zones[0]))
+
+
+def detect_teleport():
+    """Read only live tunnel addresses. Never infer a whole pool from a single peer."""
+    def read(*args):
+        return sp.check_output(args, text=True, timeout=3, stderr=sp.DEVNULL)
+
+    devices = {d for d in read('wg', 'show', 'interfaces').split() if TELEPORT.fullmatch(d)}
+    if not devices:
+        return []
+    hooks = read('iptables', '-w', '2', '-S', 'UBIOS_INPUT_USER_HOOK')
+    routes = read('ip', '-4', '-o', 'route', 'show', 'table', 'all', 'exact', '0.0.0.0/0')
+    wan = set(re.findall(r'\bdev\s+([^@\s]+)', routes))
+    result = []
+    for item in json.loads(read('ip', '-j', '-4', 'addr', 'show', 'up')):
+        dev = item['ifname']
+        if dev not in devices or dev in wan or not tunnel_zone(dev, hooks):
+            continue
+        records = [a for a in item['addr_info'] if a['family'] == 'inet' and a['scope'] == 'global']
+        if len(records) != 1:
+            continue
+        addr = ip.IPv4Interface(f"{records[0]['local']}/{records[0]['prefixlen']}")
+        if 16 <= addr.network.prefixlen <= 30:
+            result.append(f'{dev} {lan(str(addr))}')
+        elif addr.network.prefixlen == 32:
+            # Only individual, directly routed peers qualify on point-to-point links.
+            paths = read('ip', '-j', '-4', 'route', 'show', 'dev', dev, 'scope', 'link')
+            for path in json.loads(paths):
+                if 'gateway' in path or path.get('type', 'unicast') != 'unicast':
+                    continue
+                peer = ip.IPv4Interface(path['dst'])
+                if peer.network.prefixlen == 32 and peer.ip != addr.ip:
+                    result.append(f'{dev} {peer}')
+    return result
+
+
+def tunnel_networks(facts):
+    """Keep ambiguous tunnels out of the picker and out of the socket list."""
+    local = [lan(a).network for a in facts.addresses]
+    rows = []
+    for line in facts.teleport:
+        dev, _, value = line.partition(' ')
+        if not TELEPORT.fullmatch(dev) or dev in facts.zones:
+            continue
+        try:
+            addr = ip.IPv4Interface(value)
+            if addr.network.prefixlen != 32:
+                addr = lan(value)
+        except ValueError:
+            continue
+        if (value == str(addr) and addr.network.prefixlen >= 16 and
+                any(addr.network.subnet_of(n) for n in PRIVATE)):
+            rows.append((dev, addr))
+    if len(rows) > 64:
+        return []
+    return [(dev, a) for dev, a in rows if not any(a.network.overlaps(n) for n in local)
+            and sum(a.network.overlaps(b.network) for _, b in rows) == 1]
+
+
+def tunnel_source(net, addr):
+    if addr.network.prefixlen == 32:
+        if ip.IPv4Network(net) != addr.network:
+            raise ValueError('Choose the exact Teleport client address')
+        return str(addr.network)
+    return source(net, addr)
+
+
+def edit_policy(facts, primary, current, values):
+    """An explicit Teleport choice adds one source and retains local access."""
+    if values == 'local':
+        return encode(facts, primary, values)
+    local = []
+    extra = ''
+    tunnels = tunnel_networks(facts)
+    for value in values.split(','):
+        net = ip.IPv4Network(value)
+        match = next(((dev, addr) for dev, addr in tunnels if net.subnet_of(addr.network)), None)
+        if not match:
+            local.append(value)
+            continue
+        if extra:
+            raise ValueError('Choose a single Teleport IP or subnet')
+        dev, addr = match
+        extra = f'{SUFFIX}{dev}@{addr}@{tunnel_source(net, addr)}'
+    base = encode(facts, primary, ','.join(local)) if local else current.partition(SUFFIX)[0]
+    if extra:
+        check_local(facts, primary, base)
+        interfaces(primary, base + extra, facts.addresses[str(primary)][0])
+    return base + extra
 
 
 def available(facts, *, include_guest=False):
@@ -63,7 +178,10 @@ def selection(raw, networks):
         candidates = [a for a in networks if n.subnet_of(a.network)]
         if len(candidates) != 1:
             raise ValueError(f'{item} does not belong to an available management LAN')
-        source(str(n), candidates[0])
+        if candidates[0].network.prefixlen == 32:
+            tunnel_source(n, candidates[0])
+        else:
+            source(str(n), candidates[0])
         if any(prev.overlaps(n) for prev in result):
             raise ValueError(f'{item} is already included or overlaps another selection')
         result.append(n)
@@ -104,7 +222,11 @@ def origins(policy):
 
 
 def describe(policy):
-    return ', '.join(n.removesuffix('/32') for n in origins(policy).split(','))
+    base, _, extra = policy.partition(SUFFIX)
+    text = ', '.join(n.removesuffix('/32') for n in origins(base).split(','))
+    if extra:
+        text += ' + Teleport ' + extra.split('@')[-1].removesuffix('/32')
+    return text
 
 
 def read_config():
@@ -116,14 +238,57 @@ def read_config():
     return lan(addr), policy, hashlib.sha256(raw).hexdigest()
 
 
-def validate_live(primary, policy):
-    from compat import Facts
-    raw = sp.check_output([str(D/'current/manage'), 'panel-inventory'], text=True, timeout=12)
-    facts = Facts.parse(raw)
+def check_local(facts, primary, policy):
     values = 'local' if policy.startswith('local,') else origins(policy)
     if encode(facts, primary, values) != policy:
         raise ValueError('Networks have changed. Review dashboard access in the menu.')
     return facts.addresses[str(primary)][0]
+
+
+def live_access(primary, policy, *, require_tunnel):
+    from compat import Facts
+    raw = sp.check_output([str(D/'current/manage'), 'panel-inventory'], text=True, timeout=12)
+    facts = Facts.parse(raw)
+    base, sep, extra = policy.partition(SUFFIX)
+    dev = check_local(facts, primary, base)
+    if sep:
+        tunnel, addr, net = extra.split('@')
+        if (tunnel, ip.IPv4Interface(addr)) not in tunnel_networks(facts):
+            if require_tunnel:
+                raise ValueError('Teleport is unavailable or has changed. Reconnect and select it again.')
+            # A disconnected VPN must not prevent the LAN panel from starting.
+            return dev, base
+        if edit_policy(facts, primary, base, net) != policy:
+            raise ValueError('Invalid Teleport dashboard selection')
+    return dev, policy
+
+
+def validate_live(primary, policy):
+    return live_access(primary, policy, require_tunnel=True)[0]
+
+
+def recover_tunnel(port):
+    """Rebind just the HTTPS worker when UniFi recreates a selected interface."""
+    primary, policy, digest = read_config()
+    extra = policy.partition(SUFFIX)[2]
+    if not extra or not 1024 <= port <= 65535:
+        return
+    dev = extra.split('@', 1)[0]
+    if not TELEPORT.fullmatch(dev):
+        raise ValueError('Invalid Teleport device')
+    if dev not in dict(socket.if_nameindex()).values():
+        return
+    bound = sp.check_output(['ss', '-H', '-4', '-ltn'], text=True, timeout=4)
+    endpoints = {parts[3] for row in bound.splitlines()
+                 if len(parts := row.split()) >= 5 and parts[0] == 'LISTEN'}
+    if f'{primary.ip}%{dev}:{port}' in endpoints:
+        return
+    # Never restart to compensate for a missing or reassigned peer, an
+    # ambiguous hook, a changed LAN policy, or an unexpected socket format.
+    local, verified = live_access(primary, policy, require_tunnel=False)
+    if (verified == policy and f'{primary.ip}%{local}:{port}' in endpoints
+            and read_config()[2] == digest):
+        restart()
 
 
 def save(primary, policy):
@@ -164,12 +329,19 @@ def change(digest, policy):
     primary, old, current = read_config()
     if current != digest:
         raise ValueError('Access changed while the menu was open. Select again.')
-    validate_live(primary, policy)
-    if old == policy:
+    dev = validate_live(primary, policy)
+    if old == policy and SUFFIX not in policy:
         return
     try:
         save(primary, policy)
         restart()
+        if SUFFIX in policy:
+            validate_live(primary, policy)
+            pid = sp.check_output(['systemctl', 'show', '-p', 'MainPID', '--value', UNIT],
+                                  text=True, timeout=5).strip()
+            args = Path('/proc', pid, 'cmdline').read_bytes().split(b'\0')
+            if len(args) < 4 or args[1] != b'panel' or len(args[3].split(b';')) != len(interfaces(primary, policy, dev)):
+                raise ValueError('Teleport listener did not start')
     except (Exception, KeyboardInterrupt):
         save(primary, old)
         print('Previous dashboard settings restored.', file=sys.stderr)
@@ -179,6 +351,7 @@ def change(digest, policy):
 
 def interfaces(primary, policy, dev):
     groups = {dev: []}
+    policy, sep, extra = policy.partition(SUFFIX)
     for record in policy.removeprefix('local,').split(','):
         if '@' in record:
             device, addr, net = record.split('@')
@@ -187,6 +360,11 @@ def interfaces(primary, policy, dev):
         else:
             device, addr, net = dev, str(primary), record
         groups.setdefault(device, []).append(source(net, lan(addr)))
+    if sep:
+        device, addr, net = extra.split('@')
+        if not TELEPORT.fullmatch(device) or device in groups:
+            raise ValueError('Invalid Teleport device')
+        groups[device] = [tunnel_source(net, ip.IPv4Interface(addr))]
     if len(groups) > 16:
         raise ValueError('Too many dashboard interfaces')
     return groups
@@ -212,7 +390,11 @@ def additional_listeners(groups, address):
 
 def prepare(dev, port):
     primary, policy, _ = read_config()
-    if validate_live(primary, policy) != dev:
+    if SUFFIX in policy:
+        bound, policy = live_access(primary, policy, require_tunnel=False)
+    else:
+        bound = validate_live(primary, policy)
+    if bound != dev:
         raise ValueError('Management interface changed')
     if not 1024 <= port <= 65535:
         raise ValueError('Invalid dashboard port')
@@ -251,6 +433,9 @@ def prepare(dev, port):
 def listeners(primary, policy, dev, address):
     """Match by bound device, never by the order of the stored descriptors."""
     groups = interfaces(primary, policy, dev)
+    if SUFFIX in policy and os.environ.get('LISTEN_FDS') == str(len(groups) - 1):
+        # ExecStartPre skipped an absent tunnel. Every local descriptor must still match.
+        groups = interfaces(primary, policy.partition(SUFFIX)[0], dev)
     if os.environ.get('LISTEN_FDS') != str(len(groups)):
         raise ValueError('Missing or unexpected dashboard listeners')
     sockets = []
@@ -264,6 +449,59 @@ def listeners(primary, policy, dev, address):
             raise ValueError('Unexpected dashboard socket or interface')
         sources.append(','.join(groups.pop(device)) or '-')
     return sockets, ';'.join(sources)
+
+
+def same_lan_worker(port, upstream):
+    """Keep an unchanged LAN proxy only when the running process and sockets agree."""
+    primary, policy, digest = read_config()
+    if SUFFIX in policy or not all(1024 <= p <= 65535 for p in (port, upstream)):
+        return False
+    dev = validate_live(primary, policy)
+    groups = interfaces(primary, policy, dev)
+    status = sp.check_output(['systemctl', 'show', '-p', 'MainPID', '-p',
+                              'ExecMainStartTimestampMonotonic', UNIT], text=True, timeout=5)
+    props = dict(line.split('=', 1) for line in status.splitlines())
+    pid = props.get('MainPID', '')
+    if not pid.isdecimal() or int(pid) <= 1:
+        return False
+    started = int(props.get('ExecMainStartTimestampMonotonic', '0')) / 1_000_000
+    now = time.monotonic()
+    if not 0 < started <= now:
+        return False
+    # A config or certificate written since startup might require a rebind.
+    cutoff = time.time() - (now - started) - 1
+    for path in ('panel.conf', 'ports.conf', 'tls/key.pem', 'tls/cert.pem'):
+        f = D/path
+        if f.is_symlink() or not f.is_file() or f.stat().st_ctime >= cutoff:
+            return False
+    proc = PROC/pid
+    helper = D/'current/ucg-helper'
+    if not (proc/'exe').samefile(helper):
+        return False
+    args = (proc/'cmdline').read_bytes().decode('ascii').split('\0')
+    if (len(args) != 7 or args[:3] != [str(helper), 'panel', f'{primary.ip}:{port}'] or
+            args[4:] != [str(D/'tls/cert.pem'), str(D/'tls/key.pem'), '']):
+        return False
+    # systemd hands off the primary socket first, then secondary sockets in
+    # arbitrary order. Preserve the ACL grouping for each individual listener.
+    expected = [','.join(sources) or '-' for sources in groups.values()]
+    actual = args[3].split(';')
+    if actual[0] != expected[0] or sorted(actual[1:]) != sorted(expected[1:]):
+        return False
+    env = (proc/'environ').read_bytes().split(b'\0')
+    if f'UCG_WEB_PORT={upstream}'.encode() not in env or f'LISTEN_FDS={len(groups)}'.encode() not in env:
+        return False
+    rows = sp.check_output(['ss', '-H', '-4', '-ltnp'], text=True, timeout=4)
+    bound = []
+    for row in rows.splitlines():
+        if f'pid={pid},fd=' in row:
+            parts = row.split()
+            if len(parts) < 5 or parts[0] != 'LISTEN':
+                return False
+            bound.append(parts[3])
+    required = [f'{primary.ip}%{device}:{port}' for device in groups]
+    return (sorted(bound) == sorted(required) and read_config()[2] == digest and
+            (proc/'exe').samefile(helper))
 
 
 def serve(endpoint, dev, cert, key):
@@ -286,10 +524,18 @@ if __name__ == '__main__':
         action, *args = sys.argv[1:]
         if action == 'serve':
             serve(*args)
+        elif action == 'teleport':
+            for record in detect_teleport():
+                print('UCG_PANEL_TELEPORT=' + record)
         elif action == 'check':
             prepare(args[0], int(args[1]))
         elif action == 'validate':
-            validate_live(*read_config()[:2])
+            live_access(*read_config()[:2], require_tunnel=False)
+        elif action == 'keep-lan':
+            if not same_lan_worker(int(args[0]), int(args[1])):
+                sys.exit(1)
+        elif action == 'recover-tunnel':
+            recover_tunnel(int(args[0]))
         elif action == 'ready':
             wait_ready()
         elif action == 'set':

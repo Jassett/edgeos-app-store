@@ -59,6 +59,14 @@ Open **AdGuard Home → Change dashboard access**. Enter a network number, an IP
 
 Keep a management device on the list. Reserve its IP and test from both allowed and excluded devices. Dashboard access does not change DNS filtering.
 
+### Teleport
+
+Connect through WiFiman first, then reopen **Change dashboard access**. Enter the client's tunnel IPv4 address to allow just that IP. Selecting a subnet instead includes all clients in that range. Addresses can be reassigned. Choosing only Teleport keeps your current LAN permissions. Use the same HTTPS URL as on the LAN.
+
+The store checks the live tunnel and leaves UniFi's firewall in control. It never creates a VPN or adds Teleport to DNS filtering. On gateways that expose one client address, select that IP instead of the entire VPN subnet.
+
+Local access remains available while disconnected. If UniFi recreates the same tunnel, the five-minute recovery check can restore access. To reconnect sooner, or if the address changes, reselect the client. To remove VPN access, select only local entries. Do this before rolling back to a version without Teleport support.
+
 ![Dashboard access](screenshots/access.png)
 
 ## Try a beta
@@ -78,7 +86,7 @@ Open `unifistore` and choose **Preferences → Automatic updates**. Select **Ena
 - **Off** keeps manual updates available. DNS filtering, AdGuard list refreshes, StopLiga policy checks and offline recovery keep working.
 - **Manual update** — Choose **Maintenance → Check for store updates → Update**. For AdGuard Home, Tailscale or NetBird, choose the app and select **Check for updates**.
 
-The installer verifies the package before stopping services. Changes to the menu alone keep apps running. An app restart may briefly interrupt service. UniFi can answer DNS queries without filtering while AdGuard restarts. Check DNS, the dashboard, Tailscale and Site Manager afterward.
+The installer verifies the package before stopping services. Menu changes keep apps running. Compatible updates also keep the LAN dashboard open when its process, access rules and listeners still match. If verification fails or a Teleport rule is present, the dashboard may restart. On compatible store updates, the DNS supervisor reuses verified rules while AdGuard keeps filtering. A failed start, a full restart or a rollback can briefly return DNS to UniFi without filtering. Check DNS, the dashboard, Tailscale and Site Manager afterward.
 
 A manual rollback turns automatic updates off for everything so the rejected version stays uninstalled. Re-enable them when ready.
 

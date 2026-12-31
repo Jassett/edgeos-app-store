@@ -138,6 +138,16 @@ panel_access.serve('10.73.0.1:13443','br0',sys.argv[1]+'/cert',sys.argv[1]+'/key
         test('local,'+','.join(f'br{i}@10.73.{i}.1/24@10.73.{i}.0/24' for i in (0,10,20)),
              {(0,2),(0,3),(0,4),(10,2),(10,3),(20,2)})
         print('30 HTTPS checks passed')
+        ip('link','set','br20','down')
+        ip('link','set','br20','name','tlprt0')
+        ip('link','set','tlprt0','up')
+        local='10.73.0.2/32'
+        opt_in=local+',teleport@tlprt0@10.73.20.1/24@'
+        test(opt_in+'10.73.20.2/32',{(0,2),(20,2)})
+        test(opt_in+'10.73.20.3/32',{(0,2)})
+        test(opt_in+'10.73.20.0/24',{(0,2),(20,2)})
+        test(local,{(0,2)})
+        print('24 extra HTTPS checks passed for tunnel access and removal')
 
 
 if __name__ == '__main__':
