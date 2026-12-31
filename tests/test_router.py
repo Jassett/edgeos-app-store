@@ -423,6 +423,22 @@ class Native(unittest.TestCase):
              patch.object(sys,'platform','linux'),patch.object(ucg,'linux_bcrypt',return_value='OK') as encrypt:
             self.assertEqual(ucg.credentials(False),'OK')
             encrypt.assert_called_once_with('random-local-password')
+    def test_adguard_password_never_falls_back_to_echo(self):
+        import warnings
+        for fail_at in (1,2):
+            for failure in ('echo','eof'):
+                def read(prompt):
+                    if ask.call_count==fail_at:
+                        if failure=='eof':raise EOFError
+                        warnings.warn('fixture warning',ucg.getpass.GetPassWarning)
+                        self.fail('Password would be read with echo enabled')
+                    return 'private-fixture'
+                with self.subTest(fail_at=fail_at,failure=failure),patch.object(sys.stdin,'isatty',return_value=True), \
+                        patch.object(ucg.getpass,'getpass',side_effect=read) as ask,patch.object(sp,'run') as command:
+                    with self.assertRaisesRegex(ValueError,'hidden input' if failure=='echo' else 'canceled') as error:
+                        ucg.credentials(False)
+                    self.assertNotIn('private-fixture',str(error.exception))
+                    command.assert_not_called()
     def test_cancel_native(self):
         before=facts();before.existing=False
         with tempfile.TemporaryDirectory() as d,patch.object(router,'D',Path(d)/'state'), \

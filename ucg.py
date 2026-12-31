@@ -162,11 +162,19 @@ def credentials(trial, temporary=None):
     else:
         if not sys.stdin.isatty():
             raise ValueError("Open an interactive terminal to choose the AdGuard password")
-        pw = getpass.getpass("New AdGuard Home password for admin (12–72 bytes) · ")
-        if not 12 <= len(pw.encode()) <= 72 or any(c in pw for c in '\r\n\0'):
-            raise ValueError("Invalid password")
-        if pw != getpass.getpass("Repeat password · "):
-            raise ValueError("Passwords do not match")
+        import warnings
+        with warnings.catch_warnings():
+            warnings.simplefilter('error',getpass.GetPassWarning)
+            try:
+                pw = getpass.getpass("New AdGuard Home password for admin (12–72 bytes) · ")
+                if not 12 <= len(pw.encode()) <= 72 or any(c in pw for c in '\r\n\0'):
+                    raise ValueError("Invalid password")
+                if pw != getpass.getpass("Repeat password · "):
+                    raise ValueError("Passwords do not match")
+            except getpass.GetPassWarning:
+                raise ValueError("Use a private terminal with hidden input for the password.") from None
+            except EOFError:
+                raise ValueError("Password entry canceled.") from None
     if not os.path.isfile(tool):
         if sys.platform.startswith("linux"):return linux_bcrypt(pw)
         raise ValueError("Missing htpasswd on this computer (apache2-utils on Debian)")
