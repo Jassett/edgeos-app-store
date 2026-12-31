@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 import unittest
 from unittest.mock import patch, Mock
@@ -239,6 +240,58 @@ class Access(unittest.TestCase):
             confirm.assert_called_once_with('Apply',safe_default=True)
             apply.assert_not_called()
         self.assertIn('This also removes Teleport dashboard access.',self.out.getvalue())
+
+    def test_dashboard_pages_keep_network_and_teleport_numbers(self):
+        extra=''.join(f'UCG_LAN=br{i} 10.73.{i}.1/24\nUCG_ZONE=br{i} UBIOS_LAN_LOCAL_USER\n'
+                      for i in range(31,45))
+        many=Facts.parse(REPORT+extra+'UCG_PANEL_TELEPORT=tlprt0 10.73.90.3/32\n')
+        saved=panel.encode(self.f,A,'local')
+        for height in (16,12):
+            screens=[]
+            def answer(prompt):
+                view=self.out.getvalue().split('\033[J')[-1]
+                self.assertLessEqual(len(view.splitlines()),height-3)
+                page,total=map(int,re.search(r'(\d+)/(\d+)  n Next  p Previous',view).groups())
+                if len(screens)<total:
+                    self.assertEqual(page,len(screens)+1)
+                    screens.append(view)
+                    if page<total:return 'n'
+                self.assertEqual(view,screens[page-1])
+                return 'p' if page>1 else '1,16,17'
+            with self.subTest(height=height),patch.object(w.selector,'reserved_rows',2), \
+                    patch.object(w.selector,'terminal_size',return_value=os.terminal_size((54,height))), \
+                    patch('builtins.input',side_effect=answer):
+                self.assertEqual(w.panel_prompt(many,A,current=saved),
+                                 '10.73.0.0/24,10.73.44.0/24,10.73.90.3/32')
+                self.assertGreater(len(screens),1)
+                self.assertIn('Saved HTTPS access',screens[0])
+                self.assertIn('17  10.73.90.3 · tlprt0 · Teleport',screens[-1])
+                numbers=re.findall(r'^ +(\d+) +10\.73\.', ''.join(screens),re.MULTILINE)
+                self.assertEqual(list(map(int,numbers)),list(range(1,18)))
+
+    def test_short_dashboard_review_pages_restore_cancel(self):
+        extra=''.join(f'UCG_LAN=br{i} 10.73.{i}.1/24\nUCG_ZONE=br{i} UBIOS_LAN_LOCAL_USER\n'
+                      for i in range(31,44))
+        many=Facts.parse(REPORT+extra+'UCG_PANEL_TELEPORT=tlprt0 10.73.90.3/32\n')
+        saved=panel.edit_policy(many,A,OLD,'10.73.90.3')
+        views=[]
+        commands=iter(['DOWN','n','p',''])
+        def command(fd,cap):
+            views.append(self.out.getvalue().split('\033[J')[-1])
+            return next(commands)
+        with patch.object(w.selector,'reserved_rows',2),patch.object(w.selector,'read_command',side_effect=command), \
+             patch.object(w.selector,'terminal_size',return_value=os.terminal_size((54,12))), \
+             patch.object(w.selector,'keyboard',return_value=contextlib.nullcontext(3)), \
+             patch.object(w,'read_panel_file',return_value=f'{A} {saved}\n'.encode()), \
+             patch('builtins.input',return_value='all'),patch.object(ucg,'execute') as apply:
+            w.change_panel([],many)
+            apply.assert_not_called()
+        self.assertIn('This also removes Teleport dashboard access.',views[0])
+        self.assertIn('› Apply',views[1])
+        self.assertIn('› Cancel',views[2])
+        self.assertEqual(views[0],views[3])
+        for a in panel.local_networks(many):
+            self.assertIn(str(a.network),views[0]+views[2])
 
     def test_saved_local_access_does_not_follow_new_lans(self):
         policy=panel.encode(self.f,A,'local')

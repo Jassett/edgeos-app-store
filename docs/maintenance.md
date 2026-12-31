@@ -63,6 +63,8 @@ Keep the selection unchanged to [check DHCP](installation.md#check-dns-before-ch
 
 Open **AdGuard Home → Change dashboard access**. **Saved HTTPS access** lists the approved networks and devices. Enter a network number, an IPv4 address or `?` to list devices. Combine entries with commas, such as `1,E3`.
 
+When a list spans several screens, type `n` or `p` and press Enter to move between pages. Network numbers stay the same across pages. You can combine numbers from different pages in one entry. Paging through the confirmation returns the selection to **Cancel**.
+
 Use `all` to allow the eligible LANs listed at confirmation, including guests where UniFi permits. New VLANs are not added automatically. To include one, review the complete list again before choosing **Apply**.
 
 Keep a management device on the list. Reserve its IP and test from both allowed and excluded devices. Dashboard access does not change DNS filtering.

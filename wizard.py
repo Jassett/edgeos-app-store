@@ -222,10 +222,11 @@ def next_page():
         print(f'\033[{selector.reserved_rows+1};1H\033[J',end='',flush=True)
 
 
-def actions(primary, secondary='Cancel', *, safe_default=False, danger=False):
+def actions(primary, secondary='Cancel', *, safe_default=False, danger=False, review=None):
     """Choose one of two visible actions. Plain terminals use explicit numbers."""
     with selector.keyboard() as fd:
         if fd is None:
+            if review:review(None)
             if secondary is None:
                 input('  '+primary+' [Enter] > ')
                 return True
@@ -240,8 +241,10 @@ def actions(primary, secondary='Cancel', *, safe_default=False, danger=False):
         print()
         active=1 if secondary and (safe_default or danger) else 0
         labels=(primary,secondary) if secondary else (primary,)
-        previous=0
+        previous=page=0
         while True:
+            if review and not previous:
+                review(page)
             if previous:
                 print(f'\r\033[{previous}A\033[J',end='')
             buttons=[]
@@ -260,8 +263,13 @@ def actions(primary, secondary='Cancel', *, safe_default=False, danger=False):
             print(ink(selector.fit(hint,width()),'muted'),end='',flush=True)
             command=selector.read_command(fd,8)
             if command=='RESIZE':
+                if review:active=1
                 previous=0
                 print()
+            elif review and command in ('n','p'):
+                page+=1 if command=='n' else -1
+                previous=0
+                active=1
             elif command in ('UP','DOWN','TAB') and secondary:
                 active=1-active
             elif command in ('q','quit','ESC',''):
@@ -376,7 +384,7 @@ def show_platform(facts):
         note(label,tone='muted')
 
 
-def option(i, label, active=False, digits=1, *, danger=False):
+def _option(i, label, active=False, digits=1, *, danger=False):
     number = str(i).rjust(digits)
     code = ink(' '+number+' ','band' if active else 'accent')
     style = 'title' if active else 'plain'
@@ -386,7 +394,11 @@ def option(i, label, active=False, digits=1, *, danger=False):
     prefix = '  '+code+' '
     rows = textwrap.wrap(label, width()-digits-5, break_on_hyphens=False, break_long_words=False)
     for n,row in enumerate(rows):
-        print((prefix if not n else ' '*(digits+5))+ink(row,style))
+        yield (prefix if not n else ' '*(digits+5))+ink(row,style)
+
+
+def option(i, label, active=False, digits=1, *, danger=False):
+    for row in _option(i,label,active,digits,danger=danger):print(row)
 
 
 def stage(number, label):
@@ -544,7 +556,34 @@ def describe(facts,available):
         zone=facts.zones[dev].split('_')[1]
         option(n,f'{a.network} · router {a.ip} · {dev} · {zone}',digits=len(str(len(available))))
 
-def panel_prompt(facts, primary, current='', peer=''):
+def panel_pages(options,hints,*,review=False,spacer=False):
+    """Keep option numbers global and avoid splitting wrapped network labels."""
+    groups=[list(_text(text,tone=tone)) for text,tone in hints]
+    fields=[list(_option(i,label,digits=digits)) for i,(label,digits) in enumerate(options,1)]
+    height=selector.viewport().lines
+    if sum(map(len,groups+fields))+(3 if review else 1+spacer)<=height:
+        return []
+    if review:
+        # Keep the first line of the selection alongside the warnings.
+        first,*more=groups.pop(0)
+        groups.insert(0,[first])
+        fields=[[line] for line in more]
+    room=max(1,height-(3 if review else 2))
+    pages=[[]]
+    for group in groups+fields:
+        for i in range(0,len(group),room):
+            part=group[i:i+room]
+            if len(pages[-1])+len(part)>room:pages.append([])
+            pages[-1].extend(part)
+    # Use free space above the saved access list for the first numbered options.
+    count=sum(map(len,groups))
+    if count<room:
+        start=1 if review else 0
+        pages[0]=pages[0][:start]+pages[0][count:]+pages[0][start:count]
+    return pages
+
+
+def panel_prompt(facts, primary, current='', peer='', *, review=note):
     available = panel_access.available(facts)
     if primary not in available:
         raise ValueError('Check the management LAN. It must be active and outside the guest zone.')
@@ -566,32 +605,54 @@ def panel_prompt(facts, primary, current='', peer=''):
                 continue
             clients[addr] = dev
     codes = {f'E{i}':str(addr) for i,addr in enumerate(sorted(clients),1)}
-    for i,a in enumerate(available,1):
-        dev = facts.addresses[str(a)][0]
-        option(i, f'{a.network} · {dev} · router {a.ip}', digits=len(str(len(available))))
+    digits=len(str(len(available)))
+    options=[(f'{a.network} · {facts.addresses[str(a)][0]} · router {a.ip}',digits) for a in available]
+    hints=[]
     tunnels = panel_access.tunnel_networks(facts) if current else []
     if tunnels:
         for dev,a in tunnels:
             available.append(a)
             label = str(a.ip) if a.network.prefixlen == 32 else str(a.network)
-            option(len(available), f'{label} · {dev} · Teleport')
-        note('Choosing only Teleport keeps your LAN access.',tone='muted')
+            options.append((f'{label} · {dev} · Teleport',1))
+        hints.append(('Choosing only Teleport keeps your LAN access.','muted'))
     elif current:
-        note('For Teleport, connect first and reopen this menu.',tone='muted')
-    if not current:print()
-    note('Enter network numbers or IPs separated by commas.')
+        hints.append(('For Teleport, connect first and reopen this menu.','muted'))
+    hints.append(('Enter network numbers or IPs separated by commas.','plain'))
     if current:
-        note('all  Eligible LANs now, including allowed guests.',tone='gold')
-        note('New VLANs are not added automatically.',tone='gold')
-    if codes:
-        note('?  Show detected devices and their codes E1, E2…', tone='accent')
-    note('Access follows the device IP. Reserve it in UniFi.',tone='muted')
+        hints.append(('all  Eligible LANs now, including allowed guests.','gold'))
+        hints.append(('New VLANs are not added automatically.','gold'))
+    if current and selector.reserved_rows and selector.viewport().lines<=10:
+        hints.append((('? Devices · ' if codes else '')+'Reserve IPs in UniFi · Enter to keep','muted'))
+    else:
+        if codes:hints.append(('?  Show detected devices and their codes E1, E2…','accent'))
+        hints.append(('Access follows the device IP. Reserve it in UniFi.','muted'))
+        if current:hints.append(('Press Enter to keep current access and go back.','muted'))
     if current:
-        note('Press Enter to keep current access and go back.',tone='muted')
-        note('Saved HTTPS access · '+panel_access.describe(current),tone='green')
+        hints.append(('Saved HTTPS access · '+panel_access.describe(current),'green'))
     default = 'keep' if current else peer
+    page=0
+    redraw=True
     while True:
+        if redraw:
+            pages=panel_pages(options,hints,spacer=not current) if selector.reserved_rows else []
+            if pages:
+                next_page()
+                page%=len(pages)
+                print(*pages[page],sep='\n')
+            else:
+                for i,(label,digits) in enumerate(options,1):option(i,label,digits=digits)
+                if not current:print()
+                for text,tone in hints:note(text,tone=tone)
+            redraw=False
+        if pages:
+            keys=f'{page+1}/{len(pages)}  n Next  p Previous'
+            note(selector.fit(keys+f' · {len(options)} networks',width()-2),tone='accent')
         raw = ask('Dashboard access', default)
+        if pages and raw in ('n','p'):
+            page+=1 if raw=='n' else -1
+            if selector.frame:selector.frame.refresh()
+            redraw=True
+            continue
         if current and raw in ('keep','\x1b'):
             return None
         if raw == '?' and codes:
@@ -601,7 +662,8 @@ def panel_prompt(facts, primary, current='', peer=''):
         try:
             if current and raw=='all':
                 policy=panel_access.encode(facts,primary,'local')
-                note('Dashboard access · '+panel_access.describe(policy),tone='gold')
+                if pages:next_page()
+                review('Dashboard access · '+panel_access.describe(policy),tone='gold')
                 return 'local'
             values = ','.join(codes.get(item.strip().upper(),item.strip()) for item in raw.split(','))
             selected = panel_access.selection(values, available)
@@ -613,11 +675,12 @@ def panel_prompt(facts, primary, current='', peer=''):
         except ValueError as exc:
             note(str(exc) + '. Try again or press Ctrl+C to cancel.',tone='gold')
             continue
-        note('Selected access · ' + panel_access.describe(policy),tone='green')
+        if pages:next_page()
+        review('Selected access · ' + panel_access.describe(policy),tone='green')
         if panel_access.SUFFIX in policy:
-            note('UniFi must allow HTTPS to the gateway. A Teleport IP can be reassigned.',tone='gold')
+            review('UniFi must allow HTTPS to the gateway. A Teleport IP can be reassigned.',tone='gold')
         if any(n.prefixlen < 32 for n in selected):
-            note('Current and future devices on these networks can reach the sign-in page.',tone='gold')
+            review('Current and future devices on these networks can reach the sign-in page.',tone='gold')
         return sources
 
 
@@ -649,23 +712,44 @@ def dashboard_info(read):
 
 
 def change_panel(ssh,facts):
+    messages=[]
+    def review(text,tone='plain'):
+        messages.append((text,tone))
+    def show(page=None):
+        if page is not None:
+            next_page()
+            pages=panel_pages([],messages,review=True)
+            if pages:
+                page%=len(pages)
+                print(*pages[page],sep='\n')
+                note(f'{page+1}/{len(pages)}  n Next  p Previous',tone='accent')
+                return
+        for text,tone in messages:note(text,tone=tone)
     try:
         raw=read_panel_file(ssh,'panel.conf')
         primary,old=panel_config(raw)
-        sources=panel_prompt(facts,primary,current=old)
+        sources=panel_prompt(facts,primary,current=old,review=review)
     except (OSError,ValueError,sp.SubprocessError) as exc:
         return panel_read_error(exc)
     if sources is None:
         return resume_menu()
     policy = panel_access.edit_policy(facts,primary,old,sources)
     if panel_access.SUFFIX not in policy and set(policy.split(',')) == set(old.split(',')):
+        show()
         note('The dashboard already allows these sources.')
         return
-    note('This replaces the current list. Omitted IPs will lose dashboard access.',tone='gold')
+    short=selector.reserved_rows and selector.viewport().lines<=10
+    review(('' if short else 'This replaces the current list. ')+'Omitted IPs will lose dashboard access.',tone='gold')
     if panel_access.SUFFIX in old and panel_access.SUFFIX not in policy:
-        note('This also removes Teleport dashboard access.',tone='gold')
-    note('Only the HTTPS dashboard will restart. DNS and users stay unchanged.')
-    if not actions('Apply',safe_default=True):
+        review('This also removes Teleport dashboard access.',tone='gold')
+    review('Dashboard restart only. DNS and users unchanged.' if short else
+           'Only the HTTPS dashboard will restart. DNS and users stay unchanged.')
+    if selector.reserved_rows and panel_pages([],messages,review=True):
+        apply=actions('Apply',safe_default=True,review=show)
+    else:
+        show()
+        apply=actions('Apply',safe_default=True)
+    if not apply:
         note('Canceled without changes.')
         return
     ucg.execute(ssh,'panel-set',(hashlib.sha256(raw).hexdigest(),policy))
