@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.8.19](https://github.com/jcastro/unifi-app-store/releases/tag/v1.8.19) · 2027-01-01
+
+**Safer filter updates and independent recovery checks**
+
+- Keep AdGuard list updates from getting stuck if a native refresh or settings change happens during shutdown. Report failed restarts and let the provisional memory limit grow when the full estimate fits safely.
+- Keep a dashboard or Teleport failure from blocking unrelated service checks. Show IPv6 and beta app failures by name. Wait for healthy DNS before automatically rebinding IPv6.
+- Preserve verified Tailscale LAN and exit node settings when an edit fails and a downstream route cannot be verified. Recheck the profile and preferences before restoring shared routes.
+- Run the AdGuard snapshot and filter review in one process. Reuse formatted status pages while scrolling and refresh the layout when the terminal changes size.
+
+Updating from 1.8.18 briefly restarts the installed apps. Allow for a short VPN interruption and unfiltered DNS while services reconnect.
+
 ## [1.8.18](https://github.com/jcastro/unifi-app-store/releases/tag/v1.8.18) · 2026-12-31
 
 **StopLiga and dashboard recovery**

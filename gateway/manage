@@ -34,7 +34,6 @@ WEB=ucgf-panel
 UPD=ucgf-updates.service
 REC=ucgf-recovery
 REC_STATUS=/run/ucgf-recovery.status
-TUNNEL_CHECK_RC=0
 die() { echo "ERROR: $*" >&2; exit 1; }
 log() { echo "· $*"; }
 need() { local i; for i; do command -v "$i" >/dev/null || die "Missing $i"; done; }
@@ -1395,9 +1394,6 @@ panel_status() {
     openssl x509 -in "$D/tls/cert.pem" -noout -fingerprint -sha256
     openssl x509 -in "$D/tls/cert.pem" -noout -checkend 0 >/dev/null || die 'HTTPS certificate expired'
     openssl x509 -in "$D/tls/cert.pem" -noout -checkend 2592000 >/dev/null || log 'HTTPS certificate expires in less than 30 days'
-    # A working LAN listener cannot confirm the separate Teleport check.
-    # Return its result to the isolated HTTPS recovery job after local checks.
-    return "$TUNNEL_CHECK_RC"
 }
 panel_setup() {
     local addr allowed dev gateway ext device output=${1:-$D/tls}
@@ -3077,35 +3073,8 @@ case "${1:-}" in
         if has_ag && dns_incomplete; then read_ports "$D/ports.conf"; dns_recover_change boot; fi
         source "$C/on-boot"
         if [[ ! -e $D/pending && ! -L $D/pending ]]; then install_menu_link; fi
-        # Reuse the recovery timer and update lock. No extra daemon or DNS changes.
-        if has_ag && [[ ! -e $D/pending && ! -L $D/pending && -s $D/panel.conf ]] &&
-           grep -Fq ',teleport@' "$D/panel.conf" && systemctl is-active --quiet "$WEB.service"; then
-            verify_files ui/panel_access.py ui/compat.py
-            read_ports "$D/ports.conf"
-            if ! python3 -EsB "$C/ui/panel_access.py" recover-tunnel "$PANEL_PORT"; then
-                log 'Check Teleport in Dashboard access'
-                TUNNEL_CHECK_RC=1
-            fi
-        fi
-        if has_ag && [[ ( -s $D/lan6.json || -s $D/ipv6-deferred || $TUNNEL_CHECK_RC != 0 ) &&
-            ! -e $D/pending && ! -L $D/pending && ! -e $D/site-dns && ! -e $D/tsdns.json ]]; then
-            # Preserve a failed check without blocking an eligible IPv6
-            # repair or the independent beta checks after a tunnel error.
-            set +e
-            ( set -e; recover )
-            recovery_rc=$?
-            set -e
-            if [[ -s $D/lan6.json || -s $D/ipv6-deferred ]]; then
-                read_ports "$D/ports.conf"
-                ipv6_resume
-            fi
-            ( technitium_recover ) || log 'Check the Technitium beta in Apps'
-            ( zerotier_recover ) || log 'Check the ZeroTier beta in Apps'
-            exit "$recovery_rc"
-        fi
-        recover
-        ( technitium_recover ) || log 'Check the Technitium beta in Apps'
-        ( zerotier_recover ) || log 'Check the ZeroTier beta in Apps' ;;
+        # Reuse the recovery timer and update lock. Each app checks its own files.
+        recover ;;
     check-lan) check_addresses "$D" ;;
     lan-preview) platform; multi_dns preview "${@:2}" ;;
     lan-on) lock; platform; lan_on "${@:2}" ;;

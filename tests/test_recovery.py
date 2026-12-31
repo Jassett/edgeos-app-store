@@ -314,6 +314,8 @@ BROKEN=''
 
     def run_manager(self,body,expect_ok=True,*,real_check=False):
         source=ucg.manager_source().decode().split('\ncase "${1:-}" in\n    trial|exercise|',1)[0]
+        # Load the same complete helper set used by the installed manager.
+        source+='\nsource "$BOOT"\n'
         setup=r'''
 if [[ $BASH_VERSINFO -lt 4 ]]; then set +u; fi
 D=$PWD/data
@@ -386,7 +388,7 @@ fi
         with tempfile.TemporaryDirectory() as tmp:
             # A combined manager and recovery scenario can exceed the Linux per-argument limit.
             r=sp.run(['bash','-s','--'],input=source+setup+body,cwd=tmp,text=True,capture_output=True,
-                     env={'PY':sys.executable,'PATH':'/usr/bin:/bin'},timeout=15)
+                     env={'PY':sys.executable,'PATH':'/usr/bin:/bin','BOOT':str(ucg.GATEWAY/'on-boot')},timeout=15)
             self.assertEqual(r.returncode==0,expect_ok,r.stdout+r.stderr)
             return (Path(tmp)/'events').read_text().splitlines()
 
@@ -735,9 +737,8 @@ echo recovered >>events
         self.assertEqual(events[-1],'recovered')
 
     def dashboard_fixture(self, plan='tailscale', *, teleport=False, previous='1.8.14'):
-        boot=(ucg.GATEWAY/'on-boot').read_text()
         suffix=',teleport@tlprt0@10.22.40.1/24@10.22.40.7/32' if teleport else ''
-        return (self.health_fixture+self.profile_fixture+boot[boot.index('recover() {'):]+
+        return (self.health_fixture+self.profile_fixture+
                 '\nSUFFIX='+suffix+'\nPLAN='+plan+'\nPREVIOUS='+previous+'\n'+r"""
 check_units(){ :; }
 stat(){ echo 0:600:1; }
@@ -943,8 +944,7 @@ set -e
     def interrupted_partial(self,plan='stopliga',setup=''):
         # Bash 3.2 can continue after a failed [[ ... ]] under set -e.
         # Fail these assertions explicitly on every supported test host.
-        boot=(ucg.GATEWAY/'on-boot').read_text()
-        return (self.health_fixture+self.profile_fixture+boot[boot.index('recover() {'):]
+        return (self.health_fixture+self.profile_fixture
                 +'\nPLAN='+plan+'\n'+setup+'\n'+r'''
 check_units(){ :; }
 if [[ ${LEGACY:-no} != yes ]]; then echo 'rollback_checkpoint() (' >> "$C/manage"; fi

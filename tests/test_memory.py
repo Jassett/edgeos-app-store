@@ -139,6 +139,44 @@ class Gateway(unittest.TestCase):
         self.ctl.return_value=(f'NeedDaemonReload=no\nActiveState=active\nFragmentPath={self.unit}\n'
                               f'ControlGroup=/system.slice/{self.unit.name}\nDropInPaths=\n')
 
+    def provisional_service(self):
+        self.info.unlink()
+        self.run_policy('install')
+        self.assertEqual(self.cap(),230)
+        self.ram(2887,800)
+        self.active(230,90)
+        self.running_service()
+
+    def test_provisional_limit_can_reach_240_without_shrinking_or_ignoring_pressure(self):
+        self.provisional_service()
+        self.cache(1,6)
+        with patch.object(lan,'pressure_ok',return_value=True):
+            self.run_policy('recover')
+            self.assertEqual(self.cap(),230)
+        self.cache(1,8)
+        with patch.object(lan,'pressure_ok',return_value=False):
+            self.run_policy('recover')
+            self.assertEqual(self.cap(),230)
+        with patch.object(lan,'pressure_ok',return_value=True):
+            self.run_policy('recover')
+            self.assertEqual(self.cap(),240)
+            self.assertEqual(lan.memory_capacity()[-1],240)
+            self.assertEqual(len(self.reloads()),1)
+
+    def test_provisional_limit_waits_for_the_full_256_mib_budget(self):
+        self.provisional_service()
+        self.cache(1,10)
+        with patch.object(lan,'pressure_ok',return_value=True):
+            self.ram(2887,525)  # Only 240 MiB after the reserve.
+            self.run_policy('recover')
+            self.assertEqual(self.cap(),230)
+            self.ram(2887,526)
+            self.run_policy('recover')
+            self.run_policy('recover')
+            self.assertEqual(self.cap(),256)
+            self.assertEqual(lan.memory_capacity()[-1],256)
+            self.assertEqual(len(self.reloads()),1)
+
     def test_last_step_respects_pressure_and_reserve(self):
         self.ram(2887,620)
         self.run_policy('install')
@@ -536,6 +574,123 @@ class Refresh(unittest.TestCase):
             service.assert_not_called()
         self.assertIn('operator change',self.cfg.read_text())
         self.assertIn('old',self.old.read_text())
+
+    def assert_cancelled_during_stop(self,change):
+        self.assertTrue(self.prepare())
+        def action(verb):
+            if verb=='stop':change()
+        with patch.object(lan,'cache_exchange') as swap,patch.object(lan,'service_action',side_effect=action) as service:
+            with self.assertRaisesRegex(ValueError,'Settings or filters changed'):self.activate()
+            lan.main('cache-repair')
+            swap.assert_not_called()
+            self.assertEqual([c.args[0] for c in service.call_args_list],['stop','start'])
+        self.assertFalse((self.root/'pending').exists())
+        self.assertFalse((self.root/'warning').exists())
+
+    def test_native_refresh_during_stop_preserves_new_list_and_allows_next_update(self):
+        native='||refreshed.example^\n'*200
+        def refresh():
+            tmp=self.active/'native'
+            tmp.write_text(native)
+            tmp.replace(self.old)
+        self.assert_cancelled_during_stop(refresh)
+        self.assertEqual(self.old.read_text(),native)
+        self.sig=lan.cache_signature(self.active,self.src)
+        self.assertTrue(self.prepare())
+
+    def test_settings_change_during_stop_does_not_report_a_rollback(self):
+        edited=self.raw+'# operator change\n'
+        self.assert_cancelled_during_stop(lambda:self.cfg.write_text(edited))
+        self.assertEqual(self.cfg.read_text(),edited)
+        self.assertIn('old',self.old.read_text())
+
+    def test_failed_stop_does_not_clear_a_replaced_recovery_record(self):
+        self.assertTrue(self.prepare())
+        pending=self.root/'pending'
+        def action(verb):
+            if verb=='stop':
+                pending.write_bytes(b'changed')
+                raise OSError('Stop failed')
+        with patch.object(lan,'cache_exchange') as swap,patch.object(lan,'service_action',side_effect=action) as service:
+            with self.assertRaisesRegex(OSError,'Stop failed'):self.activate()
+            swap.assert_not_called()
+            self.assertEqual(service.call_args.args,('start',))
+        self.assertEqual(pending.read_bytes(),b'changed')
+
+    def test_interruption_during_stop_cannot_publish_a_stale_witness(self):
+        self.assertTrue(self.prepare())
+        def interrupt(verb):
+            self.assertEqual(verb,'stop')
+            self.old.write_text('||refreshed.example^\n'*200)
+            raise KeyboardInterrupt
+        with patch.object(lan,'cache_exchange') as swap,patch.object(lan,'service_action',side_effect=interrupt):
+            with self.assertRaises(KeyboardInterrupt):self.activate()
+            lan.main('cache-repair')
+            lan.main('cache-repair')
+            swap.assert_not_called()
+        self.assertIn('refreshed',self.old.read_text())
+        self.assertFalse((self.root/'pending').exists())
+        self.sig=lan.cache_signature(self.active,self.src)
+        self.assertTrue(self.prepare())
+
+    def test_journal_exists_before_first_exchange_and_recovers_after_interruption(self):
+        self.assertTrue(self.prepare())
+        pending=self.root/'pending'
+        def interrupt(*args):
+            self.assertTrue(pending.is_file())
+            self.assertEqual(pending.stat().st_mode&0o777,0o600)
+            raise KeyboardInterrupt
+        with patch.object(lan,'cache_exchange',side_effect=interrupt) as swap,patch.object(lan,'service_action'):
+            with self.assertRaises(KeyboardInterrupt):self.activate()
+            lan.main('cache-repair')
+            lan.main('cache-repair')
+            swap.assert_called_once()
+        self.assertFalse(pending.exists())
+        self.assertIn('old',self.old.read_text())
+
+    def test_a_late_journal_cannot_be_overwritten(self):
+        self.assertTrue(self.prepare())
+        pending=self.root/'pending'
+        def action(verb):
+            if verb=='stop':pending.write_bytes(b'other writer')
+        with patch.object(lan,'cache_exchange',side_effect=AssertionError('unexpected exchange')) as swap,patch.object(lan,'service_action',side_effect=action) as service:
+            with self.assertRaises((ValueError,FileExistsError)):self.activate()
+            swap.assert_not_called()
+            self.assertEqual([x.args[0] for x in service.call_args_list],['stop','start'])
+        self.assertEqual(pending.read_bytes(),b'other writer')
+
+    def test_failed_restart_after_cancel_is_not_merely_deferred(self):
+        self.assertTrue(self.prepare())
+        def action(verb):
+            if verb=='stop':self.cfg.write_text(self.raw+'# changed\n')
+            else:raise OSError('Start failed')
+        with patch.object(lan,'cache_exchange') as swap,patch.object(lan,'service_action',side_effect=action), \
+                patch.object(lan,'review_cache',side_effect=self.activate):
+            with self.assertRaisesRegex(RuntimeError,'AdGuard restart'):lan.main('cache-review')
+            swap.assert_not_called()
+        self.assertFalse((self.root/'pending').exists())
+
+    def test_repair_rejects_broken_or_external_journals(self):
+        for target in (self.d/'missing',self.cfg):
+            pending=self.root/'pending'
+            pending.symlink_to(target)
+            with patch.object(lan,'service_action') as service:
+                with self.assertRaisesRegex(RuntimeError,'Filter recovery incomplete'):lan.main('cache-repair')
+                service.assert_not_called()
+            self.assertTrue(pending.is_symlink())
+            pending.unlink()
+
+    def test_error_after_rename_still_recovers_the_previous_generation(self):
+        self.assertTrue(self.prepare())
+        def exchange(a,b):
+            self.exchange(a,b)
+            if 'new' in self.old.read_text():raise OSError('Directory sync failed')
+        with patch.object(lan,'cache_exchange',exchange),patch.object(lan,'service_action') as service:
+            with self.assertRaisesRegex(OSError,'Directory sync failed'):self.activate()
+            self.assertEqual(service.call_args.args,('start',))
+        self.assertIn('old',self.old.read_text())
+        self.assertFalse((self.root/'pending').exists())
+        self.assertTrue((self.root/'warning').exists())
 
     def test_symlink_and_wrong_directory_refused(self):
         self.old.unlink()

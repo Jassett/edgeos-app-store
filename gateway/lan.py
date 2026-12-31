@@ -2028,7 +2028,7 @@ def config_valid(path):
     return result.returncode==0
 
 
-def write_atomic(path,data,mode):
+def write_atomic(path,data,mode,*,exclusive=False):
     staging=path.with_name('.save-'+os.urandom(8).hex())
     try:
         with staging.open('xb') as f:
@@ -2039,7 +2039,8 @@ def write_atomic(path,data,mode):
                 f.writelines(data)
             f.flush()
             os.fsync(f.fileno())
-        os.replace(staging,path)
+        if exclusive:os.link(staging,path)
+        else:os.replace(staging,path)
     finally:
         staging.unlink(missing_ok=True)
 
@@ -2400,9 +2401,9 @@ def memory_policy(action):
     # Do not shrink a running cgroup. A single busy interval must never cause
     # an OOM kill. Ignore small changes and leave the Go target for the next start.
     if current is not None and (running or actual is not None) and budget<current+32:
-        # A final 16 MiB step can otherwise remain stuck indefinitely. Only
-        # complete it for a verified live limit with room for the full estimate.
-        if not (running and actual==current and current+16==budget==wanted
+        # The provisional 230 MiB limit is off the 16 MiB grid. Allow a small
+        # increase only when the verified live limit can reach the full estimate.
+        if not (running and actual==current and current<budget==wanted
                 and pressure_ok()):return
     if actual and 192<=actual<=1024 and (actual==DEFAULT_CAP or actual%16==0):
         budget=max(budget,actual)
@@ -2621,16 +2622,29 @@ def finish_cache(active,root,record,rollback):
     sync_dir(root)
 
 
+class FilterRestartError(RuntimeError):
+    """A failed restart is not optional maintenance, even without a journal."""
+
+
+def restart_after_filters():
+    try:service_action('start')
+    except (OSError,sp.SubprocessError) as err:
+        raise FilterRestartError('AdGuard restart failed after filter maintenance') from err
+
+
 def repair_cache():
     """Recover an interrupted swap before normal service recovery."""
-    if not (D/'filter-recovery/pending').exists():return
+    pending=D/'filter-recovery/pending'
+    if not os.path.lexists(pending):return
     active,root=cache_paths()
-    record=json.loads((root/'pending').read_text())
+    require(not pending.is_symlink() and pending.is_file() and pending.stat().st_size<=65536,
+            'Invalid filter journal')
+    record=json.loads(pending.read_text())
     swapped(active,root/'next',record)
     try:
         service_action('stop')
         finish_cache(active,root,record,True)
-    finally:service_action('start')
+    finally:restart_after_filters()
 
 
 def activate_cache(active,root,signature,sources,raw):
@@ -2652,11 +2666,26 @@ def activate_cache(active,root,signature,sources,raw):
     else:raise ValueError('No changed filters')
     record={'old':before,'new':after,'files':list(sources),'key':key}
     sync_dir(spare)
-    write_private(root/'pending',json.dumps(record).encode())
-    sync_dir(root)
+    pending=root/'pending'
+    journal=json.dumps(record).encode()
+    require(not os.path.lexists(pending),'Unfinished refresh')
+    published=False
     try:
         service_action('stop')
         unchanged()
+        # A native refresh during stop can invalidate the old generation.
+        # Publish only a rechecked pair, before attempting the atomic swap.
+        write_atomic(pending,journal,0o600,exclusive=True)
+        published=True
+        sync_dir(root)
+    except Exception:
+        try:
+            if published and pending.is_file() and not pending.is_symlink() and snapshot_matches(pending,(journal,)):
+                pending.unlink()
+                sync_dir(root)
+        finally:restart_after_filters()
+        raise
+    try:
         cache_exchange(active,spare)
         for _ in range(2):
             service_action('start')
@@ -2667,10 +2696,10 @@ def activate_cache(active,root,signature,sources,raw):
             service_action('stop')
         raise RuntimeError('Filter validation failed twice')
     except Exception:
-        if (root/'pending').exists():
+        if pending.exists():
             try:repair_cache()
             except Exception:
-                service_action('start')
+                restart_after_filters()
                 raise
         raise
 
@@ -2747,7 +2776,6 @@ def cache_weight(active,root,signature,size):
 
 def review_cache():
     """Run after a healthy check under the manager lock. Preserve native settings."""
-    import shutil
     home=D/'agh'
     had_window=(D/'filter-recovery/window').exists()
     if had_window and pressure_ok():
@@ -2771,6 +2799,7 @@ def review_cache():
     if not stage:return
     reserve=max(300,min(1024,total//8))
     if available<reserve or budget<224:return
+    import shutil
     if shutil.disk_usage(root).free<2*CACHE_MAX+64*MIB:return
     last=root/'attempt'
     if last.exists() and now-last.stat().st_mtime<1800:return
@@ -3186,12 +3215,19 @@ def main(action,*args):
     if action=='ipv6-settings':return ipv6_settings(*args)
     if action in ('ipv6-info','ipv6-plan','ipv6-clear','ipv6-guard','ipv6-verify','ipv6-auto','ipv6-edit-check'):
         return ipv6_command(action,args)
+    if action=='save-and-review':
+        # One interpreter per healthy check. A failed snapshot is fatal and
+        # must prevent maintenance, even when no filter exchange is pending.
+        os.umask(0o077)
+        config_snapshot(True)
+        action='cache-review'
     if action in ('cache-review','cache-repair'):
         try:
             if action=='cache-repair':repair_cache()
             else:review_cache()
+        except FilterRestartError:raise
         except (ValueError,OSError,RuntimeError,sp.SubprocessError,KeyError,TypeError,RecursionError):
-            if (D/'filter-recovery/pending').exists():raise RuntimeError('Filter recovery incomplete')
+            if os.path.lexists(D/'filter-recovery/pending'):raise RuntimeError('Filter recovery incomplete')
             print('Warning · Filter maintenance deferred. Check available resources and filter sources.')
         return
     if action=='dhcp-dns':

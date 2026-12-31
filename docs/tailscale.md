@@ -60,6 +60,8 @@ A verified UniFi service address on your LAN can coexist with subnet sharing. A 
 
 If the route disappears or moves to a different gateway or interface, the store withdraws that advertisement. It keeps the selection and automatically advertises it again when the original path returns. A changed next hop requires deselecting the old entry, applying, then selecting the new path. Uncheck a route to forget it permanently.
 
+If an edit fails, the store can restore verified direct networks and exit node settings while leaving unreachable routes withdrawn. If the account or settings change during recovery, check the active profile before retrying.
+
 The watcher runs only with a routed selection. It checks routing changes and periodically rechecks the table. Updates can take a few seconds to reach clients. A route can still exist if the downstream device is offline or a firewall blocks traffic. Test a service from outside the LAN.
 
 ## Ping through the gateway

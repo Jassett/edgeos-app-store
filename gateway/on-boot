@@ -49,12 +49,14 @@ recover_timer() {
 }
 
 recover_adguard() {
+    local snapshot=save-config
     read_ports "$D/ports.conf"
     verify_files AdGuardHome adguard.service lan.py
     check_addresses "$D"
     # Retain exactly the rendered unit for the selected release and ports.
     cmp -s <(render_adguard) "$D/adguard.service" || die 'Check saved AdGuard unit'
     if adaptive_memory; then
+        snapshot=save-and-review
         check_unit_files "$AG"
         multi_dns memory-recover
         multi_dns cache-repair
@@ -69,8 +71,7 @@ recover_adguard() {
     local i
     for i in {1..12}; do
         if dns_check udp && dns_check tcp && [[ $(curl -q -s --noproxy '*' --max-time 2 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$HTTP_PORT/control/status") == 401 ]]; then
-            multi_dns save-config
-            if adaptive_memory; then multi_dns cache-review; fi
+            multi_dns "$snapshot"
             return
         fi
         sleep 1
@@ -97,8 +98,36 @@ recover_dashboard() {
     trap - EXIT
     python3 -EsB "$C/ui/panel_access.py" validate
     ensure_running "$WEB.socket"
-    if ! systemctl is-active --quiet "$WEB.service"; then systemctl start "$WEB.service"; fi
+    # Verify the files, units and LAN policy before a Teleport rebind can
+    # restart the worker. A damaged dashboard must not stop other checks.
+    local tunnel_rc=0
+    if ! systemctl is-active --quiet "$WEB.service"; then
+        systemctl start "$WEB.service"
+    elif grep -Fq ',teleport@' "$D/panel.conf"; then
+        if ! python3 -EsB "$C/ui/panel_access.py" recover-tunnel "$PANEL_PORT"; then
+            log 'Check Teleport in Dashboard access'
+            tunnel_rc=1
+        fi
+    fi
     panel_status
+    # A healthy LAN does not prove that the separate tunnel check passed.
+    return "$tunnel_rc"
+}
+
+recover_ipv6() {
+    # Never rely on a previous job having completed its integrity checks.
+    verify_files lan.py
+    read_ports "$D/ports.conf"
+    ipv6_resume
+}
+
+recover_betas() {
+    # Skip unused workers. An incomplete DNS rollback blocks another
+    # resolver change but must not suppress the independent VPN check.
+    if [[ -d $D/beta-technitium ]] && ! dns_incomplete; then
+        recover_one technitium technitium_recover
+    fi
+    if [[ -d $D/beta-zerotier ]]; then recover_one zerotier zerotier_recover; fi
 }
 
 recover_filter() {
@@ -164,8 +193,17 @@ recover_one() {
     fi
 }
 
+recovery_report() {
+    local summary report=$REC_STATUS
+    summary="Offline recovery · services checked"
+    if (( ${#failed[@]} )); then summary="Check recovery · ${failed[*]}"; fi
+    log "$summary"
+    printf '· %s\n' "$summary" > "$report.tmp"
+    mv -fT "$report.tmp" "$report"
+}
+
 recover() {
-    local key summary report=$REC_STATUS
+    local key dns_failures resume=no
     local -a failed=()
     [[ ! -e $D/site-dns && ! -e $D/tsdns.json ]] || die 'Manual review required for custom DNS'
     if [[ -e $D/pending || -L $D/pending ]]; then
@@ -185,22 +223,29 @@ recover() {
             log 'Recovering interrupted update'
             restore_previous "$D/pending"
         else die 'Unrecognized operation. Use Repair.'; fi
-        return
+        recover_betas
+        # A completed rollback is not evidence that every service was checked.
+        if (( ${#failed[@]} )); then recovery_report; return 1; fi
+        return 0
     fi
     recover_one 'startup timer' recover_timer
     if has_ts; then recover_one Tailscale recover_tailscale; fi
     if has_ag; then
+        # Automatic IPv6 rebinding can stop both working listeners. Require
+        # their own successful checks, regardless of unrelated app errors.
+        dns_failures=${#failed[@]}
         recover_one AdGuard recover_adguard
         recover_one DNS recover_filter
+        if (( ${#failed[@]} == dns_failures )); then resume=yes; fi
         if [[ -f $D/panel.conf ]]; then recover_one HTTPS recover_dashboard; fi
     fi
     for key in "${EXTRAS[@]}"; do recover_one "$key" recover_local "$key"; done
     if updates_needed; then recover_one updates recover_updates; fi
-    summary="Offline recovery · services checked"
-    if (( ${#failed[@]} )); then summary="Check recovery · ${failed[*]}"; fi
-    log "$summary"
-    printf '· %s\n' "$summary" > "$report.tmp"
-    mv -fT "$report.tmp" "$report"
+    if [[ $resume == yes && ( -s $D/lan6.json || -s $D/ipv6-deferred ) ]]; then
+        recover_one ipv6 recover_ipv6
+    fi
+    recover_betas
+    recovery_report
     connectivity
     (( ${#failed[@]} == 0 ))
 }

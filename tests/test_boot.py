@@ -28,6 +28,29 @@ class Snapshot(unittest.TestCase):
             self.addCleanup(ctx.stop)
         lan.config_snapshot(True)
 
+    def test_healthy_pass_saves_before_review_and_skips_on_bad_config(self):
+        def review():
+            self.assertEqual(self.backup.stat().st_mode&0o777,0o600)
+            self.assertIn(b'good',self.backup.read_bytes())
+        with patch.object(lan.os,'umask'),patch.object(lan,'review_cache',side_effect=review) as check:
+            self.path.write_bytes(b'good')
+            lan.main('save-and-review')
+            self.path.write_bytes(b'invalid')
+            with self.assertRaisesRegex(ValueError,'Settings changed'):
+                lan.main('save-and-review')
+            check.assert_called_once_with()
+
+    def test_healthy_pass_preserves_hard_and_soft_filter_errors(self):
+        with patch.object(lan.os,'umask'),patch.object(lan,'review_cache',side_effect=OSError), \
+                patch('builtins.print') as report:
+            lan.main('save-and-review')
+            report.assert_called_once()
+            self.assertIn('deferred',report.call_args.args[0])
+            (self.root/'filter-recovery').mkdir()
+            (self.root/'filter-recovery/pending').touch()
+            with self.assertRaisesRegex(RuntimeError,'Filter recovery incomplete'):
+                lan.main('save-and-review')
+
     def test_only_restore_an_invalid_prefix_with_intact_users(self):
         self.assertEqual(self.backup.stat().st_mode&0o777,0o600)
         self.path.write_bytes(self.good[:-3])
@@ -489,11 +512,11 @@ recover_local(){ echo local; }
         stop=source.index(' ;;\n    check-lan)',start)
         check=source[start:stop]
         setup=r"""
-APPS=adguard
+APPS=both
 DASH_ACTIVE=yes
 fail_case=none
 trap_dir="$D/stage"
-mkdir "$D/tls" "$D/current"
+mkdir "$D/tls" "$D/current" "$D/beta-technitium" "$D/beta-zerotier"
 printf '%s\n' fake > "$D/tls/key.pem"
 printf '%s\n' fake > "$D/tls/cert.pem"
 printf '%s\n' '10.73.0.1/24 10.73.0.2/32,teleport@tlprt0@10.73.40.1/24@10.73.40.3/32' > "$D/panel.conf"
@@ -508,10 +531,17 @@ systemctl(){
         *) echo "Unexpected systemctl $*" >&2; exit 92 ;;
     esac
 }
-verify_files(){ [[ " $* " == *' ui/panel_access.py ui/compat.py '* ]]; }
+verify_files(){
+    if [[ $* == lan.py ]]; then [[ $fail_case != script ]] || die 'Invalid IPv6 script'; return 0; fi
+    [[ $fail_case != damaged ]] || die 'Dashboard checksum mismatch'
+    [[ " $* " == *' ui/panel_access.py ui/compat.py '* ]]
+}
 check_addresses(){ :; }
-ensure_definition(){ :; }
-read_ports(){ PANEL_PORT=13443; }
+ensure_definition(){ [[ $fail_case != unit ]] || die 'Review changed unit'; }
+read_ports(){
+    [[ $fail_case != ports ]] || die 'Invalid ports'
+    PANEL_PORT=13443
+}
 panel_setup(){ touch "$1/panel.service" "$1/panel.socket"; }
 mktemp(){ mkdir "$trap_dir" && echo "$trap_dir"; }
 openssl(){
@@ -521,42 +551,92 @@ python3(){
     case $3 in
         recover-tunnel)
             echo probe
-            [[ $fail_case == none ]] ;;
+            case $fail_case in tunnel|both|expiry|ipv6) return 1 ;; esac ;;
         validate|ready) return 0 ;;
         *) echo "Unexpected Python command" >&2; exit 92 ;;
     esac
 }
-recover_adguard(){ echo adguard; }
-recover_filter(){ echo dns; [[ $fail_case != both ]]; }
+recover_tailscale(){ echo vpn; [[ $fail_case != vpn ]]; }
+recover_adguard(){ echo adguard; [[ $fail_case != badapp ]]; }
+recover_filter(){ echo dns; [[ $fail_case != both && $fail_case != dns ]]; }
 updates_needed(){ return 0; }
 technitium_recover(){ echo beta1; }
 zerotier_recover(){ echo beta2; }
-ipv6_resume(){ echo resume6; }
+ipv6_resume(){ echo resume6; [[ $fail_case != prefix ]]; }
 trap 'echo receipt; recovery_status' EXIT
 """
         for mode,expected in [('tunnel','HTTPS'),('both','DNS HTTPS'),('expiry','HTTPS'),
-                              ('none',''),('local',''),('inactive',''),('ipv6','HTTPS')]:
+                              ('none',''),('local',''),('inactive',''),('ipv6','HTTPS'),
+                              ('damaged','HTTPS'),('ports','HTTPS'),('unit','HTTPS'),('dns','DNS'),
+                              ('prefix','ipv6'),('script','ipv6'),('vpn','Tailscale'),('badapp','AdGuard')]:
             with self.subTest(mode=mode):
                 config='fail_case='+mode+'\n'
                 if mode=='inactive':config+='DASH_ACTIVE=no\n'
                 if mode=='local':config+='echo "10.73.0.1/24 10.73.0.2/32" > "$D/panel.conf"\n'
-                if mode=='ipv6':config+='echo saved > "$D/lan6.json"\n'
+                if mode in ('ipv6','prefix','script','dns','badapp','vpn'):config+='echo saved > "$D/lan6.json"\n'
                 output=self.check_script(setup+config+check+'\n',success=not expected)
                 detail,_,receipt=output.partition('receipt\n')
-                self.assertEqual(detail.splitlines().count('resume6'),int(mode=='ipv6'))
-                for label in ('beta1','beta2'):
+                self.assertEqual(detail.splitlines().count('resume6'),int(mode in ('ipv6','prefix','vpn')))
+                for label in ('timer','vpn','adguard','dns','updates','beta1','beta2'):
                     self.assertEqual(detail.splitlines().count(label),1)
                 self.assertIn('· Check recovery · '+expected if expected else '· Offline recovery · services checked',receipt)
-                self.assertEqual(output.splitlines().count('probe'),int(mode not in ('local','inactive')))
+                self.assertEqual(output.splitlines().count('probe'),int(mode not in ('local','inactive','damaged','ports','unit')))
                 if mode=='expiry':self.assertIn('HTTPS certificate expires in less than 30 days',output)
                 self.assertIn('updates',output)
+                self.assertEqual('Check Teleport in Dashboard access' in output,
+                                 mode in ('tunnel','expiry','both','ipv6'))
                 if expected:
-                    self.assertIn('Check Teleport in Dashboard access',output)
                     self.assertIn('Check recovery · '+expected,output)
                     self.assertNotIn('services checked',output)
                 else:
                     self.assertIn('Offline recovery · services checked',output)
                     self.assertNotIn('Check recovery ·',output)
+
+        for marker in ('pending','site-dns','tsdns.json'):
+            with self.subTest(blocked=marker):
+                output=self.check_script(setup+'touch "$D/'+marker+'"\n'+check+'\n',success=False)
+                for label in ('probe','beta1','beta2','timer','vpn','dns','updates','resume6'):
+                    self.assertNotIn(label,output.splitlines())
+
+    def test_optional_workers_are_skipped_or_isolated_individually(self):
+        setup=r"""
+APPS=@store
+technitium_recover(){ echo tried-dns; false; echo unsafe; }
+zerotier_recover(){ echo tried-vpn; false; echo unsafe; }
+"""
+        for mode,expected in [('absent',''),('regular','technitium zerotier'),('unfinished','zerotier')]:
+            with self.subTest(mode=mode):
+                config=setup
+                if mode!='absent':config+='mkdir "$D/beta-technitium" "$D/beta-zerotier"\n'
+                if mode=='unfinished':config+='touch "$D/ipv6-pending"\n'
+                output=self.check_script(config+'recover\n',success=not expected)
+                self.assertNotIn('unsafe',output)
+                self.assertEqual('tried-dns' in output,mode=='regular')
+                self.assertEqual('tried-vpn' in output,mode!='absent')
+                if expected:self.assertIn('Check recovery · '+expected,output)
+
+    def test_healthy_recovery_groups_only_adaptive_filter_work(self):
+        setup=r"""
+read_ports(){ :; }
+verify_files(){ :; }
+check_addresses(){ :; }
+render_adguard(){ echo template; }
+echo template > "$D/adguard.service"
+check_unit_files(){ :; }
+ensure_definition(){ :; }
+systemctl(){ [[ $1 == is-active ]]; }
+ensure_running(){ :; }
+dns_check(){ echo "probe $1"; }
+curl(){ echo 401; }
+multi_dns(){ echo "$1"; }
+"""
+        for adaptive in (True,False):
+            with self.subTest(adaptive=adaptive):
+                script=setup+'adaptive_memory(){ '+('true' if adaptive else 'false')+'; }\nrecover_adguard'
+                output=self.check_script(script)
+                before=['memory-recover','cache-repair'] if adaptive else []
+                after='save-and-review' if adaptive else 'save-config'
+                self.assertEqual(output.splitlines(),before+['probe udp','probe tcp',after])
 
     def test_only_skip_idle_repair_when_there_is_no_journal(self):
         result=self.check_script(r"""
@@ -730,6 +810,24 @@ recover
 ''')
             self.assertIn(marker,out)
             self.assertNotIn('timer',out)
+
+    def test_beta_failure_after_interrupted_change_has_a_fresh_report(self):
+        out=self.check_script(r"""
+APPS=tailscale
+mkdir "$D/pending" "$D/beta-zerotier"
+echo rel.test > "$D/pending/removal"
+echo '· Offline recovery · services checked' > "$REC_STATUS"
+check_units(){ :; }
+verify_release(){ :; }
+finish_removal(){ echo finished; }
+zerotier_recover(){ return 1; }
+trap 'cat "$REC_STATUS"' EXIT
+recover
+""",False)
+        self.assertIn('finished',out)
+        self.assertNotIn('timer',out)
+        self.assertIn('· Check recovery · zerotier',out)
+        self.assertNotIn('services checked',out)
 
     def test_unknown_files_and_masks_are_never_replaced(self):
         for setup in ('echo custom > "$UNITS/app"','ln -s /dev/null "$UNITS/app"'):

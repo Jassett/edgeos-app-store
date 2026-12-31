@@ -24,6 +24,9 @@ For [#22](https://github.com/jcastro/unifi-app-store/issues/22), upgrade an AdGu
 
 ### Service continuity
 
+- Interrupt a staged filter update during shutdown and on either side of the directory exchange. Preserve concurrent edits, check the next refresh and report any failed restart. Test a provisional 230 MiB limit with and without memory pressure.
+- Fail a dashboard check and an unrelated service together. Verify the recovery report, the remaining app checks and IPv6 restart eligibility separately.
+- Change Tailscale accounts or preferences during route checks. Losing a route behind another router must not remove verified direct networks during rollback.
 - For a compatible change to the AdGuard dashboard alone, verify that its HTTPS service picks up the new code. Check that the socket, DNS process and filtering stay up during the switch and rollback. Changes to the resolver, service files or probe migration require the normal restart.
 - Start a linked Tailscale node with the control server unreachable for at least 20 seconds. Confirm its process survives and its original profile reconnects. A new node, interrupted sign-in or unprotected profile must still pass normal startup checks.
 - Test Tailscale with and without saved routes behind a second router. When the route monitor code changes, an opted-in installation must refresh its running worker. Confirm the original LAN and exit node still work after route withdrawal and recovery.

@@ -1251,7 +1251,8 @@ def display_status(output, *, preparing=False):
 def recovery_components(last):
     """Only repeat known service names from the last automatic check."""
     names={'startup timer':'startup timer','Tailscale':'Tailscale','AdGuard':'AdGuard','DNS':'DNS',
-           'HTTPS':'HTTPS dashboard','updates':'updates','stopliga':'StopLiga','netbird':'NetBird','movistar':'Movistar'}
+           'HTTPS':'HTTPS dashboard','ipv6':'IPv6','updates':'updates',
+           'technitium':'Technitium','zerotier':'ZeroTier','stopliga':'StopLiga','netbird':'NetBird','movistar':'Movistar'}
     components=last.split()
     if components[:2]==['startup','timer']:components[:2]=['startup timer']
     if len(set(components))==len(components) and all(key in names for key in components):
@@ -1424,11 +1425,20 @@ def status_browser(output, *, failed=False):
             if actions('Details','Back',safe_default=True):display_status(output)
             else:resume_menu()
             return
+        # Both views show a single snapshot. Only keep rows for the current
+        # size, since short consoles also change the spacing between headings.
+        geometry=None
+        rendered={}
         while True:
             next_page()
             cols,height=selector.viewport()
             limit=selector.content_width(cols)
-            if details:
+            if geometry!=(cols,height):
+                geometry=cols,height
+                rendered.clear()
+            if details in rendered:
+                rows=rendered[details]
+            elif details:
                 with redirect_stdout(io.StringIO()) as capture:display_status(output)
                 rows=[ink('  '+part,'plain') for line in capture.getvalue().splitlines()
                       for part in textwrap.wrap(line,limit-2,break_on_hyphens=False) or ['']]
@@ -1439,6 +1449,7 @@ def status_browser(output, *, failed=False):
                     for part in textwrap.wrap(state,limit-len(prefix),break_on_hyphens=False):
                         rows.append(ink(prefix,'title')+ink(part,tone))
                         prefix=' '*len(prefix)
+            rendered[details]=rows
             size=max(1,height-5)
             pages=max(1,(len(rows)+size-1)//size)
             page=min(page,pages-1)

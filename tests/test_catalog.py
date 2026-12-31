@@ -839,6 +839,8 @@ print('COMPLETE')
                 ([enabled,'· Check recovery · unexpected',earlier],'Check services · See Details','gold'),
                 ([repair,previous,earlier],'Service or timer unconfirmed · Run Repair','gold'),
                 ([enabled,failed,'· Check recovery · Tailscale'],'Last check · Review Tailscale','gold'),
+                ([enabled,failed,'· Check recovery · DNS ipv6'],'Last check · Review DNS, IPv6','gold'),
+                ([enabled,'· Check recovery · technitium zerotier'],'Last check · Review Technitium, ZeroTier','gold'),
                 ([enabled,'· Check recovery · stopliga'],'Last check · Review StopLiga','gold'),
                 ([enabled,warning],'Last check · Review AdGuard, DNS','gold'),
                 ([enabled,failed,'· Check recovery · Tailscale HTTPS'],
@@ -932,6 +934,44 @@ class EscapeNavigation(unittest.TestCase):
             details.assert_called_once_with('sample')
         self.assertIn('Ready',view.getvalue().rsplit('Details',2)[-2])
         self.assertEqual(view.getvalue().count('Ready'),3)
+
+    def test_details_reuse_one_snapshot_only_inside_the_current_status_view(self):
+        view=self.commands('DOWN','','DOWN','','UP','DOWN','','ESC','DOWN','','ESC','ESC',
+                           'DOWN','','ESC','ESC')
+        report='\n'.join('Row '+str(i) for i in range(32))
+        with patch.object(selector,'terminal_size',return_value=os.terminal_size((40,12))), \
+             patch.object(w,'display_status',wraps=w.display_status) as render:
+            w.status_browser(report)
+            render.assert_called_once_with(report)
+            w.status_browser('New diagnostic',failed=True)
+            self.assertEqual(render.call_count,2)
+            render.assert_called_with('New diagnostic')
+        text=view.getvalue()
+        self.assertIn('Details · 2/5',text)
+        self.assertIn('Details · 3/5',text)
+        self.assertIn('Row 14',text)
+        self.assertIn('New diagnostic',text)
+
+    def test_details_reflow_once_per_resize_and_keep_the_current_page(self):
+        view=self.commands()
+        commands=iter(('DOWN','','RESIZE','DOWN','','RESIZE','','ESC','ESC'))
+        sizes=iter(((80,16),(40,16),(40,12)))
+        size=next(sizes)
+        def read(fd,cap):
+            nonlocal size
+            command=next(commands)
+            if command=='RESIZE':size=next(sizes)
+            return command
+        report='\n'.join(['0123456789'*6]*8)
+        with patch.object(selector,'terminal_size',side_effect=lambda:os.terminal_size(size)), \
+             patch.object(selector,'read_command',side_effect=read), \
+             patch.object(w,'display_status',wraps=w.display_status) as render:
+            w.status_browser(report)
+            self.assertEqual(render.call_count,3)
+        text=view.getvalue()
+        self.assertIn('Details · 2/2',text)
+        self.assertIn('Details · 2/3',text)
+        self.assertIn('Details · 3/3',text)
 
     def test_confirmation_uses_red_and_escape_does_not_execute_a_focused_delete(self):
         view=self.commands('UP','ESC')

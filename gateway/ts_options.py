@@ -257,14 +257,15 @@ def owned_routes(plan,cur,**limits):
 class RouteContextChanged(ValueError):
     """A recovery must not change or pause a different profile."""
 
-def confirm_routes(plan,expected=None):
+def confirm_routes(plan,*expected):
     # External CLI changes do not take the store lock. A route lookup can
     # take time, and Tailscale replaces the entire list in a single write.
     if not plan:return
     deadline=time.monotonic()+3
     try:
         live=info(deadline=deadline)
-        if ((expected is None or matches(live,expected)) and owned_routes(plan,live,deadline=deadline)
+        if ((not expected or any(matches(live,node) for node in expected))
+                and owned_routes(plan,live,deadline=deadline)
                 and time.monotonic()<=deadline):return
     except ROUTE_ERRORS:pass
     raise RouteContextChanged('Cannot confirm the active profile or settings. Review Tailscale sharing.')
@@ -281,15 +282,19 @@ def active_subnets(current,paths,ready):
     except ValueError:return other
     return other+[n for n in paths if n in ready]
 
-def refresh_routes(cur,plan,*,withdraw=False):
-    """Change only the managed subset. Never change identity, pause, DNS or exit flags."""
-    if not owned_routes(plan,cur):return cur
-    paths=plan['paths']
+def route_target(cur,paths,*,withdraw=False):
+    """Keep unverified next hops withdrawn during both refresh and rollback."""
     ready=set()
     if cur['protected'] and cur['incoming'] and not withdraw:
         try:ready=available(paths)
         except ROUTE_ERRORS:pass
-    target=active_subnets(cur['subnets'],paths,ready)
+    return active_subnets(cur['subnets'],paths,ready)
+
+def refresh_routes(cur,plan,*,withdraw=False):
+    """Change only the managed subset. Never change identity, pause, DNS or exit flags."""
+    if not owned_routes(plan,cur):return cur
+    paths=plan['paths']
+    target=route_target(cur,paths,withdraw=withdraw)
     if set(target)==set(cur['subnets']):return cur
     if not withdraw:confirm_routes(plan,cur)
     ts('set','--advertise-routes='+','.join(target))
@@ -669,6 +674,11 @@ def change(action,*args):
     if action=='ts-check':
         print(json.dumps(check()))
         return
+    # Pin the account before reading its preferences. An external switch can
+    # otherwise make a withdrawal look like a change with no saved routes.
+    paths=via_paths(json.loads(args[5])) if action=='ts-options' and len(args)==6 else {}
+    recorded=load_routes() if action in ('routes','ts-options') else None
+    profile=selected_profile() if recorded or paths else None
     old=info()
     if action=='ts-info':
         print(json.dumps(saved_info(old)))
@@ -708,7 +718,6 @@ def change(action,*args):
         print('Node connected with its previous preferences.')
         return
     require(action in ('routes','ts-options') and old['state']=='Running','Link or resume the node first.')
-    paths={}
     if action=='routes':
         require(len(args)==2,'Requested routes are missing.')
         routes,exit_flag=args
@@ -718,19 +727,20 @@ def change(action,*args):
         require(len(args) in (4,5,6),'Missing node settings.')
         if len(args)>=5:
             require(control_server(args[4])==old.get('control_url'),'Control server changed. Check the node before sharing.')
-        if len(args)==6:paths=via_paths(json.loads(args[5]))
         routes,exit_flag,inbound_flag,name=args[:4]
         name=name or old['hostname']
     require(exit_flag in ('true','false') and inbound_flag in ('true','false'),'Invalid Tailscale option.')
     nets=checked_networks(routes.split(',') if routes else [])
-    prior=load_routes()
-    if prior and not owned_routes(prior,old):prior=None
+    if profile and not old.get('control_url'):
+        raise RouteContextChanged('Cannot confirm the active control server. Review Tailscale sharing.')
+    context=dict(profile=profile,server=old['control_url']) if profile else None
+    prior=recorded if recorded and matches(recorded,context) else None
     selected=list(map(str,nets))
     require(set(paths)<=set(selected),'Select the routed network before sharing it.')
     plan=None
     if paths:
         require(inbound_flag=='true','Sharing routed networks requires incoming connections.')
-        plan=dict(profile=prior['profile'] if prior else selected_profile(),server=old['control_url'],paths=paths)
+        plan=dict(context,paths=paths)
     connected([n for n in nets if str(n) not in paths])
     if paths:
         ready=available(paths)
@@ -746,7 +756,7 @@ def change(action,*args):
     # Record new opt-ins before advertising. Keep the old guard until a
     # withdrawal is confirmed so an interrupted removal stays supervised.
     changed=not matches(old,wanted)
-    if prior!=plan or changed:confirm_routes(plan or prior,old)
+    if prior!=plan or changed:confirm_routes(context,old)
     if plan and prior!=plan:save_routes(plan)
     if changed:
         sent=False
@@ -757,36 +767,44 @@ def change(action,*args):
         except (ValueError,OSError,sp.SubprocessError) as err:
             # A failed command can still have reached the daemon. If it did
             # nothing, avoid another write or pausing a healthy node.
-            if plan and prior!=plan:save_routes(prior)
+            if plan and prior!=plan:save_routes(recorded)
             if not sent:
                 try:
                     unchanged=matches(info(),old)
                 except (ValueError,OSError,sp.SubprocessError):
                     unchanged=False
                 if unchanged:
+                    confirm_routes(context,old)
                     raise ValueError('Tailscale did not apply the change. Previous settings verified.') from err
             try:
-                previous=old['subnets']
-                if prior:
-                    previous=active_subnets(previous,prior['paths'],available(prior['paths']))
-                    old=dict(old,subnets=previous)
+                previous=route_target(old,prior['paths']) if prior else old['subnets']
                 prev=checked_networks(previous)
                 connected([n for n in prev if not prior or str(n) not in prior['paths']])
                 revert=args_for(old['hostname'],prev,old['exit_node'],old['incoming'])
                 if not old['hostname']:revert.append('--hostname=')
-                confirm_routes(plan or prior)
+                # The first command may have applied despite a lost reply.
+                # Any third state belongs to a separate change.
+                confirm_routes(context,old,wanted)
                 ts('set',*revert)
-                wait(old)
+                restored=dict(old,subnets=previous)
+                wait(restored)
+                confirm_routes(context,restored)
             except RouteContextChanged:raise
             except (ValueError,OSError,sp.SubprocessError):
-                confirm_routes(plan or prior)
+                confirm_routes(context,old,wanted)
                 try:
                     ts('down')
                     wait({'state':'Stopped'})
                 except (ValueError,OSError,sp.SubprocessError):
                     raise ValueError('Rollback and pause unconfirmed. Check the node manually.') from err
                 raise ValueError('Rollback unconfirmed. Tailscale has been paused as a precaution.') from err
+            if prior and set(old['subnets']).difference(previous):
+                raise ValueError('Changes unconfirmed. Previous selection restored. '
+                                 'Unverified routed networks remain withdrawn.') from err
             raise ValueError('Changes unconfirmed. Previous settings restored.') from err
+        # Identical preferences may belong to another account. Check before
+        # forgetting a selection, outside the block that can trigger rollback.
+        confirm_routes(context,wanted)
     if prior and not plan:save_routes(None)
     print('Tailscale settings verified.')
 

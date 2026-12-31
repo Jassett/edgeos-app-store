@@ -12,9 +12,11 @@ IPv4 checks cover the whole selection. A failed IPv4 check can return all select
 
 After a restart, IPv4 can run on its own until all saved IPv6 networks pass their checks. Recovery checks the same bridges every five minutes and can adopt a new delegated prefix. If a checked address disappears during activation, the store can try once more when it returns. After four different failed configurations, automatic activation waits at least 30 minutes between attempts. Successful activation clears this history. You can retry manually at any time.
 
-Open **AdGuard Home → IPv6 DNS** to check progress or retry. **Waiting** keeps your selection. **Check IPv6 routes** means the gateway could not confirm a route back to your clients. Test DNS from a device on each affected network.
+Automatic IPv6 recovery can restart the resolver. It waits for the AdGuard and DNS checks to pass first. Open **AdGuard Home → IPv6 DNS** to check progress or retry. **Waiting** keeps your selection. **Check IPv6 routes** means the gateway could not confirm a route back to your clients. Test DNS from a device on each affected network.
 
 If UniFi removes a gateway address, restore it before restarting AdGuard or changing DNS networks. Even an unselected LAN can have a configured listener. To stop filtering a network, deselect it in the DNS network picker.
+
+If a list or setting changes while the store prepares a filter update, the store keeps the newer local data and skips the swap. If AdGuard fails to restart, check **Status and diagnostics → Details** before retrying.
 
 Queries can fail briefly or go unfiltered. UniFi needs a working upstream DNS server. To switch back manually, choose **AdGuard Home → Remove DNS rules from port 53** and test a normal lookup.
 

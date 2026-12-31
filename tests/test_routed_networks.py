@@ -310,6 +310,140 @@ class AutoSharing(unittest.TestCase):
         self.assertEqual(ts.refresh_routes(NODE,PLAN)['subnets'],[LAN])
         self.command.assert_called_once_with('set','--advertise-routes='+LAN)
 
+    def test_rollback_keeps_direct_access_when_routed_inventory_fails(self):
+        ts.save_routes(PLAN)
+        restored=dict(NODE,subnets=[LAN])
+        self.node.side_effect=lambda **kw:restored if self.command.call_count==2 else NODE
+        for error in (ValueError('invalid route data'),OSError(),ts.sp.TimeoutExpired('ip',12)):
+            self.command.reset_mock()
+            self.live.side_effect=error
+            self.wait.side_effect=[ValueError('readback unavailable'),None]
+            with self.subTest(error=type(error)),patch.object(ts,'read_lans',return_value=(ADDR,ZONES)):
+                with self.assertRaisesRegex(ValueError,'routed networks remain withdrawn'):
+                    ts.change('routes','','false')
+                self.assertEqual([call.args[0] for call in self.command.call_args_list],['set','set'])
+                self.assertEqual(self.command.call_args.args,
+                                 ('set',*ts.args_for(NODE['hostname'],[LAN],True,True)))
+                self.wait.assert_called_with(restored)
+                self.assertEqual(ts.load_routes(),PLAN)
+        # A later watcher pass can restore the selected path without another edit.
+        self.live.side_effect=None
+        self.live.return_value={DEST}
+        self.node.side_effect=None
+        self.node.return_value=restored
+        self.wait.side_effect=lambda n,**limits:n
+        self.assertEqual(ts.refresh_routes(restored,ts.load_routes()),NODE)
+
+    def test_rollback_still_requires_a_verified_direct_lan(self):
+        ts.save_routes(PLAN)
+        self.live.side_effect=OSError()
+        self.wait.side_effect=[ValueError('readback unavailable'),None]
+        with patch.object(ts,'read_lans',return_value=([],{})),self.assertRaisesRegex(ValueError,'paused'):
+            ts.change('routes','','false')
+        self.assertEqual([call.args[0] for call in self.command.call_args_list],['set','down'])
+        self.wait.assert_called_with({'state':'Stopped'})
+        self.assertEqual(ts.load_routes(),PLAN)
+
+    def test_external_edits_abort_recovery_before_restore_or_pause(self):
+        ts.save_routes(PLAN)
+        self.live.side_effect=OSError('inventory unavailable')
+        for edit in (dict(hostname='operator'),dict(protected=False),dict(state='Stopped'),
+                     dict(incoming=False,exit_node=False,subnets=[]),dict(subnets=[DEST])):
+            for lans in (ADDR,[]):
+                self.command.reset_mock()
+                self.wait.side_effect=[ValueError('first read failed'),None]
+                self.node.side_effect=lambda **kw:dict(NODE,**edit) if self.command.called else NODE
+                with self.subTest(edit=edit,lans=lans),patch.object(ts,'read_lans',return_value=(lans,ZONES)):
+                    with self.assertRaises(ts.RouteContextChanged):
+                        ts.change('ts-options','','true','true','requested',ts.OFFICIAL)
+                    self.assertEqual([c.args[0] for c in self.command.call_args_list],['set'])
+                    self.assertEqual(ts.load_routes(),PLAN)
+
+    def test_profile_switch_during_initial_settings_read_cannot_remove_routes(self):
+        ts.save_routes(PLAN)
+        for second in (NODE,dict(NODE,hostname='other',incoming=False,exit_node=False,subnets=[])):
+            self.profile.return_value='abcd'
+            def snapshot(**limits):
+                if self.profile.return_value=='abcd':
+                    self.profile.return_value='feed'
+                    return NODE
+                return second
+            self.node.side_effect=snapshot
+            with self.subTest(second=second),self.assertRaises(ts.RouteContextChanged):
+                ts.change('routes','','false')
+            self.command.assert_not_called()
+            self.assertEqual(ts.load_routes(),PLAN)
+
+    def test_foreign_selection_does_not_block_independent_local_preferences(self):
+        ts.save_routes(PLAN)
+        self.profile.return_value='feed'
+        old=dict(NODE,incoming=False,exit_node=False,subnets=[])
+        self.node.side_effect=lambda **kw:dict(NODE,subnets=[]) if self.command.called else old
+        ts.change('routes','','true')
+        self.assertEqual(self.command.call_count,1)
+        self.assertEqual(ts.load_routes(),PLAN)
+
+    def test_withdrawal_keeps_previous_selection_if_readback_switches_accounts(self):
+        wanted=dict(NODE,subnets=[],incoming=False,exit_node=False)
+        for profile in ('feed','abcd'):
+            ts.save_routes(PLAN)
+            self.command.reset_mock()
+            self.profile.return_value='abcd'
+            self.node.side_effect=lambda **kw:wanted if self.command.called else NODE
+            def readback(expected):
+                self.profile.return_value=profile
+                return expected
+            self.wait.side_effect=readback
+            with self.subTest(profile=profile):
+                if profile=='feed':
+                    with self.assertRaises(ts.RouteContextChanged):ts.change('routes','','false')
+                    self.assertEqual(ts.load_routes(),PLAN)
+                else:
+                    ts.change('routes','','false')
+                    self.assertIsNone(ts.load_routes())
+                self.assertEqual([c.args[0] for c in self.command.call_args_list],['set'])
+
+    def test_missing_control_server_cannot_clear_a_saved_selection(self):
+        ts.save_routes(PLAN)
+        self.node.return_value={k:v for k,v in NODE.items() if k!='control_url'}
+        with self.assertRaises(ts.RouteContextChanged):ts.change('routes','','false')
+        self.command.assert_not_called()
+        self.assertEqual(ts.load_routes(),PLAN)
+
+    def test_rollback_can_confirm_requested_state_but_not_another_account(self):
+        ts.save_routes(PLAN)
+        self.live.side_effect=OSError('inventory unavailable')
+        wanted=dict(NODE,subnets=[],incoming=False,exit_node=False)
+        restored=dict(NODE,subnets=[LAN])
+        for profile in ('abcd','feed'):
+            self.command.reset_mock()
+            self.profile.return_value='abcd'
+            self.node.side_effect=lambda **kw:(NODE,wanted,restored)[self.command.call_count]
+            def readback(expected):
+                if self.command.call_count==1:raise ValueError('first read failed')
+                self.profile.return_value=profile
+                return expected
+            self.wait.side_effect=readback
+            with self.subTest(profile=profile),patch.object(ts,'read_lans',return_value=(ADDR,ZONES)):
+                error='routed networks remain withdrawn' if profile=='abcd' else 'active profile'
+                with self.assertRaisesRegex(ValueError,error):ts.change('routes','','false')
+                self.assertEqual([c.args[0] for c in self.command.call_args_list],['set','set'])
+                self.assertEqual(ts.load_routes(),PLAN)
+
+    def test_rollback_does_not_activate_saved_paths_with_incoming_disabled(self):
+        ts.save_routes(PLAN)
+        old=dict(NODE,incoming=False,exit_node=False,subnets=[])
+        self.node.return_value=old
+        self.live.return_value={DEST}
+        self.wait.side_effect=[ValueError('readback unavailable'),None]
+        with self.assertRaisesRegex(ValueError,'Previous settings restored'):
+            ts.change('routes','','true')
+        self.live.assert_not_called()
+        self.assertEqual(self.command.call_args.args,
+                         ('set',*ts.args_for(old['hostname'],[],False,False)))
+        self.wait.assert_called_with(old)
+        self.assertEqual(ts.load_routes(),PLAN)
+
     def test_boot_withdrawal_checks_ownership_without_waiting_for_inventory(self):
         self.live.side_effect=self.node.side_effect=AssertionError('unexpected probe')
         self.profile.side_effect=['feed','abcd']
@@ -382,9 +516,10 @@ class AutoSharing(unittest.TestCase):
 
     def test_recovery_never_restores_or_pauses_a_different_profile(self):
         ts.save_routes(PLAN)
-        for phase,count in [('confirmation',1),('lookup',1),('pause',2)]:
+        for phase,count in [('confirmation',1),('lookup',1),('failed lookup',1),('pause',2)]:
             def lookup(paths):
-                if phase=='lookup':self.profile.return_value='feed'
+                if phase in ('lookup','failed lookup'):self.profile.return_value='feed'
+                if phase=='failed lookup':raise OSError()
                 return set(paths)
             def unconfirmed(expected):
                 if phase=='confirmation' or (phase=='pause' and self.command.call_count==2):
