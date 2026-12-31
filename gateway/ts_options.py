@@ -174,7 +174,10 @@ def read_lans():
             zones[r[3]]=r[-1] if r[3] not in zones else None
     # The passive LAN inventory is bundled even on Tailscale-only gateways.
     # Require the same live kernel evidence for standalone /32s as DNS does.
-    if any(raw.endswith('/32') for _,raw in addresses):
+    # Aliases on the same interface already go through subnet_inventory.
+    # Load the extra parser only for hosts on otherwise unnumbered devices.
+    hosts={dev for dev,raw in addresses if raw.endswith('/32')}
+    if hosts and hosts.difference(dev for dev,raw in addresses if not raw.endswith('/32')):
         if __name__=='__main__':
             ui=str(Path(__file__).resolve().parent/'ui')
             if ui not in sys.path:sys.path.insert(0,ui)

@@ -97,6 +97,23 @@ class ServiceAliases(unittest.TestCase):
             for expected in (PATHS,{},PATHS):
                 self.assertEqual(ts.route_choices([ROW],*ts.read_lans()),expected)
 
+    def test_only_standalone_hosts_need_link_metadata(self):
+        from gateway import lan
+        inline=self.names.replace('svc0','br0')
+        for listing in (self.names.splitlines()[0],inline,inline+'br0 192.168.10.8/32\n'):
+            with self.subTest(listing=listing),patch.object(ts,'run',side_effect=[listing,self.policy]), \
+                    patch.object(lan,'service_hosts',side_effect=AssertionError('unexpected host lookup')):
+                records,zones=ts.read_lans()
+                self.assertEqual(ts.route_choices([ROW],records,zones),PATHS)
+                if '/32' in listing:
+                    self.assertEqual(ts.route_choices([dict(ROW,gateway=self.host)],records,zones),{})
+        mixed=inline+'svc0 192.168.10.8/32\n'
+        with patch.object(ts,'run',side_effect=[mixed,self.policy]), \
+                patch.object(lan,'service_hosts',side_effect=lambda rows: rows) as verify:
+            live,zones=ts.read_lans()
+            verify.assert_called_once_with(live)
+            self.assertEqual(ts.route_choices([ROW],live,zones),{})
+
 
 class RouteTable(unittest.TestCase):
     def choices(self,*rows,addresses=ADDR,zones=ZONES):
