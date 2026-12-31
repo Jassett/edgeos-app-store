@@ -36,6 +36,7 @@ prepare() {
     [ "$(readlink -f "$0")" = $BASE/er-apps.sh ] || install -m 755 "$0" $BASE/er-apps.sh
     printf '#!/bin/sh\nexec sh %s/er-apps.sh boot\n' $BASE > $BOOT
     chmod 755 $BOOT
+    ln -sf $BASE/er-apps.sh /usr/bin/er-apps
 }
 
 # fetch URL destino sha256
@@ -90,20 +91,21 @@ EOF
     systemctl daemon-reload
 }
 
-# redirect A|D : anade o quita la redireccion 53 -> AdGuard en la LAN
+# Las reglas viven en una cadena propia (ER_DNS). dns-on guarda la IP del
+# equipo de prueba, o nada para toda la red.
 redirect() {
+    if [ "$1" = D ]; then iptables -t nat -F ER_DNS 2>/dev/null || true; return 0; fi
     ip=$(lan_ip)
+    src=$(cat $BASE/dns-on 2>/dev/null || true)
+    iptables -t nat -N ER_DNS 2>/dev/null || true
+    iptables -t nat -C PREROUTING -j ER_DNS 2>/dev/null || iptables -t nat -A PREROUTING -j ER_DNS
     for p in udp tcp; do
-        r="PREROUTING -i $LAN_IF -d $ip -p $p --dport 53 -j REDIRECT --to-ports $DNS_PORT"
-        if [ "$1" = A ]; then
-            iptables -t nat -C $r 2>/dev/null || iptables -t nat -A $r
-        else
-            while iptables -t nat -D $r 2>/dev/null; do :; done
-        fi
+        set -- ER_DNS -i "$LAN_IF" ${src:+-s "$src"} -d "$ip" -p $p --dport 53 -j REDIRECT --to-ports $DNS_PORT
+        iptables -t nat -C "$@" 2>/dev/null || iptables -t nat -A "$@"
     done
 }
 
-redirected() { iptables -t nat -C PREROUTING -i "$LAN_IF" -d "$(lan_ip)" -p udp --dport 53 -j REDIRECT --to-ports $DNS_PORT 2>/dev/null; }
+redirected() { iptables -t nat -S ER_DNS 2>/dev/null | grep -q REDIRECT; }
 
 # resolves PUERTO : hay respuesta real en ese puerto de la IP LAN
 resolves() {
@@ -165,7 +167,7 @@ diagnose() {
         echo "Clientes redirigidos a AdGuard: $(if redirected; then echo si; else echo no; fi)"
     fi
     if [ -x $BASE/bin/tailscale ]; then
-        echo "Tailscale: $($BASE/bin/tailscale status 2>&1 | head -1)"
+        echo "Tailscale:"; check_tailscale
     fi
     echo "Libre en /config: $(df -Pm /config | awk 'NR==2{print $4}') MB"
     echo "Memoria disponible: $(free -m | awk '/^Mem:/{print $7}') MB"
@@ -192,7 +194,7 @@ install_adguard() {
     echo
     echo "Abre http://$(lan_ip):$WEB_PORT y crea tu usuario."
     echo "En el asistente pon el puerto DNS $DNS_PORT (no 53)."
-    echo "Despues vuelve aqui y activa el filtrado DNS (opcion 3)."
+    echo "Despues vuelve aqui y activa el filtrado DNS (opcion 2)."
 }
 
 install_tailscale() {
@@ -210,17 +212,42 @@ install_tailscale() {
     units
     systemctl enable er-tailscale
     systemctl restart er-tailscale
-    net=$(ip -4 route show dev "$LAN_IF" proto kernel | awk '{print $1; exit}')
     echo
-    echo "Para conectar (abre el enlace que muestre):"
-    echo "  sudo $BASE/bin/tailscale up --accept-dns=false --advertise-routes=$net"
+    echo "Instalado. Ahora usa la opcion 5 para conectarlo."
 }
 
+dns_mode() {
+    if [ ! -f $BASE/dns-on ]; then echo "desactivado"
+    elif [ -s $BASE/dns-on ]; then echo "solo el equipo $(cat $BASE/dns-on)"
+    else echo "toda la red"; fi
+}
+
+# dns_on [IP] : sin IP filtra toda la red
 dns_on() {
+    src=${1:-}
+    if [ -n "$src" ]; then
+        echo "$src" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$' || die "IP no valida: $src"
+    fi
     adguard_up || die "AdGuard no resuelve en el puerto $DNS_PORT; termina el asistente"
-    touch $BASE/dns-on
+    redirect D
+    printf %s "$src" > $BASE/dns-on
     redirect A
-    echo "Filtrado activo. Si AdGuard se cae, el DNS vuelve al router en ~15 s."
+    echo "Filtrado activo: $(dns_mode). Si AdGuard se cae, el DNS vuelve al router en ~15 s."
+}
+
+dns_menu() {
+    echo "  1) Toda la red"
+    echo "  2) Solo un equipo (prueba)"
+    printf 'Opcion: '; read -r o
+    case "$o" in
+        1) dns_on ;;
+        2)
+            mine=$(who -m | sed -n 's/.*(\([0-9.]*\)).*/\1/p')
+            printf 'IP del equipo [%s]: ' "$mine"; read -r ip
+            ip=${ip:-$mine}
+            [ -n "$ip" ] || die "falta la IP"
+            dns_on "$ip" ;;
+    esac
 }
 
 dns_off() { rm -f $BASE/dns-on; redirect D; echo "Filtrado desactivado."; }
@@ -241,7 +268,55 @@ remove_tailscale() {
     echo "Quitado. La identidad queda en $BASE/tailscale"
 }
 
+# ask "pregunta" s|n : verdadero si la respuesta es si
+ask() {
+    if [ "$2" = s ]; then hint=S/n; else hint=s/N; fi
+    printf '%s [%s]: ' "$1" "$hint"; read -r a
+    case "${a:-$2}" in s|S|si|SI|y|Y) return 0 ;; *) return 1 ;; esac
+}
+
+connect_tailscale() {
+    ts=$BASE/bin/tailscale
+    [ -x $ts ] || die "instala Tailscale primero"
+    wan=$(ip -4 route show default | awk '{for(i=1;i<NF;i++) if($i=="dev"){print $(i+1); exit}}')
+    echo "Que redes quieres alcanzar desde fuera?"
+    routes=
+    list=$(ip -4 route show proto kernel scope link | awk '!/linkdown/ {print $1 ":" $3}')
+    for item in $list; do
+        net=${item%:*}; dev=${item#*:}
+        case "$dev" in "$wan"|tailscale0|lo) continue ;; esac
+        def=n; [ "$dev" = "$LAN_IF" ] && def=s
+        if ask "  Compartir $net ($dev)" $def; then routes=${routes:+$routes,}$net; fi
+    done
+    exit_node=false
+    if ask "Usar este router como nodo de salida (exit node)" n; then exit_node=true; fi
+    host=$(hostname | tr 'A-Z' 'a-z')
+    printf 'Nombre en Tailscale [%s]: ' "$host"; read -r a
+    host=${a:-$host}
+    echo
+    echo "Redes: ${routes:-ninguna} | exit node: $exit_node | nombre: $host"
+    ask "Aplicar" s || return 0
+    echo "Si aparece un enlace, abrelo e inicia sesion."
+    $ts up --reset --accept-dns=false --advertise-routes="$routes" --advertise-exit-node=$exit_node --hostname="$host"
+    echo
+    echo "Conectado. En https://login.tailscale.com/admin/machines, en este equipo:"
+    echo "  - Edit route settings: aprueba las redes y el exit node"
+    echo "  - Disable key expiry, para que no se desconecte en unos meses"
+    printf 'Pulsa Enter cuando lo hayas hecho: '; read -r a
+    check_tailscale
+}
+
+check_tailscale() {
+    $BASE/bin/tailscale status --json 2>/dev/null | perl -MJSON::PP -e '
+        my $s = decode_json(do { local $/; <STDIN> })->{Self} || {};
+        my @r = grep { !/^100\.|:/ || $_ eq "::/0" } @{ $s->{AllowedIPs} || [] };
+        print "Estado: ", ($s->{Online} ? "conectado" : "sin conexion"), "\n";
+        print "Aprobado en la consola: ", (@r ? "@r" : "ninguna ruta"), "\n";
+    ' || echo "No se pudo consultar Tailscale"
+}
+
 boot() {
+    ln -sf $BASE/er-apps.sh /usr/bin/er-apps
     units
     if [ -x $BASE/bin/AdGuardHome ]; then
         systemctl enable er-adguard er-dns.timer
@@ -257,42 +332,68 @@ status() {
     for s in er-adguard er-tailscale er-dns.timer; do
         echo "$s: $(systemctl is-active $s || true)"
     done
-    [ -f $BASE/dns-on ] && echo "filtrado DNS: activado" || echo "filtrado DNS: desactivado"
+    echo "filtrado DNS: $(dns_mode)"
 }
 
+state() { if [ -x "$BASE/bin/$1" ]; then echo "instalado"; else echo "disponible"; fi; }
+
 menu() {
-    cat <<EOF
+    while :; do
+        cat <<EOF2
+
+  EdgeOS App Store
+
+  AdGuard Home   $(state AdGuardHome)   filtrado: $(dns_mode)
+  Tailscale      $(state tailscaled)
 
   1) Instalar/actualizar AdGuard Home
-  2) Instalar/actualizar Tailscale
-  3) Activar filtrado DNS
-  4) Desactivar filtrado DNS
-  5) Quitar AdGuard Home
-  6) Quitar Tailscale
-  7) Diagnostico
+  2) Activar filtrado DNS
+  3) Desactivar filtrado DNS
+  4) Instalar/actualizar Tailscale
+  5) Conectar o configurar Tailscale
+  6) Diagnostico
+  7) Quitar AdGuard Home
+  8) Quitar Tailscale
   0) Salir
-EOF
-    printf 'Opcion: '; read -r o
-    case "$o" in
-        1) install_adguard ;;
-        2) install_tailscale ;;
-        3) dns_on ;;
-        4) dns_off ;;
-        5) remove_adguard ;;
-        6) remove_tailscale ;;
-        7) diagnose ;;
-        *) exit 0 ;;
-    esac
+EOF2
+        printf 'Opcion: '; read -r o || break
+        case "$o" in
+            1) cmd=install-adguard ;;
+            2) cmd=dns-menu ;;
+            3) cmd=dns-off ;;
+            4) cmd=install-tailscale ;;
+            5) cmd=connect-tailscale ;;
+            6) cmd=diagnose ;;
+            7) cmd=remove-adguard ;;
+            8) cmd=remove-tailscale ;;
+            0) break ;;
+            *) continue ;;
+        esac
+        # proceso aparte: un error no cierra el menu
+        sh "$0" "$cmd" || true
+    done
+}
+
+# Al abrir un script recien descargado, actualiza la copia instalada.
+refresh() {
+    [ -f $BASE/er-apps.sh ] || return 0
+    [ "$(readlink -f "$0")" != $BASE/er-apps.sh ] || return 0
+    install -m 755 "$0" $BASE/er-apps.sh
+    boot >/dev/null 2>&1
 }
 
 case "${1:-menu}" in
-    menu) menu ;;
+    menu) refresh; menu ;;
     boot) boot ;;
     check) check ;;
     install-adguard) install_adguard ;;
     install-tailscale) install_tailscale ;;
-    dns-on) dns_on ;;
+    connect-tailscale) connect_tailscale ;;
+    dns-menu) dns_menu ;;
+    dns-on) dns_on "${2:-}" ;;
     dns-off) dns_off ;;
+    remove-adguard) remove_adguard ;;
+    remove-tailscale) remove_tailscale ;;
     status) status ;;
     diagnose) diagnose ;;
     run-adguard) run_adguard ;;

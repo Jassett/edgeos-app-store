@@ -2,33 +2,35 @@
 
 AdGuard Home y Tailscale en EdgeRouter (EdgeOS 3.x).
 
-> **Estado: en pruebas.** En un EdgeRouter 4 funcionan la instalación, el filtrado DNS y el respaldo al DNS del router si AdGuard se para o se cuelga. Falta probar un reinicio y el ER-X-SFP.
+> **Estado: en pruebas.** En un EdgeRouter 4 funcionan la instalación, el filtrado DNS (toda la red o un equipo) y el respaldo al DNS del router si AdGuard se para o se cuelga. Falta probar un reinicio y el ER-X-SFP.
 
 | Equipo | Arquitectura |
 |---|---|
 | EdgeRouter 4 | mips64 |
-| ER-X-SFP | mipsle (memoria y flash muy justas) |
+| ER-X-SFP | mipsle (pensado solo para Tailscale) |
 
 ## Instalar
 
 Entra por SSH al router y ejecuta:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Jassett/edgeos-app-store/edgerouter/er-apps.sh -o er-apps.sh
-sudo sh er-apps.sh
+curl -fsSL https://raw.githubusercontent.com/Jassett/edgeos-app-store/edgerouter/er-apps.sh -o /tmp/er-apps.sh && sudo sh /tmp/er-apps.sh
 ```
 
-Después de la primera instalación el menú queda en `sudo sh /config/er-apps/er-apps.sh`.
+Después de la primera instalación el menú se abre con `sudo er-apps`. Repetir el comando de arriba actualiza el script.
 
-1. Instala AdGuard Home, abre `http://IP-DEL-ROUTER:3000` y en el asistente usa el puerto DNS **5300**.
-2. Activa el filtrado DNS (opción 3). Si AdGuard deja de resolver, el DNS vuelve al router en unos 15 s; el diagnóstico es la opción 7.
-3. Instala Tailscale y ejecuta el comando `tailscale up` que muestra.
+## AdGuard Home
 
-## Si te quedas sin DNS
+1. Opción 1 del menú. Abre `http://IP-DEL-ROUTER:3000` y en el asistente usa el puerto DNS **5300**.
+2. Opción 2 para filtrar: toda la red, o **solo un equipo** para probar sin afectar al resto. Ese equipo debe usar el router como DNS.
 
-```sh
-sudo sh /config/er-apps/er-apps.sh dns-off
-```
+Si AdGuard deja de resolver, el DNS vuelve al router en unos 15 s y el filtrado regresa solo cuando se recupera.
+
+Para quitar el filtrado sin el menú: `sudo er-apps dns-off`
+
+## Tailscale
+
+Opción 4 para instalar y opción 5 para conectar: elige qué redes compartir, el nodo de salida y el nombre. Después aprueba las rutas en la consola de Tailscale.
 
 ## Límites
 
