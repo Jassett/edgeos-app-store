@@ -38,6 +38,27 @@ class Compatibility(unittest.TestCase):
             with self.subTest(name=name),self.assertRaises(ValueError):
                 compat.Facts.parse(REPORT+f'UCG_{name}={a}\nUCG_{name}={b}\n')
 
+    def test_diagnostics_keep_exact_fields_in_discovery_order(self):
+        report=REPORT.replace("UCG_BUSY=53 1053 13443 13000","UCG_BUSY=")
+        report+=("UCG_ARCH_HINT=amd64\n UCG_ARCH=amd64\nUCG_BUSY\nUCG_BUSY_COUNT=9\n"
+                 "UCG_PANEL_CLIENT=br20 172.22.9.34\nUCG_LAN=br3 10.77.0.1/23\n"
+                 "UCG_PANEL_CLIENT_EXTRA=ignored\nUCG_UNKNOWN=UCG_PANEL_CLIENT=ignored\n"
+                 "UCG_PANEL_CLIENT\nUCG_PANEL_CLIENT=\nUCG_MODEL=lab=one\n"
+                 "UCG_ZONE=br0 UBIOS_LAN_LOCAL_USER\nUCG_PANEL_CLIENT=invalid=value\n"
+                 "UCG_PANEL_CLIENT=br0 10.77.0.3\nUCG_PANEL_CLIENT=br20 172.22.9.34")
+        facts=compat.Facts.parse(report.replace("\n","\r\n"))
+        self.assertEqual(facts.neighbours,("br20 172.22.9.34","","invalid=value",
+                                           "br0 10.77.0.3","br20 172.22.9.34"))
+        self.assertEqual(facts.model,"lab=one")
+        self.assertEqual(facts.busy,set())
+        self.assertEqual(facts.addresses["10.77.0.1/23"],["br0","br3"])
+        self.assertIsNone(facts.zones["br0"])
+
+    def test_empty_or_identical_duplicates_remain_ambiguous(self):
+        for extra in ("UCG_BUSY=\n","UCG_ARCH=arm64\n","UCG_PEER=\nUCG_PEER=\n"):
+            with self.subTest(extra=extra),self.assertRaises(ValueError):
+                compat.Facts.parse(REPORT+extra)
+
     def test_platform_match(self):
         for arch in compat.PLATFORMS:
             self.assertEqual(compat.Facts.parse(REPORT.replace("arm64", arch)).arch, arch)

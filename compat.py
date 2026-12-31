@@ -457,9 +457,18 @@ class Facts:
 
     @classmethod
     def parse(cls, output):
-        lines = output.splitlines()
+        # Keep the neighbour table out of repeated field lookups.
+        # Order and duplicates matter for both clients and LAN diagnostics.
+        lines, neighbours = [], []
+        client = "UCG_PANEL_CLIENT="
+        for line in output.splitlines():
+            if line.startswith(client):
+                neighbours.append(line[len(client):])
+            elif line.startswith("UCG_"):
+                lines.append(line)
         def values(name):
-            return [x.split("=", 1)[1] for x in lines if x.startswith("UCG_" + name + "=")]
+            prefix = "UCG_" + name + "="
+            return [line[len(prefix):] for line in lines if line.startswith(prefix)]
         arch = values("ARCH")
         if len(arch) != 1 or arch[0] not in PLATFORMS:
             raise ValueError("Cannot determine the gateway architecture")
@@ -516,7 +525,7 @@ class Facts:
         return cls(arch[0], interfaces, set(map(int,busy)), values("EXISTS") == ["1"],
                    apps[0], peer, link, bool(values("CUSTOM")),zones,values("TS_OPTIONS")==["1"],
                    values("PYTHON") in ([],["1"]),values("UPDATES")==["1"],
-                   values("LEGACY_FILTER")==["1"],values("PANEL_ACCESS")==["1"], tuple(values("PANEL_CLIENT")),
+                   values("LEGACY_FILTER")==["1"],values("PANEL_ACCESS")==["1"], tuple(neighbours),
                    values("CAN_ADD")==["1"],values("MANAGER_UPDATES")==["1"],values("MANAGER_AUTO")==["1"],
                    values("SAVED_ONLY")==["1"],os_version,network_version,
                    'Verified' if verified else 'Compatible',app_auto=values("APP_AUTO")==["1"],
