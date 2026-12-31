@@ -56,6 +56,8 @@ During installation or under **Configure account, subnets and exit node**, selec
 
 The gateway must already have a single private IPv4 route through a trusted LAN router. The store reads existing routes without changing UniFi, DHCP or DNS. It skips default routes, guest next hops, VPN interfaces and ambiguous paths. Choose up to 16 non-overlapping private subnets in total, each /16 or smaller.
 
+A verified UniFi service address on your LAN can coexist with subnet sharing. A next hop must be another router. Addresses owned by this gateway are never eligible.
+
 If the route disappears or moves to a different gateway or interface, the store withdraws that advertisement. It keeps the selection and automatically advertises it again when the original path returns. A changed next hop requires deselecting the old entry, applying, then selecting the new path. Uncheck a route to forget it permanently.
 
 The watcher runs only with a routed selection. It checks routing changes and periodically rechecks the table. Updates can take a few seconds to reach clients. A route can still exist if the downstream device is offline or a firewall blocks traffic. Test a service from outside the LAN.

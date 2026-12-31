@@ -551,9 +551,7 @@ def panel_prompt(facts, primary, current='', peer=''):
     available = [primary] + sorted((a for a in available if a != primary), key=lambda a:int(a.ip))
     heading('Web dashboard access', 'AdGuard Home')
     note('Dashboard access is independent of DNS filtering.',tone='muted')
-    if current:
-        detail('Current',panel_access.describe(current),'green')
-    print()
+    if not current:print()
     clients = {}
     for a in available:
         dev = facts.addresses[str(a)][0]
@@ -573,22 +571,24 @@ def panel_prompt(facts, primary, current='', peer=''):
         option(i, f'{a.network} · {dev} · router {a.ip}', digits=len(str(len(available))))
     tunnels = panel_access.tunnel_networks(facts) if current else []
     if tunnels:
-        note('Teleport · HTTPS only. Select a listed entry or enter a client IP.',tone='accent')
         for dev,a in tunnels:
             available.append(a)
             label = str(a.ip) if a.network.prefixlen == 32 else str(a.network)
             option(len(available), f'{label} · {dev} · Teleport')
-        note('A single IP grants only that address. Your current LAN access is kept if you select only Teleport.',tone='muted')
+        note('Choosing only Teleport keeps your LAN access.',tone='muted')
     elif current:
         note('For Teleport, connect first and reopen this menu.',tone='muted')
-    print()
-    note('Enter network numbers or IP addresses separated by commas.')
+    if not current:print()
+    note('Enter network numbers or IPs separated by commas.')
     if current:
-        note('all  All eligible local networks, including guests where UniFi permits.',tone='gold')
-        note('Press Enter to keep current access and go back.',tone='muted')
+        note('all  Eligible LANs now, including allowed guests.',tone='gold')
+        note('New VLANs are not added automatically.',tone='gold')
     if codes:
         note('?  Show detected devices and their codes E1, E2…', tone='accent')
     note('Access follows the device IP. Reserve it in UniFi.',tone='muted')
+    if current:
+        note('Press Enter to keep current access and go back.',tone='muted')
+        note('Saved HTTPS access · '+panel_access.describe(current),tone='green')
     default = 'keep' if current else peer
     while True:
         raw = ask('Dashboard access', default)
@@ -662,6 +662,8 @@ def change_panel(ssh,facts):
         note('The dashboard already allows these sources.')
         return
     note('This replaces the current list. Omitted IPs will lose dashboard access.',tone='gold')
+    if panel_access.SUFFIX in old and panel_access.SUFFIX not in policy:
+        note('This also removes Teleport dashboard access.',tone='gold')
     note('Only the HTTPS dashboard will restart. DNS and users stay unchanged.')
     if not actions('Apply',safe_default=True):
         note('Canceled without changes.')
@@ -1092,6 +1094,17 @@ def display_status(output, *, preparing=False):
         status_line(line)
 
 
+def recovery_components(last):
+    """Only repeat known service names from the last automatic check."""
+    names={'startup timer':'startup timer','Tailscale':'Tailscale','AdGuard':'AdGuard','DNS':'DNS',
+           'HTTPS':'HTTPS dashboard','updates':'updates','stopliga':'StopLiga','netbird':'NetBird','movistar':'Movistar'}
+    components=last.split()
+    if components[:2]==['startup','timer']:components[:2]=['startup timer']
+    if len(set(components))==len(components) and all(key in names for key in components):
+        return ', '.join(names[key] for key in components)
+    return ''
+
+
 def status_summary(output, *, failed=False):
     """Summarize only explicit evidence in the installed manager's report."""
     lines=output.splitlines()
@@ -1166,14 +1179,11 @@ def status_summary(output, *, failed=False):
     elif '· Automatic updates off · store and all apps' in report:add('Updates','Manual','muted')
     elif after('· Updates every 24 hours · '):add('Updates','Check schedule','gold')
     last=after('· Check recovery · ')
-    names={'startup timer':'startup timer','Tailscale':'Tailscale','AdGuard':'AdGuard','DNS':'DNS',
-           'HTTPS':'HTTPS dashboard','updates':'updates','stopliga':'StopLiga','netbird':'NetBird','movistar':'Movistar'}
-    components=last.split()
-    if components[:2]==['startup','timer']:components[:2]=['startup timer']
+    components=recovery_components(last)
     if after('· Check offline recovery'):
         add('Recovery','Service or timer unconfirmed · Run Repair','gold')
-    elif components and len(set(components))==len(components) and all(key in names for key in components):
-        add('Recovery','Last check · Review '+', '.join(names[key] for key in components),'gold')
+    elif components:
+        add('Recovery','Last check · Review '+components,'gold')
     elif after('· Last recovery failed'):
         add('Recovery','Last check failed · See Details','gold')
     elif last:
@@ -1268,7 +1278,11 @@ def repair_notice(output):
         return 'Automatic recovery is still unconfirmed. Check ucgf-recovery.service and ucgf-recovery.timer.'
     if ('· Offline recovery · enabled' in lines and
             any(line.startswith(('· Last recovery failed','· Check recovery · ')) for line in lines)):
-        return 'The last automatic check may predate Repair. Reopen Status and diagnostics after the next five-minute check.'
+        prefix='· Check recovery · '
+        last=next((line[len(prefix):] for line in lines if line.startswith(prefix)),'')
+        components=recovery_components(last)
+        alert='Last recovery alert · '+components+'. It' if components else 'The last automatic check'
+        return alert+' may predate Repair. Reopen Status and diagnostics after the next five-minute check.'
 
 
 def wizard_status(ssh, *, preparing=False):

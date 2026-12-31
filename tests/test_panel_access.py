@@ -3,6 +3,7 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -212,6 +213,32 @@ class Access(unittest.TestCase):
             with self.assertRaises(ValueError):panel.validate_live(A,policy.replace('br20','wan0'))
         with patch('builtins.input',return_value='all'):
             self.assertEqual(w.panel_prompt(self.f,A,current=OLD),'local')
+
+    def test_short_console_distinguishes_saved_access_from_new_vlan(self):
+        extra='UCG_LAN=br5 10.73.5.1/24\nUCG_ZONE=br5 UBIOS_CUSTOM2_LOCAL_USER\n'
+        extra+='UCG_PANEL_TELEPORT=tlprt0 10.73.40.1/24\n'
+        added=Facts.parse(REPORT+extra)
+        saved=panel.edit_policy(added,A,panel.encode(self.f,A,'local'),'10.73.40.3')
+        with patch.object(w.selector,'terminal_size',return_value=os.terminal_size((54,16))), \
+             patch('builtins.input',return_value=''):
+            self.assertIsNone(w.panel_prompt(added,A,current=saved))
+        # Two header rows and the input prompt leave thirteen lines visible.
+        visible=' '.join(' '.join(self.out.getvalue().splitlines()[-13:]).split())
+        self.assertIn('1 10.73.0.0/24',visible)
+        self.assertIn('2 10.73.5.0/24',visible)
+        self.assertIn('New VLANs are not added automatically.',visible)
+        self.assertTrue(visible.endswith('Saved HTTPS access · '+panel.describe(saved)),visible)
+
+    def test_replacing_teleport_with_local_access_warns_before_apply(self):
+        self.f.teleport=('tlprt0 10.73.40.1/24',)
+        saved=panel.edit_policy(self.f,A,OLD,'10.73.40.3')
+        with patch.object(w,'read_panel_file',return_value=f'{A} {saved}\n'.encode()), \
+             patch('builtins.input',return_value='all'),patch.object(w,'actions',return_value=False) as confirm, \
+             patch.object(ucg,'execute') as apply:
+            w.change_panel([],self.f)
+            confirm.assert_called_once_with('Apply',safe_default=True)
+            apply.assert_not_called()
+        self.assertIn('This also removes Teleport dashboard access.',self.out.getvalue())
 
     def test_saved_local_access_does_not_follow_new_lans(self):
         policy=panel.encode(self.f,A,'local')

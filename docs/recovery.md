@@ -32,6 +32,8 @@ Before updating, save separate backups of UniFi and your apps. Keep local consol
 
 The store waits for UniFi to finish restoring its applications. Recovery uses local files and checks the menu shortcut, services and DNS rules. The timer schedules a check at 90 seconds of uptime and every five minutes. A pending UniFi restore can delay those checks. [See the measured upgrade times](../TESTING.md#ucg-fiber-results).
 
+**Last recovery alert** shows the last automatic check. After a successful Repair, wait for the next check and reopen **Status and diagnostics**. If the warning persists, check the named app. **HTTPS dashboard** refers to local AdGuard access. **UniFi Cloud** checks the gateway’s connection to UniFi.
+
 **If firmware removes every startup entry, run Repair manually.** Lost persistent data requires an external backup.
 
 ## Restore an installation

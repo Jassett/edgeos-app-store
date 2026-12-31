@@ -542,6 +542,17 @@ class Native(unittest.TestCase):
                 else:self.assertNotIn('may predate',text)
                 if failed in output:self.assertIn('Last recovery failed',text)
 
+    def test_final_repair_notice_distinguishes_dashboard_from_cloud_https(self):
+        enabled='· Offline recovery · enabled\n· Check recovery · '
+        notice=router.w.repair_notice(enabled+'Tailscale HTTPS\nTCP 8883 · detected · HTTPS · OK')
+        self.assertIn('Last recovery alert · Tailscale, HTTPS dashboard.',notice)
+        self.assertIn('may predate Repair',notice)
+        for invalid in ('HTTPS private-fixture','HTTPS HTTPS','private-fixture'):
+            with self.subTest(invalid=invalid):
+                result=router.w.repair_notice(enabled+invalid)
+                self.assertEqual(result,router.w.repair_notice(enabled))
+                self.assertNotIn('private-fixture',result)
+
     def test_repair_failures_do_not_repeat_repair_or_hide_connection_errors(self):
         w=router.w
         for step in ('repair','status'):
