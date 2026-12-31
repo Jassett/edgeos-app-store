@@ -285,12 +285,15 @@ sha256sum(){ command shasum -a 256 -c SHA256SUMS >/dev/null; }
         self.assertFalse((self.data/'pending').exists())
         status=self.runtime/'ucgf-recovery.status'
         status.touch()
+        previous=self.runtime/'ucgf-recovery.status.previous'
+        os.link(status,previous)
         retry=self.runtime/'ucgf-ipv6-tried'
         retry.touch()
         result=self.execute('cleanup')
         self.assertEqual(result.returncode,0,result.stderr)
         self.assertFalse(self.data.exists())
         self.assertFalse(status.exists())
+        self.assertFalse(previous.exists())
         self.assertTrue(retry.exists())  # No IPv6 configuration in this fixture.
 
     def test_adguard_then_tailscale(self):

@@ -1178,7 +1178,8 @@ def status_line(line):
     tone='plain'
     if re.fullmatch(r'ucgf-\S+ failed / \S+',line):
         tone='error'
-    elif ('unconfirmed' in line or line.startswith(('Warning · ', '· Check ', '· Last recovery failed', '· HTTPS certificate expires ',
+    elif ('unconfirmed' in line or line.startswith(('Warning · ', '· Check ', '· Last recovery failed', '· This alert predates ',
+            '· HTTPS certificate expires ',
             '· Tailscale · NeedsLogin', '· Tailscale · Stopped')) or
             re.fullmatch(r'ucgf-\S+ inactive / \S+',line)):
         tone='gold'
@@ -1241,6 +1242,13 @@ def recovery_components(last):
     if len(set(components))==len(components) and all(key in names for key in components):
         return ', '.join(names[key] for key in components)
     return ''
+
+
+def earlier_alert(report,components):
+    # Older managers cannot prove when an alert was saved.
+    if components and '· This alert predates the last update or repair.' in report:
+        return ('Before update or repair · '+components+
+                '. Reopen Status in 5 min. If unchanged, see Details.')
 
 
 def status_summary(output, *, failed=False):
@@ -1322,6 +1330,8 @@ def status_summary(output, *, failed=False):
     components=recovery_components(last)
     if after('· Check offline recovery'):
         add('Recovery','Service or timer unconfirmed · Run Repair','gold')
+    elif prior:=earlier_alert(report,components):
+        add('Recovery',prior,'gold')
     elif components:
         add('Recovery','Last check · Review '+components,'gold')
     elif after('· Last recovery failed'):
@@ -1421,6 +1431,7 @@ def repair_notice(output):
         prefix='· Check recovery · '
         last=next((line[len(prefix):] for line in lines if line.startswith(prefix)),'')
         components=recovery_components(last)
+        if prior:=earlier_alert(lines,components):return prior
         alert='Last recovery alert · '+components+'. It' if components else 'The last automatic check'
         return alert+' may predate Repair. Reopen Status and diagnostics after the next five-minute check.'
 

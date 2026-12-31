@@ -553,6 +553,21 @@ class Native(unittest.TestCase):
                 self.assertEqual(result,router.w.repair_notice(enabled))
                 self.assertNotIn('private-fixture',result)
 
+    def test_repair_and_status_explain_a_verified_earlier_alert_consistently(self):
+        w=router.w
+        enabled='· Offline recovery · enabled\n'
+        earlier='· This alert predates the last update or repair.\n'
+        failed='· Last recovery failed. Check the recovery service journal.\n'
+        warning='· Check recovery · Tailscale HTTPS\n'
+        for unit in ('',failed):
+            output=enabled+unit+warning+earlier
+            notice=w.repair_notice(output)
+            self.assertIn(('Recovery',notice,'gold'),w.status_summary(output))
+            self.assertIn('If unchanged, see Details.',notice)
+            self.assertIn('Before update or repair · Tailscale, HTTPS dashboard',notice)
+            self.assertNotEqual(w.repair_notice(enabled+unit+warning),notice)
+        self.assertNotIn('private-fixture',w.repair_notice(enabled+'· Check recovery · private-fixture\n'+earlier))
+
     def test_repair_failures_do_not_repeat_repair_or_hide_connection_errors(self):
         w=router.w
         for step in ('repair','status'):

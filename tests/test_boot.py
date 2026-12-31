@@ -197,6 +197,71 @@ out=$(recovery_status)
 [[ $out == *'use Repair'* && $out != *'services checked'* ]]
 ''')
 
+    def test_alert_identity_survives_skipped_checks_but_not_a_repeat_failure(self):
+        self.check_script(r'''
+systemctl(){
+    case "$1" in
+        is-failed) [[ $failed == yes ]] ;;
+        is-active|is-enabled) return 0 ;;
+        *) exit 91 ;;
+    esac
+}
+if [[ $(uname) == Darwin ]]; then
+    ln(){ if [[ $1 == -fT && $2 == -- ]]; then shift 2; command ln -f "$@"; else command ln "$@"; fi; }
+fi
+failed=yes
+alert='· Check recovery · Tailscale HTTPS'
+prior=$REC_STATUS.previous
+remember_recovery_alert
+[[ ! -e $prior ]]
+printf '%s\n' "$alert" > "$REC_STATUS"
+[[ $(recovery_status) != *predates* && ! -e $prior ]]
+remember_recovery_alert
+remember_recovery_alert
+out=$(recovery_status)
+[[ $out == *'Last recovery failed'* && $out == *"$alert"* && $out == *predates* ]]
+# A skipped pass may clear the unit failure without replacing its report.
+failed=no
+out=$(recovery_status)
+[[ $out != *'Last recovery failed'* && $out == *"$alert"* && $out == *predates* ]]
+# Same bytes and timestamp, but a new check. The alert is current again.
+failed=yes
+cp -p "$REC_STATUS" "$REC_STATUS.tmp"
+mv -f "$REC_STATUS.tmp" "$REC_STATUS"
+out=$(recovery_status)
+[[ $out == *'Last recovery failed'* && $out == *"$alert"* && $out != *predates* ]]
+remember_recovery_alert
+printf '· Offline recovery · services checked\n' > "$REC_STATUS.tmp"
+mv -f "$REC_STATUS.tmp" "$REC_STATUS"
+failed=no
+out=$(recovery_status)
+[[ $out == *'services checked'* && $out != *'Check recovery'* && $out != *predates* ]]
+''')
+
+    def test_alert_hint_is_optional_and_never_follows_links(self):
+        self.check_script(r'''
+systemctl(){ [[ $1 != is-failed ]]; }
+prior=$REC_STATUS.previous
+printf '· Check recovery · HTTPS\n' > "$REC_STATUS"
+TEST=1
+remember_recovery_alert
+[[ ! -e $prior ]]
+TEST=0
+ln -s "$REC_STATUS" "$prior"
+out=$(recovery_status)
+[[ $out == *'Check recovery · HTTPS'* && $out != *predates* ]]
+rm "$prior"
+ln(){ return 1; }
+remember_recovery_alert
+out=$(recovery_status)
+[[ $out == *'Check recovery · HTTPS'* && $out != *predates* ]]
+unset -f ln
+mv "$REC_STATUS" "$D/other"
+ln -s "$D/other" "$REC_STATUS"
+remember_recovery_alert
+[[ ! -e $prior && $(recovery_status) != *HTTPS* ]]
+''')
+
     def test_batch_inventory_one_ip_call_excludes_aliases_tunnels_and_all_uplinks(self):
         source=(ucg.GATEWAY/'manage').read_text()
         fake_ip=r'''

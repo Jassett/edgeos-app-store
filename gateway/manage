@@ -720,6 +720,19 @@ connectivity() {
     printf 'UCG_LINK=%s %s %s %s\n' "$cloud" "$web" "$routes" "$dns"
 }
 
+remember_recovery_alert() {
+    # Recovery replaces the report atomically. A hard link in /run identifies
+    # this exact report even across a clock change or an identical new failure.
+    # This optional hint must never change the outcome of an update or Repair.
+    local line=''
+    if [[ $TEST == 0 && -f $REC_STATUS && ! -L $REC_STATUS ]]; then
+        IFS= read -r -n 160 line < "$REC_STATUS" || return 0
+        if [[ $line == '· Check recovery · '* ]]; then
+            ln -fT -- "$REC_STATUS" "$REC_STATUS.previous" 2>/dev/null || :
+        fi
+    fi
+}
+
 recovery_status() {
     local last=''
     if systemctl is-enabled --quiet "$REC.service" && systemctl is-active --quiet "$REC.timer"; then
@@ -737,6 +750,10 @@ recovery_status() {
     # Preserve the last recorded component names even when the unit failed.
     if [[ $last =~ ^·\ Check\ recovery\ ·(\ (startup\ timer|AdGuard|Tailscale|DNS|HTTPS|updates|[a-z][a-z0-9_-]*))+$ ]]; then
         printf '%s\n' "$last"
+        if [[ -f $REC_STATUS.previous && ! -L $REC_STATUS.previous &&
+              ! -L $REC_STATUS && $REC_STATUS -ef $REC_STATUS.previous ]]; then
+            log 'This alert predates the last update or repair.'
+        fi
     fi
 }
 
@@ -1651,7 +1668,7 @@ remove_units() {
             verify_movistar_stopped "$name"
         fi
     done
-    if [[ $TEST = 0 ]]; then remove_recovery; rm -f "$REC_STATUS"; fi
+    if [[ $TEST = 0 ]]; then remove_recovery; rm -f "$REC_STATUS" "$REC_STATUS.previous"; fi
     if [[ $TEST = 0 ]] && owned "$HOOK"; then rm -f "$HOOK"; fi
     systemctl daemon-reload
 }
@@ -2791,6 +2808,7 @@ finish_deployment() {
         multi_dns save-config || log 'Check the AdGuard recovery snapshot'
     fi
     install_menu_link
+    if [[ $mode == update ]]; then remember_recovery_alert; fi
     log 'Installation verified'
     # Keep one working fallback. Only delete releases created by this tool.
     for rel in "$D"/rel.*; do
@@ -3183,7 +3201,8 @@ case "${1:-}" in
         touch "$D/enabled"
         restore_units repair
         check
-        install_menu_link ;;
+        install_menu_link
+        remember_recovery_alert ;;
     rollback) lock; preflight
         if ! marked || [[ ! -s $D/previous || ! -f $D/enabled || -e $D/pending ]]; then die 'No previous version available. Check status or use repair'; fi
         if has_ag; then check_addresses "$D"; fi

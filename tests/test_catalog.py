@@ -823,12 +823,21 @@ print('COMPLETE')
         repair='· Check offline recovery · use Repair'
         failed='· Last recovery failed. Check the recovery service journal.'
         warning='· Check recovery · AdGuard DNS'
+        earlier='· This alert predates the last update or repair.'
+        previous='· Check recovery · Tailscale HTTPS'
+        hint='Before update or repair · Tailscale, HTTPS dashboard. Reopen Status in 5 min. If unchanged, see Details.'
         ready='· Offline recovery · services checked'
         dns=['· AdGuard Home · DNS blocking verified over UDP and TCP · private dashboard HTTP 401',
              '· DNS rules verified on all selected networks','ucgf-dns.service active / enabled']
         for lines,state,tone in (
                 ([enabled],'Automatic','green'),([enabled,ready],'Automatic','green'),
                 ([enabled,failed],'Last check failed · See Details','gold'),
+                ([enabled,failed,previous,earlier],hint,'gold'),
+                ([enabled,previous,earlier],hint,'gold'),
+                ([enabled,failed,earlier],'Last check failed · See Details','gold'),
+                ([enabled,previous,earlier+'?'],'Last check · Review Tailscale, HTTPS dashboard','gold'),
+                ([enabled,'· Check recovery · unexpected',earlier],'Check services · See Details','gold'),
+                ([repair,previous,earlier],'Service or timer unconfirmed · Run Repair','gold'),
                 ([enabled,failed,'· Check recovery · Tailscale'],'Last check · Review Tailscale','gold'),
                 ([enabled,'· Check recovery · stopliga'],'Last check · Review StopLiga','gold'),
                 ([enabled,warning],'Last check · Review AdGuard, DNS','gold'),

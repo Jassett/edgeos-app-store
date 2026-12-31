@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.8.16](https://github.com/jcastro/unifi-app-store/releases/tag/v1.8.16) · 2026-12-31
+
+**Recovery status**
+
+- Identify alerts saved before an update or Repair. Status keeps the affected services visible until the next completed check. If the same problem happens again, it appears as a new result.
+
 ## [1.8.15](https://github.com/jcastro/unifi-app-store/releases/tag/v1.8.15) · 2026-12-31
 
 **Recovery and network changes**
