@@ -1955,7 +1955,7 @@ previous_panel_rejected() {
     local error
     [[ $TEST == 0 && -s $D/panel.conf && ! -L $D/panel.conf &&
        -f $1/ui/panel_access.py && ! -L $1/ui/panel_access.py ]] || return 1
-    grep -Eq '^UniFi Gateway 1[.]8[.]14 · ' "$1/versions" || return 1
+    grep -Eq '^UniFi Gateway 1[.]8[.](13|14) · ' "$1/versions" || return 1
     grep -Eq '^[^ ]+ local,' "$D/panel.conf" || return 1
     error=$(python3 -EsB "$1/ui/panel_access.py" validate 2>&1) && return 1
     [[ $error == 'HTTPS dashboard · Networks have changed. Review dashboard access in the menu.' ||

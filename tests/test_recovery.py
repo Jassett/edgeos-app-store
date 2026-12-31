@@ -704,11 +704,11 @@ echo recovered >>events
 ''',real_check=True)
         self.assertEqual(events[-1],'recovered')
 
-    def interrupted_dashboard(self, plan='tailscale', *, teleport=False):
+    def interrupted_dashboard(self, plan='tailscale', *, teleport=False, previous='1.8.14'):
         boot=(ucg.GATEWAY/'on-boot').read_text()
         suffix=',teleport@tlprt0@10.22.40.1/24@10.22.40.7/32' if teleport else ''
         return (self.health_fixture+self.profile_fixture+boot[boot.index('recover() {'):]+
-                '\nSUFFIX='+suffix+'\nPLAN='+plan+'\n'+r"""
+                '\nSUFFIX='+suffix+'\nPLAN='+plan+'\nPREVIOUS='+previous+'\n'+r"""
 check_units(){ :; }
 stat(){ echo 0:600:1; }
 timeout(){ shift; "$@"; }
@@ -717,7 +717,7 @@ mkdir "$D/tls"
 echo "1054 13102 13443" >"$D/ports.conf"
 touch "$D/tls/"{cert.pem,key.pem,panel.service,panel.socket} "$UNITS/$WEB.service" "$UNITS/$WEB.socket"
 echo "10.22.0.1/24 local,br0@10.22.0.1/24@10.22.0.0/24$SUFFIX" > "$D/panel.conf"
-echo 'UniFi Gateway 1.8.14 · arm64' > "$C/versions"
+echo "UniFi Gateway $PREVIOUS · arm64" > "$C/versions"
 echo previous > "$C/ui/panel_access.py"
 echo current > ui/panel_access.py
 python3(){
@@ -750,9 +750,9 @@ load_apps "$C"
 """)
 
     def test_interrupted_dashboard_rechecks_and_finishes_the_exact_update(self):
-        for plan in ('@none','tailscale'):
-            with self.subTest(plan=plan):
-                self.run_manager(self.interrupted_dashboard(plan)+r"""
+        for plan,previous in product(('@none','tailscale'),('1.8.13','1.8.14')):
+            with self.subTest(plan=plan,previous=previous):
+                self.run_manager(self.interrupted_dashboard(plan,previous=previous)+r"""
 echo rewritten > "$D/agh/AdGuardHome.yaml"
 recover
 [[ $(cat "$D/agh/AdGuardHome.yaml") == rewritten ]] || exit 1
