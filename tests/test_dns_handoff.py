@@ -82,6 +82,7 @@ runner=no run
 active=no run
 supervisor=no run
 unit_id=bad run
+unit_id=00000000000000000000000000000000 run
 refresh_dns_watcher @none rel.old
 refresh_dns_watcher stopliga rel.old update
 echo changed > "$D/$LAN"
@@ -91,11 +92,14 @@ echo 'rel.wrong rel.new @none' > "$D/pending/restarts"
 run
 echo 'rel.old rel.new @none' > "$D/pending/restarts"
 rm "$C/AdGuardHome"
+ln -s "$D/rel.old/AdGuardHome" "$C/AdGuardHome"
+run
+rm "$C/AdGuardHome"
 touch "$C/AdGuardHome"
 run
 """)
         self.assertEqual([x for x in result if x in ('handed-off','fallback')],
-                         ['handed-off']*2+['fallback']*11)
+                         ['handed-off']*2+['fallback']*13)
 
     def test_failed_or_skipped_start_explicitly_clears_the_redirects(self):
         result = self.exercise(r"""
@@ -136,3 +140,62 @@ done
 """)
         self.assertEqual([x for x in events if x in ('fallback','handed-off')],
                          ['handed-off']*3+['fallback']*7)
+
+    def test_interrupted_switch_can_return_a_live_supervisor_to_a_verified_release(self):
+        events=self.exercise(r"""
+echo rel.old > "$D/pending/previous"
+echo 'dns_handoff_active() {' > "$D/rel.old/manage"
+touch "$D/rel.old/dns.service"
+ln -sfn rel.old "$C"
+APPS=both
+restore(){ refresh_dns_watcher "$scope" rel.new recovery; }
+for scope in @none tailscale; do
+    echo "rel.old rel.new $scope" > "$D/pending/restarts"
+    restore
+done
+# The same evidence must not authorize a forward or manual switch.
+refresh_dns_watcher tailscale rel.new update
+refresh_dns_watcher tailscale rel.new rollback
+touch "$D/lan6.json"
+reject=ipv6-verify restore
+reject=verify restore
+active=no restore
+unit_id=bad restore
+echo 'rel.new rel.old tailscale' > "$D/pending/restarts"
+restore
+echo 'rel.old rel.new tailscale' > "$D/pending/restarts"
+echo rel.other > "$D/pending/previous"
+restore
+echo rel.old > "$D/pending/previous"
+mv "$D/pending/previous" "$D/real"
+ln -s "$D/real" "$D/pending/previous"
+restore
+rm "$D/pending/previous"
+mv "$D/real" "$D/pending/previous"
+touch "$D/pending/vendor"
+restore
+rm "$D/pending/vendor"
+echo older > "$D/rel.new/dns.service"
+restore
+: > "$D/rel.new/dns.service"
+echo 'old release without handoff' > "$C/manage"
+restore
+""")
+        self.assertEqual([x for x in events if x in ('fallback','handed-off')],
+                         ['handed-off']*2+['fallback']*12)
+
+    def test_interrupted_switch_never_transfers_to_an_unrelated_selection(self):
+        events=self.exercise(r"""
+echo rel.old > "$D/pending/previous"
+echo 'dns_handoff_active() {' > "$D/rel.old/manage"
+touch "$D/rel.old/dns.service"
+ln -sfn rel.old "$C"
+APPS=adguard+stopliga
+for scope in tailscale stopliga @bogus; do
+    echo "rel.old rel.new $scope" > "$D/pending/restarts"
+    refresh_dns_watcher "$scope" rel.new recovery
+done
+[[ $APPS == adguard+stopliga ]]
+""")
+        self.assertEqual([x for x in events if x in ('fallback','handed-off')],
+                         ['fallback','handed-off','fallback'])

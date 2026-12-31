@@ -1703,6 +1703,7 @@ select_restarts() {
     if [[ $original == both ]]; then original=adguard+tailscale; fi
     if has_ag; then [[ "+$original+" == *+adguard+* ]] || die 'Unexpected AdGuard restart'; fi
     if has_ts; then [[ "+$original+" == *+tailscale+* ]] || die 'Unexpected Tailscale restart'; fi
+    (( ${#EXTRAS[@]} )) || return 0
     for key in "${EXTRAS[@]}"; do
         [[ "+$original+" == *"+$key+"* ]] || die 'Unexpected network app restart'
     done
@@ -1730,16 +1731,31 @@ check_unchanged_apps() (
 # Keep a live DNS or HTTPS worker only for the exact update being applied.
 # The active selection is narrowed by select_restarts during partial updates.
 active_refresh_plan() {
-    local old=$1 scope=$2 next
+    local old=$1 scope=$2 next direction=${3:-update}
     [[ $TEST == 0 && $old =~ ^rel\.[A-Za-z0-9]+$ && ! -L $D/$old &&
        -f $D/pending/restarts && ! -L $D/pending && ! -L $D/pending/restarts ]] || return 1
+    next=$(readlink "$C") || return 1
+    [[ $next =~ ^rel\.[A-Za-z0-9]+$ && $next != "$old" && ! -L $D/$next ]] || return 1
+    if [[ $direction == recovery ]]; then
+        # restore_previous has already verified the destination and restored
+        # its units. Only the reverse of this exact interrupted switch counts.
+        [[ -f $D/pending/previous && ! -L $D/pending/previous &&
+           $(<"$D/pending/previous") == "$next" &&
+           ! -e $D/pending/vendor && ! -L $D/pending/vendor &&
+           $(<"$D/pending/restarts") == "$next $old $scope" ]] || return 1
+        if [[ $scope != @none ]]; then
+            [[ $scope != @* ]] && ( select_restarts "$scope" && ! has_ag ) || return 1
+        fi
+        cmp -s "$D/$old/dns.service" "$C/dns.service" || return 1
+        grep -Fxq 'dns_handoff_active() {' "$C/manage" || return 1
+        return 0
+    fi
+    [[ $direction == update ]] || return 1
     if [[ $scope != @none ]]; then
         [[ $scope == "$APPS" && $scope != @* ]] || return 1
         if has_ag; then return 1; fi
     fi
-    next=$(readlink "$C") || return 1
-    [[ $next =~ ^rel\.[A-Za-z0-9]+$ && $next != "$old" &&
-       $(<"$D/pending/restarts") == "$old $next $scope" ]]
+    [[ $(<"$D/pending/restarts") == "$old $next $scope" ]]
 }
 
 keep_lan_panel() {
@@ -1791,11 +1807,12 @@ dns_handoff_active() {
 
 handoff_dns_watcher() {
     local old=$1 id
-    active_refresh_plan "$old" "$2" || return 1
-    [[ -f $D/$old/AdGuardHome && $D/$old/AdGuardHome -ef $C/AdGuardHome ]] || return 1
+    active_refresh_plan "$old" "$2" "${3:-update}" || return 1
+    [[ -f $D/$old/AdGuardHome && ! -L $D/$old/AdGuardHome && ! -L $C/AdGuardHome &&
+       $D/$old/AdGuardHome -ef $C/AdGuardHome ]] || return 1
     cmp -s "$UNITS/$LAN" "$C/dns.service" || return 1
     id=$(systemctl show -p InvocationID --value "$LAN") || return 1
-    [[ $id =~ ^[0-9a-f]{32}$ ]] || return 1
+    [[ $id =~ ^[0-9a-f]{32}$ && $id != 00000000000000000000000000000000 ]] || return 1
     systemctl is-active --quiet "$LAN" && systemctl is-active --quiet "$AG" || return 1
     multi_dns verify >/dev/null 2>&1 || return 1
     if [[ -e $D/lan6.json || -L $D/lan6.json ]]; then
@@ -1823,7 +1840,7 @@ refresh_dns_watcher() {
     if [[ $other =~ ^rel\.[A-Za-z0-9]+$ && ! -L $D/$other && -f $D/$other/lan.py &&
           ! -L $D/$other/lan.py ]] && cmp -s "$D/$other/lan.py" "$C/lan.py"; then return 0; fi
     log 'Refreshing LAN DNS rules. AdGuard and its dashboard stay online.'
-    if [[ ${3:-} == update ]] && handoff_dns_watcher "$other" "$scope"; then
+    if [[ ${3:-} == update || ${3:-} == recovery ]] && handoff_dns_watcher "$other" "$scope" "$3"; then
         return 0
     fi
     systemctl restart "$LAN"
@@ -2018,7 +2035,7 @@ restore_previous() {
     elif [[ $restart != @none ]]; then
         restore_units
     fi
-    refresh_dns_watcher "$restart" "$failed"
+    refresh_dns_watcher "$restart" "$failed" "$panel_mode"
     refresh_panel "$restart" "$failed" "$panel_mode"
     # This volatile hint can save a repeated stop, never commit recovery.
     # No extra files in pending: an older manager must still be able to retry.
