@@ -729,7 +729,7 @@ echo recovered >>events
 ''',real_check=True)
         self.assertEqual(events[-1],'recovered')
 
-    def interrupted_dashboard(self, plan='tailscale', *, teleport=False, previous='1.8.14'):
+    def dashboard_fixture(self, plan='tailscale', *, teleport=False, previous='1.8.14'):
         boot=(ucg.GATEWAY/'on-boot').read_text()
         suffix=',teleport@tlprt0@10.22.40.1/24@10.22.40.7/32' if teleport else ''
         return (self.health_fixture+self.profile_fixture+boot[boot.index('recover() {'):]+
@@ -764,6 +764,10 @@ python3(){
             fi ;;
     esac
 }
+""")
+
+    def interrupted_dashboard(self, plan='tailscale', *, teleport=False, previous='1.8.14'):
+        return self.dashboard_fixture(plan,teleport=teleport,previous=previous)+r"""
 # Interrupt without running the live error handler, after selecting the new release.
 set +e
 ( set -e; refresh_dns_watcher(){ trap - EXIT; exit 97; }; deploy update )
@@ -772,10 +776,20 @@ set -e
 [[ $rc == 97 && $(readlink "$C") != rel.old && -s $C/.panel-update ]] || exit 1
 : >events
 load_apps "$C"
-""")
+"""
+
+    def test_dashboard_exception_is_limited_to_managers_with_the_known_handoff(self):
+        self.run_manager(self.dashboard_fixture()+r"""
+: >events
+previous_panel_rejected "$C" || exit 1
+for v in 1.8.11 1.8.15 1.8.120 1.8.14-beta.1; do
+    echo "UniFi Gateway $v · arm64" > "$C/versions"
+    if previous_panel_rejected "$C"; then exit 1; fi
+done
+""",real_check=True)
 
     def test_interrupted_dashboard_rechecks_and_finishes_the_exact_update(self):
-        for plan,previous in product(('@none','tailscale'),('1.8.13','1.8.14')):
+        for plan,previous in product(('@none','tailscale'),('1.8.12','1.8.13','1.8.14')):
             with self.subTest(plan=plan,previous=previous):
                 self.run_manager(self.interrupted_dashboard(plan,previous=previous)+r"""
 echo rewritten > "$D/agh/AdGuardHome.yaml"
