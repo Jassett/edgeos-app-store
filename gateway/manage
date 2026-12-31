@@ -1261,7 +1261,8 @@ trial() {
     log 'Test complete without registration or LAN rules'
 }
 
-# An old dashboard may be in a restart loop after Teleport was enabled.
+# An older dashboard may reject its saved policy after UniFi adds a LAN
+# or enables Teleport. Never infer access to newly discovered interfaces.
 # Retry only that service, only if the same access policy passes with the
 # incoming parser. The post-switch check always requires a working dashboard.
 panel_zone_retry() {
@@ -1273,7 +1274,10 @@ panel_zone_retry() {
     cmp -s "$D/tls/panel.service" "$UNITS/$WEB.service" || return 1
     cmp -s "$D/tls/panel.socket" "$UNITS/$WEB.socket" || return 1
     error=$(python3 -EsB "$C/ui/panel_access.py" validate 2>&1) && return 1
-    [[ $error == 'HTTPS dashboard · Unknown local zone' ]] || return 1
+    case "$error" in
+        'HTTPS dashboard · Unknown local zone'|'HTTPS dashboard · Networks have changed. Review dashboard access in the menu.') ;;
+        *) return 1 ;;
+    esac
     python3 -EsB ./ui/panel_access.py validate
 }
 
@@ -2487,7 +2491,7 @@ deploy() {
         parse_apps
     fi
     if [[ $panel_plan == retry-panel ]]; then
-        log 'Recovering the AdGuard dashboard after a firewall zone detection error.'
+        log 'Recovering the AdGuard dashboard with its verified access settings.'
         systemctl start "$WEB.service"
     fi
     check

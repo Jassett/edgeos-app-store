@@ -193,9 +193,13 @@ def local_networks(facts):
                   key=lambda a: int(a.ip))
 
 
-def encode(facts, primary, values):
+def encode(facts, primary, values, *, pinned=None):
     local = values == 'local'
     networks = local_networks(facts) if local else available(facts)
+    if local and pinned is not None:
+        # Check aliases and overlaps against the whole live inventory first.
+        # A saved local policy covers only the LANs approved at that time.
+        networks = [a for a in networks if str(a.network) in pinned]
     if primary not in networks or facts.zones.get(facts.addresses[str(primary)][0]) == GUEST:
         raise ValueError('The management LAN is unavailable or overlaps another network')
     if local:
@@ -239,8 +243,11 @@ def read_config():
 
 
 def check_local(facts, primary, policy):
-    values = 'local' if policy.startswith('local,') else origins(policy)
-    if encode(facts, primary, values) != policy:
+    if policy.startswith('local,'):
+        expected = encode(facts, primary, 'local', pinned=set(origins(policy).split(',')))
+    else:
+        expected = encode(facts, primary, origins(policy))
+    if expected != policy:
         raise ValueError('Networks have changed. Review dashboard access in the menu.')
     return facts.addresses[str(primary)][0]
 

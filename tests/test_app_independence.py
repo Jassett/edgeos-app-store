@@ -374,7 +374,7 @@ update_scope "$D/pending"
         with tempfile.TemporaryDirectory() as d:
             sp.run(['bash','-c',body,'test',d],check=True,capture_output=True,timeout=5)
 
-    def test_dashboard_retry_only_for_a_verified_zone_fix(self):
+    def test_dashboard_retry_only_for_a_verified_access_fix(self):
         source=ucg.manager_source().decode()
         start=source.index('panel_zone_retry() {')
         body=source[start:source.index('\n}',start)+2]+'\n'+r"""
@@ -397,11 +397,14 @@ python3() {
     [[ $1 == -EsB && $3 == validate ]] || exit 3
     if [[ $2 == "$C/ui/panel_access.py" ]];then
         if [[ $mode == unrelated ]]; then echo 'Management interface changed' >&2
+        elif [[ $mode == saved-* ]]; then
+            echo 'HTTPS dashboard · Networks have changed. Review dashboard access in the menu.' >&2
+            if [[ $mode == saved-extra ]]; then echo 'Management interface changed' >&2; fi
         elif [[ $mode == healthy ]]; then return 0
         else echo 'HTTPS dashboard · Unknown local zone' >&2; fi
         return 1
     fi
-    [[ $2 == ./ui/panel_access.py && $mode != invalid ]]
+    [[ $2 == ./ui/panel_access.py && $mode != invalid && $mode != saved-invalid ]]
 }
 panel_zone_retry
 """
@@ -412,10 +415,11 @@ panel_zone_retry
                 path=root/name
                 path.parent.mkdir(parents=True,exist_ok=True)
                 path.write_text('test')
-            for mode in ('fixed','running','offline','stopped','unrelated','healthy','invalid','modified'):
+            for mode in ('fixed','saved-valid','saved-invalid','saved-extra','running','offline',
+                         'stopped','unrelated','healthy','invalid','modified'):
                 if mode=='modified':(root/'units/ucgf-panel.service').write_text('changed')
                 result=sp.run(['bash','-c',body,'test',d,mode],capture_output=True,timeout=4)
-                self.assertEqual(result.returncode==0,mode=='fixed',(mode,result.stderr))
+                self.assertEqual(result.returncode==0,mode in ('fixed','saved-valid'),(mode,result.stderr))
 
     def test_bounded_wait_for_dashboard_after_restarting_adguard(self):
         source=ucg.manager_source().decode().split('\ncase "${1:-}" in\n    trial|exercise|',1)[0]

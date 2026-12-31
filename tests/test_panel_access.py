@@ -213,6 +213,47 @@ class Access(unittest.TestCase):
         with patch('builtins.input',return_value='all'):
             self.assertEqual(w.panel_prompt(self.f,A,current=OLD),'local')
 
+    def test_saved_local_access_does_not_follow_new_lans(self):
+        policy=panel.encode(self.f,A,'local')
+        groups=panel.interfaces(A,policy,'br0')
+        extra='UCG_LAN=br5 10.73.5.1/24\nUCG_ZONE=br5 UBIOS_GUEST_LOCAL_USER\n'
+        added=REPORT+extra
+        self.assertIn('br5@',panel.encode(Facts.parse(added),A,'local'))
+        large=added+''.join(f'UCG_LAN=br{i} 10.73.{i}.1/24\nUCG_ZONE=br{i} UBIOS_LAN_LOCAL_USER\n'
+                            for i in range(30,45))
+        with self.assertRaises(ValueError):panel.encode(Facts.parse(large),A,'local')
+        for inventory in (added,large):
+            with self.subTest(large=inventory==large),patch.object(panel.sp,'check_output',return_value=inventory):
+                dev,current=panel.live_access(A,policy,require_tunnel=False)
+                self.assertEqual((dev,current),('br0',policy))
+                self.assertEqual(panel.interfaces(A,current,dev),groups)
+
+    def test_unrelated_lan_does_not_hide_changed_or_ambiguous_pins(self):
+        policy=panel.encode(self.f,A,'local')
+        added=REPORT+'UCG_LAN=br5 10.73.5.1/24\nUCG_ZONE=br5 UBIOS_LAN_LOCAL_USER\n'
+        for inventory in (added.replace('br10','br15'),added.replace('10.73.10.1/24','10.73.10.2/24'),
+                          added.replace('UCG_LAN=br10 10.73.10.1/24\n',''),added+'UCG_ZONE=br10 UBIOS_LAN_LOCAL_USER\n',
+                          added+'UCG_LAN=br10 10.99.0.1/24\n',added+'UCG_LAN=br8 10.73.10.65/26\n',
+                          added+'UCG_LAN=br8 10.73.10.1/24\n',added.replace('UBIOS_LAN_LOCAL_USER','UBIOS_GUEST_LOCAL_USER')):
+            with self.subTest(inventory=inventory),self.assertRaises(ValueError):
+                panel.check_local(Facts.parse(inventory),A,policy)
+        for malformed in (policy.replace('10.73.10.0/24','10.73.10.7/32'),policy+','+policy.split(',')[-1],
+                          policy.replace('br0@10.73.0.1/24@10.73.0.0/24,','')):
+            with self.assertRaises(ValueError):panel.check_local(Facts.parse(added),A,malformed)
+
+    def test_saved_local_access_preserves_only_the_selected_teleport_client(self):
+        self.f.teleport=('tlprt0 10.73.40.1/24',)
+        local=panel.encode(self.f,A,'local')
+        policy=panel.edit_policy(self.f,A,local,'10.73.40.3')
+        added=REPORT+'UCG_LAN=br5 10.73.5.1/24\nUCG_ZONE=br5 UBIOS_LAN_LOCAL_USER\n'
+        for tunnel in ('tlprt0','tlprt1',''):
+            inventory=added+(f'UCG_PANEL_TELEPORT={tunnel} 10.73.40.1/24\n' if tunnel else '')
+            with self.subTest(tunnel=tunnel),patch.object(panel.sp,'check_output',return_value=inventory):
+                self.assertEqual(panel.live_access(A,policy,require_tunnel=False),
+                                 ('br0',policy if tunnel=='tlprt0' else local))
+                if tunnel!='tlprt0':
+                    with self.assertRaises(ValueError):panel.validate_live(A,policy)
+
     def test_detected_devices(self):
         with patch("builtins.input",side_effect=["?", "E3", "1, E2"]):
             result=w.panel_prompt(self.f,A,current=OLD)
@@ -306,11 +347,14 @@ class Access(unittest.TestCase):
             status = 'MainPID=55\nExecMainStartTimestampMonotonic=5000000\n'
             sockets = ''.join(f'LISTEN 0 128 {A.ip}%{dev}:13443 0.0.0.0:* users:(("ucg-helper",pid=55,fd={fd}))\n'
                               for fd,dev in enumerate(('br10','br0','br20'),3))
-            def keep(rows=sockets, cmd=status, elapsed=20, upstream=13000):
-                with patch.object(panel.sp,'check_output',side_effect=[REPORT,cmd,rows]), \
+            def keep(rows=sockets, cmd=status, elapsed=20, upstream=13000, inventory=REPORT):
+                with patch.object(panel.sp,'check_output',side_effect=[inventory,cmd,rows]), \
                         patch.object(panel.time,'time',return_value=(root/'panel.conf').stat().st_ctime+elapsed):
                     return panel.same_lan_worker(13443,upstream)
             self.assertTrue(keep())
+            added=REPORT+'UCG_LAN=br5 10.73.5.1/24\nUCG_ZONE=br5 UBIOS_LAN_LOCAL_USER\n'
+            self.assertTrue(keep(inventory=added))
+            self.assertFalse(keep(inventory=added,rows=sockets.replace('%br10','%br5')))
             self.assertFalse(keep(cmd='MainPID=0'))
             self.assertFalse(keep(elapsed=1))
             self.assertFalse(keep(upstream=13001))
