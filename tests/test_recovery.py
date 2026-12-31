@@ -566,6 +566,42 @@ deploy update
 ''',False,real_check=True)
                 self.assertEqual(events,['unchanged'])
 
+    def test_partial_update_can_recover_only_a_verified_panel_failure(self):
+        for fault in ('verified','unknown','missing-probe'):
+            with self.subTest(fault=fault):
+                events=self.run_manager(self.health_fixture+'fault='+fault+'\n'+r'''
+PLAN=tailscale
+if [[ $fault == missing-probe ]];then touch "$D/missing-probe"; fi
+panel_zone_retry(){ [[ $fault != unknown ]]; }
+panel_ready(){ [[ $(readlink "$C") != rel.old ]]; }
+trap 'if [[ ! -e $D/pending && ! -e $D/previous && $(readlink "$C") == rel.old ]]; then echo unchanged >>events; fi' EXIT
+deploy update
+echo updated >>events
+''',fault=='verified',real_check=True)
+                if fault=='verified':
+                    self.assertIn('start ucgf-panel.service',events)
+                    self.assertEqual(events[-1],'updated')
+                else:self.assertEqual(events,['unchanged'])
+
+    def test_partial_update_keeps_dashboard_only_for_matching_plan(self):
+        events=self.run_manager(r'''
+mkdir -p "$D/rel.next/ui" "$D/pending"
+echo policy > "$D/panel.conf"
+echo new > "$D/rel.next/ui/panel_access.py"
+echo old > "$C/ui/panel_access.py"
+APPS=tailscale
+keep_lan_panel(){ echo kept >>events; }
+echo 'rel.next rel.old tailscale' > "$D/pending/restarts"
+refresh_panel tailscale rel.next update
+refresh_panel tailscale rel.next recovery
+refresh_panel tailscale rel.next rollback
+refresh_panel stopliga rel.next update
+echo 'rel.next rel.old stopliga' > "$D/pending/restarts"
+refresh_panel tailscale rel.next update
+refresh_panel adguard rel.next update
+''')
+        self.assertEqual(events,['kept']+['restart ucgf-panel.service']*4)
+
     def test_partial_update_can_repair_the_service_it_restarts(self):
         events=self.run_manager(self.health_fixture+r'''
 PLAN=stopliga

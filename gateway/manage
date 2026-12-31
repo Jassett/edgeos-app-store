@@ -1724,8 +1724,23 @@ check_unchanged_apps() (
     [[ -n $APPS ]] || die 'Invalid partial restart plan'
     if [[ $APPS == adguard+tailscale ]]; then APPS=both; fi
     parse_apps
-    check
+    check "${2:-}"
 )
+
+# Keep a live DNS or HTTPS worker only for the exact update being applied.
+# The active selection is narrowed by select_restarts during partial updates.
+active_refresh_plan() {
+    local old=$1 scope=$2 next
+    [[ $TEST == 0 && $old =~ ^rel\.[A-Za-z0-9]+$ && ! -L $D/$old &&
+       -f $D/pending/restarts && ! -L $D/pending && ! -L $D/pending/restarts ]] || return 1
+    if [[ $scope != @none ]]; then
+        [[ $scope == "$APPS" && $scope != @* ]] || return 1
+        if has_ag; then return 1; fi
+    fi
+    next=$(readlink "$C") || return 1
+    [[ $next =~ ^rel\.[A-Za-z0-9]+$ && $next != "$old" &&
+       $(<"$D/pending/restarts") == "$old $next $scope" ]]
+}
 
 keep_lan_panel() {
     local other=$1 mode=$2 validator=$C
@@ -1750,12 +1765,14 @@ keep_lan_panel() {
 # The Python launcher exits into the HTTPS helper. A launcher-only change
 # needs no restart when the live LAN worker already implements the new plan.
 refresh_panel() {
-    local scope=$1 other=$2
+    local scope=$1 other=$2 may_keep=no
     [[ $scope != @all && $scope != both && "+$scope+" != *+adguard+* ]] || return 0
     [[ -s $D/panel.conf && -f $C/AdGuardHome && -f $C/ui/panel_access.py ]] || return 0
     if [[ $other =~ ^rel\.[A-Za-z0-9]+$ && ! -L $D/$other && ! -L $D/$other/ui/panel_access.py ]] &&
        cmp -s "$D/$other/ui/panel_access.py" "$C/ui/panel_access.py"; then return 0; fi
-    if [[ $scope == @none ]] && keep_lan_panel "$other" "${3:-}" >/dev/null 2>&1; then
+    if [[ $scope == @none ]]; then may_keep=yes
+    elif [[ ${3:-} == update ]] && active_refresh_plan "$other" "$scope"; then may_keep=yes; fi
+    if [[ $may_keep == yes ]] && keep_lan_panel "$other" "${3:-}" >/dev/null 2>&1; then
         log 'Verified the running AdGuard dashboard. Keeping existing connections.'
         return 0
     fi
@@ -1773,12 +1790,9 @@ dns_handoff_active() {
 }
 
 handoff_dns_watcher() {
-    local old=$1 next id
-    [[ $TEST == 0 && $old =~ ^rel\.[A-Za-z0-9]+$ && ! -L $D/$old &&
-       -f $D/$old/AdGuardHome && $D/$old/AdGuardHome -ef $C/AdGuardHome &&
-       -f $D/pending/restarts && ! -L $D/pending/restarts ]] || return 1
-    next=$(readlink "$C") || return 1
-    [[ $(<"$D/pending/restarts") == "$old $next @none" ]] || return 1
+    local old=$1 id
+    active_refresh_plan "$old" "$2" || return 1
+    [[ -f $D/$old/AdGuardHome && $D/$old/AdGuardHome -ef $C/AdGuardHome ]] || return 1
     cmp -s "$UNITS/$LAN" "$C/dns.service" || return 1
     id=$(systemctl show -p InvocationID --value "$LAN") || return 1
     [[ $id =~ ^[0-9a-f]{32}$ ]] || return 1
@@ -1809,7 +1823,7 @@ refresh_dns_watcher() {
     if [[ $other =~ ^rel\.[A-Za-z0-9]+$ && ! -L $D/$other && -f $D/$other/lan.py &&
           ! -L $D/$other/lan.py ]] && cmp -s "$D/$other/lan.py" "$C/lan.py"; then return 0; fi
     log 'Refreshing LAN DNS rules. AdGuard and its dashboard stay online.'
-    if [[ $scope == @none && ${3:-} == update ]] && handoff_dns_watcher "$other"; then
+    if [[ ${3:-} == update ]] && handoff_dns_watcher "$other" "$scope"; then
         return 0
     fi
     systemctl restart "$LAN"
@@ -2378,8 +2392,9 @@ deploy() {
         fi
         if [[ -z $vendor && $TEST = 0 && -f $C/updates.py ]] && command -v python3 >/dev/null; then
             restart=$(python3 -IB ./updates.py restart-scope)
+            if has_ag && [[ $restart != @all && $restart != both && "+$restart+" != *+adguard+* ]] &&
+               panel_zone_retry; then panel_plan=retry-panel; fi
             if [[ $restart == @none ]]; then
-                if has_ag && panel_zone_retry; then panel_plan=retry-panel; fi
                 check "$panel_plan"
                 log 'No app restart needed.'
             elif [[ $restart != @all ]]; then
@@ -2391,7 +2406,7 @@ deploy() {
         if has_ag; then save_ag=yes; fi
         select_restarts "$restart"
         if [[ $restart != @all && $restart != @none ]]; then
-            check_unchanged_apps "$full_selection"
+            check_unchanged_apps "$full_selection" "$panel_plan"
         fi
     fi
     # Stage and verify the full release while live apps are still serving.

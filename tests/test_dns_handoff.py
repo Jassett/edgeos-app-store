@@ -111,3 +111,28 @@ failed=is-active run
 """)
         self.assertEqual([x for x in result if x in ('fallback','cleared')],
                          ['cleared','fallback']*2)
+
+    def test_scoped_refresh_needs_exact_plan_and_unchanged_resolver(self):
+        events=self.exercise(r"""
+for APPS in tailscale stopliga stopliga+tailscale; do
+    echo "rel.old rel.new $APPS" > "$D/pending/restarts"
+    refresh_dns_watcher "$APPS" rel.old update
+done
+APPS=tailscale
+refresh_dns_watcher "$APPS" rel.old update
+refresh_dns_watcher stopliga+tailscale rel.old update
+echo "rel.old rel.new $APPS" > "$D/pending/restarts"
+refresh_dns_watcher "$APPS" rel.old rollback
+refresh_dns_watcher "$APPS" rel.old
+reject=verify refresh_dns_watcher "$APPS" rel.old update
+touch "$D/lan6.json"
+reject=ipv6-verify refresh_dns_watcher "$APPS" rel.old update
+echo 'rel.bad rel.new tailscale' > "$D/pending/restarts"
+refresh_dns_watcher tailscale rel.old update
+for APPS in adguard adguard+tailscale both @all; do
+    echo "rel.old rel.new $APPS" > "$D/pending/restarts"
+    refresh_dns_watcher "$APPS" rel.old update
+done
+""")
+        self.assertEqual([x for x in events if x in ('fallback','handed-off')],
+                         ['handed-off']*3+['fallback']*7)
