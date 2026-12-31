@@ -621,11 +621,40 @@ def panel_prompt(facts, primary, current='', peer=''):
         return sources
 
 
+def read_panel_file(ssh,name):
+    return sp.check_output(ucg.transport(ssh,['cat','/data/ucg-fiber/'+name]),stderr=sp.PIPE,timeout=10)
+
+
+def panel_config(raw):
+    if len(raw)>8192:raise ValueError()
+    address,policy=raw.decode('ascii').split()
+    # Only display client addresses, even if the saved policy is incomplete.
+    for origin in panel_access.origins(policy).split(','):ip.IPv4Network(origin)
+    return ucg.lan(address),policy
+
+
+def panel_read_error(exc):
+    if isinstance(exc,sp.CalledProcessError) and exc.returncode==255:raise exc
+    note('Could not read dashboard settings. Open Status and diagnostics before retrying.',tone='gold')
+
+
+def dashboard_info(read):
+    try:
+        primary,policy=panel_config(read('panel.conf'))
+        dns,http,https=map(ucg.port,read('ports.conf').decode('ascii').split())
+        if len({dns,http,https})!=3:raise ValueError()
+    except (OSError,ValueError,sp.SubprocessError) as exc:
+        return panel_read_error(exc)
+    return f'https://{primary.ip}:{https}/',panel_access.describe(policy)
+
+
 def change_panel(ssh,facts):
-    raw = sp.check_output(ucg.transport(ssh,['cat','/data/ucg-fiber/panel.conf']),timeout=10)
-    address,old = raw.decode('ascii').split()
-    primary = ucg.lan(address)
-    sources = panel_prompt(facts,primary,current=old)
+    try:
+        raw=read_panel_file(ssh,'panel.conf')
+        primary,old=panel_config(raw)
+        sources=panel_prompt(facts,primary,current=old)
+    except (OSError,ValueError,sp.SubprocessError) as exc:
+        return panel_read_error(exc)
     if sources is None:
         return resume_menu()
     policy = panel_access.edit_policy(facts,primary,old,sources)
@@ -1151,6 +1180,9 @@ def status_summary(output, *, failed=False):
 
 def status_browser(output, *, failed=False):
     """Browse the same snapshot at any size. No repeated service checks."""
+    if not output.strip():
+        heading('Status and diagnostics')
+        return note('No diagnostic data received. Try again shortly.',tone='gold')
     summary=status_summary(output,failed=failed)
     details=False
     page=focus=0
@@ -1219,6 +1251,8 @@ def wizard_status(ssh, *, preparing=False):
         except sp.CalledProcessError as exc:
             if exc.returncode==255:raise
             status_browser((exc.output or b'').decode(errors='replace'),failed=True)
+        except (OSError,sp.TimeoutExpired):
+            status_browser('',failed=True)
         return
     def render(output):
         if preparing or not selector.reserved_rows:
@@ -3283,13 +3317,12 @@ def maintenance(ssh,run,facts,host,offline=False,dns_setup=None,*,terminal=None)
     if act=='ipv6':return ipv6_menu(ssh)
     if act=='dashboard':
         if ssh==[]:return run('panel-info')
-        def read(name):
-            return sp.check_output(ucg.transport(ssh,['cat','/data/ucg-fiber/'+name]),text=True,timeout=10)
-        address,policy=read('panel.conf').split()
-        port=ucg.port(read('ports.conf').split()[2])
+        info=dashboard_info(lambda name:read_panel_file(ssh,name))
+        if not info:return
+        url,access=info
         heading('AdGuard Home','DASHBOARD')
-        detail('Dashboard',f'https://{ucg.lan(address).ip}:{port}/','accent')
-        detail('Access',panel_access.describe(policy))
+        detail('Dashboard',url,'accent')
+        detail('Access',access)
         note('Sign in with your saved credentials.')
         return
     if act=='ts-info':

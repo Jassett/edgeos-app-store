@@ -684,6 +684,64 @@ class ScreenOutput(unittest.TestCase):
         self.assertEqual(run.call_args.args[0],[ucg.REMOTE,'status'])
         self.assertNotIn('stderr',run.call_args.kwargs)
 
+    def test_interactive_status_without_data_stays_in_the_menu(self):
+        for result in (sp.CompletedProcess([],0,stdout=b' \n'),sp.CompletedProcess([],1,stdout=b''),
+                       FileNotFoundError('private-path'),sp.TimeoutExpired(['private-path'],10)):
+            with self.subTest(result=result),router.w.navigation(),contextlib.redirect_stdout(io.StringIO()) as out, \
+                    patch.object(sp,'run',side_effect=[result]),patch.object(router.w,'actions') as prompt:
+                router.w._position.get().focus=':status'
+                router.w.wizard_status([])
+                self.assertIn('No diagnostic data',out.getvalue())
+                self.assertNotIn('private-path',out.getvalue())
+                self.assertNotIn('Filtering DNS',out.getvalue())
+                prompt.assert_not_called()
+
+    def test_dashboard_missing_or_incomplete_settings_never_print_partial_details(self):
+        good='10.24.0.1/23 10.24.1.43/32'
+        ports='1053 13000 13443'
+        for panel,values in ((None,ports),('10.24.0.1/23',ports),('10.24.0.1/23 private-value',ports),
+                             (good,None),(good,''),(good,'1053 13000'),(good,'1053 13000 13000')):
+            with self.subTest(panel=panel,ports=values),tempfile.TemporaryDirectory() as d, \
+                    patch.object(router,'D',Path(d)),contextlib.redirect_stdout(io.StringIO()) as out:
+                if panel is not None:(Path(d)/'panel.conf').write_text(panel)
+                if values is not None:(Path(d)/'ports.conf').write_text(values)
+                router.panel_details('EPHEMERAL')
+                self.assertIn('Could not read dashboard settings',out.getvalue())
+                for value in ('10.24.', 'private-value', 'EPHEMERAL', 'https://'):
+                    self.assertNotIn(value,out.getvalue())
+
+    def test_dashboard_read_errors_leave_settings_untouched(self):
+        good=b'10.24.0.1/23 10.24.1.43/32'
+        for action in ('dashboard','panel-access'):
+            for response in ([b''],[sp.TimeoutExpired(['private-path'],10)],
+                             [sp.CalledProcessError(1,['private-path'],stderr=b'private-value')],
+                             [good,b'1053'] if action=='dashboard' else [good]):
+                current=facts()
+                current.zones.clear()
+                with self.subTest(action=action,response=response),contextlib.redirect_stdout(io.StringIO()) as out, \
+                        patch.object(router.w,'maintenance_choice',return_value=('AdGuard Home',action,'')), \
+                        patch.object(sp,'check_output',side_effect=response) as read,patch.object(ucg,'execute') as write:
+                    router.w.maintenance(['ssh','example'],Mock(),current,'10.24.0.1')
+                    self.assertIn('Could not read dashboard settings',out.getvalue())
+                    self.assertNotIn('private-',out.getvalue())
+                    self.assertNotIn('10.24.',out.getvalue())
+                    self.assertEqual(read.call_args.kwargs['stderr'],sp.PIPE)
+                    write.assert_not_called()
+
+    def test_read_errors_do_not_swallow_interrupts_or_a_lost_connection(self):
+        for action in ('dashboard','panel-access','status'):
+            for error in (sp.CalledProcessError(255,['ssh']),EOFError(),KeyboardInterrupt()):
+                with self.subTest(action=action,error=error),router.w.navigation(), \
+                        contextlib.redirect_stdout(io.StringIO()),patch.object(sp,'run',side_effect=error), \
+                        patch.object(sp,'check_output',side_effect=error), \
+                        patch.object(router.w,'maintenance_choice',return_value=('AdGuard Home',action,'')), \
+                        self.assertRaises(type(error)):
+                    if action=='status':
+                        router.w._position.get().action='status'
+                        router.w.wizard_status(['ssh','example'])
+                    else:
+                        router.w.maintenance(['ssh','example'],Mock(),facts(),'10.24.0.1')
+
     def test_status_success_displays_summary_only_in_wizard(self):
         body=io.StringIO()
         ok=sp.CompletedProcess(['manage','status'],0,stdout=b'preflight\nucgf-dns.service inactive / disabled\n')

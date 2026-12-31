@@ -56,14 +56,17 @@ def local_host(facts):
     raise ValueError('Could not identify a local IPv4 LAN on this gateway.')
 
 def panel_details(new_password=None):
-    if not (D/'panel.conf').is_file():return
+    def read(name):
+        path=D/name
+        if not path.is_file() or path.is_symlink():raise ValueError()
+        return path.read_bytes()
+    info=w.dashboard_info(read)
+    if not info:return
+    url,access=info
     import ssl
-    address,src=(D/'panel.conf').read_text().split()
-    port=ucg.port((D/'ports.conf').read_text().split()[2])
-    url=f'https://{ucg.lan(address).ip}:{port}/'
     w.heading('Dashboard access' if new_password else 'AdGuard Home','' if new_password else 'DASHBOARD')
     w.detail('Dashboard',url,'accent')
-    w.detail('Allowed from',w.panel_access.describe(src),'plain')
+    w.detail('Allowed from',access,'plain')
     if new_password is not None:
         w.detail('Username','admin')
         w.detail('Password',new_password)

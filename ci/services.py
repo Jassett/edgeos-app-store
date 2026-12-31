@@ -7,11 +7,37 @@ import subprocess as sp
 import sys
 import tarfile
 import tempfile
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import ucg
 from gateway import updates, lan
+
+
+def check_worker(base, selected):
+    # Killing its PID 1 also disposes of a leftover child on timeout.
+    setup = '''
+        ip link set lo up
+        exec setpriv --reuid="$1" --regid="$2" --clear-groups --bounding-set=-all --no-new-privs \
+            env -i HOME="$PWD" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+            timeout -k 5s 85s /bin/bash ./manage trial-worker
+    '''
+    run = sp.run(['sudo', '-n', 'unshare', '--net', '--pid', '--fork', '--kill-child',
+                  '--mount-proc', '/bin/bash', '-ec', setup, 'ci', str(os.getuid()), str(os.getgid())],
+                 cwd=base, text=True, stdout=sp.PIPE, check=False, timeout=100)
+    print(run.stdout, flush=True)
+    run.check_returncode()
+    expected = ['loopback only', 'Test complete without registration or LAN rules']
+    if 'adguard' in selected:
+        expected += ['DNS blocking verified over UDP and TCP', 'HTTP 401', 'Local DNS response 192.0.2.123 verified']
+    if 'netbird' in selected:
+        expected.append('NetBird · Fresh unlinked client verified')
+    if 'tailscale' in selected:
+        expected.append('Tailscale · NeedsLogin')
+    for line in expected:
+        if line not in run.stdout:
+            raise RuntimeError(f'{base.name} · missing check for {line}')
 
 
 def trial(profile, arch, directory, *, existing=None):
@@ -48,18 +74,7 @@ def trial(profile, arch, directory, *, existing=None):
         shutil.rmtree(base)
         base=target
         selected=ucg.REGISTRY.members('both')
-    # Killing its PID 1 also disposes of a leftover child on timeout.
-    setup = '''
-        ip link set lo up
-        exec setpriv --reuid="$1" --regid="$2" --clear-groups --bounding-set=-all --no-new-privs \
-            env -i HOME="$PWD" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
-            timeout -k 5s 85s /bin/bash ./manage trial-worker
-    '''
-    run = sp.run(['sudo', '-n', 'unshare', '--net', '--pid', '--fork', '--kill-child',
-                  '--mount-proc', '/bin/bash', '-ec', setup, 'ci', str(os.getuid()), str(os.getgid())],
-                 cwd=base, text=True, stdout=sp.PIPE, check=False, timeout=100)
-    print(run.stdout, flush=True)
-    run.check_returncode()
+    check_worker(base, selected)
     if profile=='adguard' and not existing:
         # Validate a complete backup and a truncated file with the real app.
         # Run without privileges. The live configuration is never used.
@@ -90,16 +105,6 @@ def trial(profile, arch, directory, *, existing=None):
                 '/usr/bin/python3','-IB',str(ROOT/'ci/dns_recovery.py'),str(base),
                 str(os.getuid()),str(os.getgid()),str(os.stat('/proc/self/ns/net').st_ino)],
                check=True,timeout=60)
-    expected = ['loopback only', 'Test complete without registration or LAN rules']
-    if 'adguard' in selected:
-        expected += ['DNS blocking verified over UDP and TCP', 'HTTP 401', 'Local DNS response 192.0.2.123 verified']
-    if 'netbird' in selected:
-        expected.append('NetBird · Fresh unlinked client verified')
-    if 'tailscale' in selected:
-        expected.append('Tailscale · NeedsLogin')
-    for line in expected:
-        if line not in run.stdout:
-            raise RuntimeError(f'{profile} · missing check for {line}')
     shutil.rmtree(base)
     if not existing and profile in ('adguard','tailscale'):
         base.mkdir(mode=0o700)
@@ -107,6 +112,54 @@ def trial(profile, arch, directory, *, existing=None):
         ucg.package(installed, arch=arch, apps=profile)
         installed.verify()
         updates.inventory(base)
+
+
+def legacy_addition(arch, directory):
+    """Issue #22: add Tailscale from a menu staged by a pre-NetBird updater."""
+    with tempfile.TemporaryDirectory(dir=directory) as tmp:
+        root = Path(tmp).resolve()
+        current = root / 'current'
+        shutil.copytree(directory / 'adguard', current)
+        pins = updates.verified_entries(current)
+        missing = {'ui/gateway/' + name for name in ucg.APP_TEMPLATES['netbird']}
+        for name in missing:
+            del pins[name]
+            (current / name).unlink()
+        updates.seal_stage(current, pins)
+        saved = root / 'agh' / 'AdGuardHome.yaml'
+        saved.parent.mkdir()
+        original = ucg.config(ucg.credentials(True), trial=True)
+        saved.write_bytes(original)
+
+        def stage(name, **options):
+            folder = root / name
+            folder.mkdir(mode=0o700)
+            bundle = ucg.LocalPayload(folder)
+            ucg.package(bundle, arch=arch, apps='tailscale', **options)
+            bundle.verify()
+            return folder
+
+        # Use the installed manager and its own catalog for both packages.
+        # The standalone trial already cached the pinned Tailscale archive.
+        with patch.object(ucg, 'ROOT', current / 'ui'), patch.object(ucg, 'GATEWAY', current):
+            check_worker(stage('trial', trial=True), ('tailscale',))
+            incoming = stage('addition', existing='adguard')
+
+        target = root / 'combined'
+        target.mkdir(mode=0o700)
+        if updates.extend(current, incoming, target) != 'both':
+            raise RuntimeError('Legacy addition lost the installed app')
+        result = updates.verified_entries(target)
+        if any('netbird' in name for name in result):
+            raise RuntimeError('Legacy addition introduced unrelated NetBird files')
+        if any(result[name] != pins[name] for name in (*updates.NAMES['adguard'], 'ucg-helper')):
+            raise RuntimeError('Legacy addition replaced AdGuard or its dashboard')
+        # The worker may rewrite its own copy. Never pass the saved settings directly.
+        shutil.copyfile(saved, target / 'init.yaml')
+        check_worker(target, ucg.REGISTRY.members('both'))
+        if saved.read_bytes() != original or updates.verified_entries(current) != pins:
+            raise RuntimeError('Legacy addition modified the original installation')
+        print('Legacy AdGuard menu without NetBird · Tailscale trial and merged services passed')
 
 
 if __name__ == '__main__':
@@ -130,3 +183,4 @@ if __name__ == '__main__':
                 trial(new,arch,Path(tmp),existing=old)
             finally:
                 print('::endgroup::',flush=True)
+        legacy_addition(arch, Path(tmp))
