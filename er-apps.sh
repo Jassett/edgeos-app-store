@@ -353,12 +353,12 @@ status() {
 esc=$(printf '\033')
 RS="$esc[0m"; B="$esc[1m"; BLUE="$esc[38;5;111m"; GRAY="$esc[38;5;246m"
 GREEN="$esc[38;5;79m"; YELLOW="$esc[38;5;221m"; RED="$esc[38;5;210m"; SEL="$esc[48;5;24m"
-LINE='----------------------------------------------------------------'
+LINE='-----------------------------------------------------------------'
 
 header() {
     os=$(sed -n 's/.*\.v\([0-9]*\.[0-9]*\.[0-9]*\)\..*/\1/p' /etc/version 2>/dev/null)
     printf '%s[H%s[2J\n' "$esc" "$esc"
-    printf '  %s█▀▀▀%s  %sEdgeOS App Store%s                              %sMENU LOCAL%s\n' "$BLUE" "$RS" "$B" "$RS" "$BLUE$B" "$RS"
+    printf '  %s█▀▀▀%s  %sEdgeOS App Store%s                                 %sMENU LOCAL%s\n' "$BLUE" "$RS" "$B" "$RS" "$BLUE$B" "$RS"
     printf '  %s█▀▀ %s  %sEdgeOS %s  /  %s  ·  Compatible%s\n' "$BLUE" "$RS" "$GRAY" "$os" "$TS_ARCH" "$RS"
     printf '  %s█▄▄▄%s\n' "$BLUE" "$RS"
     printf '  %s%s%s\n' "$GRAY" "$LINE" "$RS"
@@ -376,7 +376,7 @@ draw() {
         tag=${rest%%|*}
         case "$rest" in *"|"*) color=${rest#*|} ;; esac
         case "$label" in
-            "#"*) printf '\n  %s%-40s%s%s%24s%s\n' "$BLUE$B" "${label#?}" "$RS" "$GRAY" "$tag" "$RS"; continue ;;
+            "#"*) printf '\n  %s%-40s%s%s%25s%s\n' "$BLUE$B" "${label#?}" "$RS" "$GRAY" "$tag" "$RS"; continue ;;
         esac
         n=$((n + 1))
         lc=; [ -n "$tag" ] || lc=$color   # sin estado, el color va al texto
@@ -391,9 +391,11 @@ draw() {
 
 readkey() {
     saved=$(stty -g)
-    trap 'stty "$saved"; exit 130' INT TERM
+    trap 'stty "$saved"; printf "%s[?25h" "$esc"; exit 130' INT TERM
     stty -icanon -echo min 1 time 0
+    printf '%s[?25l' "$esc"   # sin cursor mientras se espera una tecla
     key=$(dd bs=8 count=1 2>/dev/null)
+    printf '%s[?25h' "$esc"
     stty "$saved"
     trap - INT TERM
 }
