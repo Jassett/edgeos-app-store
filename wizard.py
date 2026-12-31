@@ -556,19 +556,21 @@ def describe(facts,available):
         zone=facts.zones[dev].split('_')[1]
         option(n,f'{a.network} · router {a.ip} · {dev} · {zone}',digits=len(str(len(available))))
 
-def panel_pages(options,hints,*,review=False,spacer=False):
+def panel_pages(options,hints,*,review=False,spacer=False,pin_scope=False):
     """Keep option numbers global and avoid splitting wrapped network labels."""
     groups=[list(_text(text,tone=tone)) for text,tone in hints]
     fields=[list(_option(i,label,digits=digits)) for i,(label,digits) in enumerate(options,1)]
     height=selector.viewport().lines
     if sum(map(len,groups+fields))+(3 if review else 1+spacer)<=height:
         return []
+    # Keep the effective Teleport scope in sight, even on a narrow console.
+    scope=groups.pop(0) if review and pin_scope else []
     if review:
         # Keep the first line of the selection alongside the warnings.
         first,*more=groups.pop(0)
         groups.insert(0,[first])
         fields=[[line] for line in more]
-    room=max(1,height-(3 if review else 2))
+    room=max(1,height-(3 if review else 2)-len(scope))
     pages=[[]]
     for group in groups+fields:
         for i in range(0,len(group),room):
@@ -580,7 +582,7 @@ def panel_pages(options,hints,*,review=False,spacer=False):
     if count<room:
         start=1 if review else 0
         pages[0]=pages[0][:start]+pages[0][count:]+pages[0][start:count]
-    return pages
+    return [scope+page for page in pages] if scope else pages
 
 
 def panel_prompt(facts, primary, current='', peer='', *, review=note):
@@ -612,8 +614,10 @@ def panel_prompt(facts, primary, current='', peer='', *, review=note):
     if tunnels:
         for dev,a in tunnels:
             available.append(a)
-            label = str(a.ip) if a.network.prefixlen == 32 else str(a.network)
-            options.append((f'{label} · {dev} · Teleport',1))
+            label,scope = (a.ip,'one IP') if a.network.prefixlen == 32 else (a.network,'subnet')
+            options.append((f'{label} · {dev} · Teleport · {scope}',1))
+        if any(a.network.prefixlen < 32 for _,a in tunnels):
+            hints.append(('For one Teleport client, type its IP.','accent'))
         hints.append(('Choosing only Teleport keeps your LAN access.','muted'))
     elif current:
         hints.append(('For Teleport, connect first and reopen this menu.','muted'))
@@ -624,8 +628,11 @@ def panel_prompt(facts, primary, current='', peer='', *, review=note):
     if current and selector.reserved_rows and selector.viewport().lines<=10:
         hints.append((('? Devices · ' if codes else '')+'Reserve IPs in UniFi · Enter to keep','muted'))
     else:
-        if codes:hints.append(('?  Show detected devices and their codes E1, E2…','accent'))
-        hints.append(('Access follows the device IP. Reserve it in UniFi.','muted'))
+        if codes and tunnels:
+            hints.append(('?  Device codes (E1…) · Reserve IPs in UniFi.','accent'))
+        else:
+            if codes:hints.append(('?  Show detected devices and their codes E1, E2…','accent'))
+            hints.append(('Access follows the device IP. Reserve it in UniFi.','muted'))
         if current:hints.append(('Press Enter to keep current access and go back.','muted'))
     if current:
         hints.append(('Saved HTTPS access · '+panel_access.describe(current),'green'))
@@ -648,9 +655,10 @@ def panel_prompt(facts, primary, current='', peer='', *, review=note):
             keys=f'{page+1}/{len(pages)}  n Next  p Previous'
             note(selector.fit(keys+f' · {len(options)} networks',width()-2),tone='accent')
         raw = ask('Dashboard access', default)
-        if pages and raw in ('n','p'):
-            page+=1 if raw=='n' else -1
-            if selector.frame:selector.frame.refresh()
+        if selector.reserved_rows and raw in ('n','p'):
+            # The list may have fit before the terminal changed size.
+            page=(page if pages else 0)+(1 if raw=='n' else -1)
+            next_page()
             redraw=True
             continue
         if current and raw in ('keep','\x1b'):
@@ -676,10 +684,18 @@ def panel_prompt(facts, primary, current='', peer='', *, review=note):
             note(str(exc) + '. Try again or press Ctrl+C to cancel.',tone='gold')
             continue
         if pages:next_page()
-        review('Selected access · ' + panel_access.describe(policy),tone='green')
-        if panel_access.SUFFIX in policy:
-            review('UniFi must allow HTTPS to the gateway. A Teleport IP can be reassigned.',tone='gold')
-        if any(n.prefixlen < 32 for n in selected):
+        base,_,extra = policy.partition(panel_access.SUFFIX)
+        remote = None
+        if extra:
+            remote = ip.IPv4Network(extra.rsplit('@',1)[-1])
+            scope = f'Only {remote.network_address}' if remote.prefixlen == 32 else f'All IPs in {remote}'
+            review('Teleport · '+scope,tone='gold')
+            review('LAN access · '+panel_access.describe(base),tone='green')
+            tip = 'A Teleport IP can be reassigned.' if remote.prefixlen == 32 else 'For one client, type its Teleport IP.'
+            review('UniFi must allow HTTPS to the gateway. '+tip,tone='gold')
+        else:
+            review('Selected access · ' + panel_access.describe(policy),tone='green')
+        if any(n != remote and n.prefixlen < 32 for n in selected):
             review('Current and future devices on these networks can reach the sign-in page.',tone='gold')
         return sources
 
@@ -718,7 +734,7 @@ def change_panel(ssh,facts):
     def show(page=None):
         if page is not None:
             next_page()
-            pages=panel_pages([],messages,review=True)
+            pages=panel_pages([],messages,review=True,pin_scope=panel_access.SUFFIX in policy)
             if pages:
                 page%=len(pages)
                 print(*pages[page],sep='\n')
@@ -744,7 +760,8 @@ def change_panel(ssh,facts):
         review('This also removes Teleport dashboard access.',tone='gold')
     review('Dashboard restart only. DNS and users unchanged.' if short else
            'Only the HTTPS dashboard will restart. DNS and users stay unchanged.')
-    if selector.reserved_rows and panel_pages([],messages,review=True):
+    # A review that fits now may need pages after a resize.
+    if selector.reserved_rows:
         apply=actions('Apply',safe_default=True,review=show)
     else:
         show()

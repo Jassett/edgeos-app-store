@@ -675,6 +675,16 @@ with w.screen():
     w.next_page()
     w.note('Keep the original settings?')
     assert not w.actions('Delete',safe_default=True)
+    from unittest.mock import patch
+    w.next_page()
+    lan='10.73.0.1/24'
+    facts=w.ucg.Facts('arm64',{lan:['br0']},set(),True,zones={'br0':'UBIOS_LAN_LOCAL_USER'},
+                      teleport=('tlprt0 10.73.90.1/24',))
+    clients=','.join(f'10.73.0.{i}' for i in range(2,22))
+    saved=w.panel_access.encode(facts,w.ucg.lan(lan),clients)
+    with patch.object(w,'read_panel_file',return_value=f'{lan} {saved}'.encode()), patch.object(w.ucg,'execute') as apply:
+        w.change_panel([],facts)
+        apply.assert_not_called()
 print('COMPLETE')
 """
         master,slave=os.openpty()
@@ -721,6 +731,18 @@ print('COMPLETE')
                 buttons=expect('Enter Select')
                 self.assertIn('Keep the original settings?',buttons)
                 self.assertIn('› Cancel',buttons)
+                os.write(master,b'\r')
+                expect('Dashboard access [keep] > ')
+                os.write(master,b'2\r')
+                review=expect('Esc Cancel')
+                self.assertIn('10.73.90.0/24',review)
+                self.assertNotIn('n Next',review)
+                os.write(master,b'\x1b[B')
+                self.assertIn('› Apply',expect('Esc Cancel'))
+                resize(54,12)
+                review=expect('Esc Cancel').split('\033[J')[-1]
+                self.assertIn('› Cancel',review)
+                self.assertIn('n Next',review)
                 os.write(master,b'\r')
                 expect('COMPLETE')
                 self.assertEqual(child.wait(timeout=5),0)

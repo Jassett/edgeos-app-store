@@ -73,6 +73,52 @@ class Access(unittest.TestCase):
         with self.assertRaises(ValueError):
             panel.encode(self.f,A,'10.73.40.3')
 
+    def test_teleport_review_shows_the_effective_scope_before_apply(self):
+        for tunnel,raw,picker,scope in (
+                ('10.73.40.1/24','3','subnet','All IPs in 10.73.40.0/24'),
+                ('10.73.40.1/24','10.73.40.64/26','subnet','All IPs in 10.73.40.64/26'),
+                ('10.73.40.1/24','10.73.40.3','subnet','Only 10.73.40.3'),
+                ('10.73.40.3/32','3','one IP','Only 10.73.40.3')):
+            self.f.teleport=('tlprt0 '+tunnel,)
+            messages=[]
+            self.out.seek(0)
+            self.out.truncate()
+            with self.subTest(tunnel=tunnel,raw=raw),patch('builtins.input',side_effect=[raw]):
+                w.panel_prompt(self.f,A,current=OLD,review=lambda text,tone:messages.append(text))
+                menu=' '.join(self.out.getvalue().split())
+                self.assertIn('Teleport · '+picker,menu)
+                self.assertEqual('For one Teleport client, type its IP.' in menu,picker=='subnet')
+                self.assertEqual(messages[0],'Teleport · '+scope)
+                self.assertEqual(messages[1],'LAN access · 10.73.0.2')
+                self.assertEqual('reassigned' in ' '.join(messages),scope.startswith('Only'))
+                self.assertNotIn('future devices',' '.join(messages))
+
+    def test_teleport_scope_stays_visible_on_each_dashboard_review_page(self):
+        self.f.teleport=('tlprt0 10.73.40.1/24',)
+        for size in ((54,12),(30,10)):
+            views=[]
+            def read(fd,cap):
+                view=self.out.getvalue().split('\033[J')[-1]
+                self.assertLessEqual(len(view.splitlines()),size[1]-2)
+                views.append(' '.join(view.split()))
+                page,total=map(int,re.search(r'(\d+)/(\d+)  n Next  p Previous',view).groups())
+                self.assertEqual(page,len(views))
+                return 'n' if page<total else ''
+            with self.subTest(size=size),patch.object(w.selector,'reserved_rows',2), \
+                 patch.object(w.selector,'read_command',side_effect=read), \
+                 patch.object(w.selector,'terminal_size',return_value=os.terminal_size(size)), \
+                 patch.object(w.selector,'keyboard',return_value=contextlib.nullcontext(3)), \
+                 patch.object(w,'read_panel_file',return_value=RAW), \
+                 patch('builtins.input',side_effect=['2,3']),patch.object(ucg,'execute') as apply:
+                w.change_panel([],self.f)
+                apply.assert_not_called()
+                self.assertGreater(len(views),1)
+                for page in views:
+                    self.assertIn('Teleport · All IPs in 10.73.40.0/24',page)
+                    self.assertIn('› Cancel',page)
+                self.assertIn('10.73.10.0/24',' '.join(views))
+                self.assertIn('future devices',' '.join(views))
+
     def test_teleport_never_uses_an_arbitrary_vpn_interface_or_zone(self):
         jump = '-A UBIOS_INPUT_USER_HOOK -i tlprt+ -m comment --comment "Teleport VPN" -j UBIOS_VPN_LOCAL_USER'
         self.assertTrue(panel.tunnel_zone('tlprt0',jump))
@@ -290,6 +336,23 @@ class Access(unittest.TestCase):
                 self.assertIn('17  10.73.90.3 · tlprt0 · Teleport',screens[-1])
                 numbers=re.findall(r'^ +(\d+) +10\.73\.', ''.join(screens),re.MULTILINE)
                 self.assertEqual(list(map(int,numbers)),list(range(1,18)))
+
+    def test_dashboard_picker_recalculates_pages_after_shrinking(self):
+        self.f.teleport=('tlprt0 10.73.40.1/24',)
+        sizes=[os.terminal_size((100,30)),os.terminal_size((54,12))]
+        replies=iter(('n','p','3'))
+        views=[]
+        def answer(prompt):
+            views.append(self.out.getvalue().split('\033[J')[-1])
+            return next(replies)
+        with patch.object(w.selector,'reserved_rows',2), \
+             patch.object(w.selector,'terminal_size',side_effect=lambda:sizes[bool(views)]), \
+             patch('builtins.input',side_effect=answer):
+            self.assertEqual(w.panel_prompt(self.f,A,current=OLD),'10.73.40.0/24')
+        self.assertNotIn('n Next',views[0])
+        self.assertRegex(views[1],r'2/\d+  n Next')
+        self.assertRegex(views[2],r'1/\d+  n Next')
+        self.assertNotIn('Try again',' '.join(views))
 
     def test_short_dashboard_review_pages_restore_cancel(self):
         extra=''.join(f'UCG_LAN=br{i} 10.73.{i}.1/24\nUCG_ZONE=br{i} UBIOS_LAN_LOCAL_USER\n'

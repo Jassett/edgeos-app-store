@@ -63,7 +63,7 @@ Keep the selection unchanged to [check DHCP](installation.md#check-dns-before-ch
 
 Open **AdGuard Home → Change dashboard access**. **Saved HTTPS access** lists the approved networks and devices. Enter a network number, an IPv4 address or `?` to list devices. Combine entries with commas, such as `1,E3`.
 
-When a list spans several screens, type `n` or `p` and press Enter to move between pages. Network numbers stay the same across pages. You can combine numbers from different pages in one entry. Paging through the confirmation returns the selection to **Cancel**.
+For long lists, type `n` or `p` and press Enter to turn the page. You can combine numbers from different pages. Changing pages or resizing the terminal during confirmation resets the selection to **Cancel**.
 
 Use `all` to allow the eligible LANs listed at confirmation, including guests where UniFi permits. New VLANs are not added automatically. To include one, review the complete list again before choosing **Apply**.
 
@@ -73,7 +73,9 @@ Keep a management device on the list. Reserve its IP and test from both allowed 
 
 ### Teleport
 
-Connect through WiFiman first, then reopen **Change dashboard access**. Enter the client's tunnel IPv4 address to allow just that IP. Selecting a subnet instead includes all clients in that range. Addresses can be reassigned. Choosing only Teleport keeps your current LAN permissions. Use the same HTTPS URL as on the LAN.
+Connect through WiFiman and reopen **Change dashboard access**. Check the Teleport label before choosing a number. **One IP** allows a single address. **Subnet** includes every client in that range. To allow just one phone, type its tunnel IPv4 address. That address can be reassigned.
+
+Choosing only Teleport keeps your current LAN permissions. If you also enter LANs, only the LANs you list keep access. Check both selections before applying. Use the same HTTPS URL as on the LAN.
 
 The store checks the live tunnel and leaves UniFi's firewall in control. It never creates a VPN or adds Teleport to DNS filtering. On gateways that expose one client address, select that IP instead of the entire VPN subnet.
 
