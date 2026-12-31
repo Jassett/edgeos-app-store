@@ -1,75 +1,40 @@
-# UniFi App Store
+# EdgeOS App Store
 
-Run AdGuard Home, Tailscale and more directly on your UniFi gateway. Install **one app at a time**.
+AdGuard Home y Tailscale en EdgeRouter (EdgeOS 3.x).
 
-## Quick start
+> **Estado: sin probar.** Solo se ha comprobado la sintaxis en un EdgeRouter 4.
 
-Your gateway must run UniFi Network. Back up UniFi first. This community installer runs as root and may affect your warranty.
+| Equipo | Arquitectura |
+|---|---|
+| EdgeRouter 4 | mips64 |
+| ER-X-SFP | mipsle (memoria y flash muy justas) |
 
-**1.** Open **UniFi Network → Devices → your gateway → Settings → Debug**. SSH can stay off.
+## Instalar
 
-**2.** Paste this command and press **Enter**.
-
-```sh
-( installer=$(curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 https://raw.githubusercontent.com/jcastro/unifi-app-store/v1.8.17/install.sh) && bash -c "$installer" )
-```
-
-**3.** Choose an app with **↑ ↓** and **Enter**. Review its settings and select **Continue → Install**.
-
-[Setup and troubleshooting guide](https://github.com/jcastro/unifi-app-store/blob/main/docs/README.md)
-
-![UniFi App Store terminal tour showing how to find beta apps, choose AdGuard Home networks, share a routed subnet through Tailscale and manage automatic updates](https://raw.githubusercontent.com/jcastro/unifi-app-store/main/docs/screenshots/menu-tour.gif)
-
-## Catalog · 5 stable apps and 2 betas
-
-| App | Type | What it does |
-| --- | --- | --- |
-| 🛡️ AdGuard Home | DNS | Block ads and create local DNS records. |
-| 🔗 Tailscale | VPN | Access your LAN remotely or use an exit node. Supports Headscale. |
-| 📺 Movistar Triple VLAN | ISP | Set up TV and phone in Spain. Requires internet on VLAN 6. **Experimental**. |
-| 🔀 StopLiga | VPN | Route affected IPs through an existing UniFi VPN. Requires a local API key. |
-| 🌐 NetBird | VPN | Connect to NetBird Cloud or your own server. |
-| 🔎 Technitium DNS **Beta** | DNS | Filter DNS on selected networks. UCG Fiber only. |
-| 🌍 ZeroTier **Beta** | VPN | Join a private IPv4 network. UCG Fiber only. |
-
-**AdGuard Home** preselects eligible networks except those marked **Device Guard**. Use **Space** to change the selection. Check dashboard access separately, including guests, and save the password shown once.
-
-## Update UniFi App Store
-
-Reopen the store in **Debug** or SSH on the gateway.
+Entra por SSH al router y ejecuta:
 
 ```sh
-unifistore
+curl -fsSL https://raw.githubusercontent.com/Jassett/edgeos-app-store/edgerouter/er-apps.sh -o er-apps.sh
+sudo sh er-apps.sh
 ```
 
-If the shortcut is unavailable, run `/data/ucg-fiber/current/open`.
+Después de la primera instalación el menú queda en `sudo sh /config/er-apps/er-apps.sh`.
 
-The store and installed stable apps update every 24 hours by default.
+1. Instala AdGuard Home, abre `http://IP-DEL-ROUTER:3000` y en el asistente usa el puerto DNS **5300**.
+2. Activa el filtrado DNS (opción 3).
+3. Instala Tailscale y ejecuta el comando `tailscale up` que muestra.
 
-- **Update now** — Choose **Maintenance → Check for store updates → Update**.
-- **Switch automatic updates on or off** — Open **Preferences → Automatic updates**.
-- **Manage an app** — Select an installed app to change its settings or remove it.
+## Si te quedas sin DNS
 
-## Tested gateways
+```sh
+sudo sh /config/er-apps/er-apps.sh dns-off
+```
 
-| Gateway | UniFi OS | UniFi Network |
-| --- | --- | --- |
-| UCG Fiber | 6.1.12, 6.1.13 | 11.1.65 |
-| UCG Fiber | 6.0.19 | 11.1.61, 11.1.65 |
-| UniFi Express 7 (UX7) · isolated tests only | 5.2.17 | 10.6.111 |
+## Límites
 
-✅ On the UCG Fiber, apps stayed online during a Network update and restarted automatically after a UniFi OS upgrade.
+- Solo se filtra el DNS IPv4 que va al router por la interfaz LAN elegida.
+- Para sincronizar listas entre equipos, usa [adguardhome-sync](https://github.com/bakito/adguardhome-sync) en otro equipo (no publica binarios MIPS).
 
-## But can it run DOOM?
+## Origen
 
-Remember the five letters that made you invincible in ’93? The app list does.
-
-<img src="https://raw.githubusercontent.com/jcastro/unifi-app-store/main/docs/screenshots/terminal-gameplay.gif" width="640" alt="A player moves through the first level of Freedoom in the UniFi App Store terminal">
-
-## YouTube videos
-
-<a href="https://www.youtube.com/watch?v=pc4fJRRQOwQ">
-  <img src="https://i.ytimg.com/vi/pc4fJRRQOwQ/maxresdefault.jpg" width="640" alt="Watch Jonatan Castro install AdGuard Home and Tailscale on a UniFi gateway on YouTube (Spanish)">
-</a>
-
-▶ **[Install AdGuard Home and Tailscale on a UniFi gateway](https://www.youtube.com/watch?v=pc4fJRRQOwQ)** · Jonatan Castro · Spanish
+Fork de [jcastro/unifi-app-store](https://github.com/jcastro/unifi-app-store), que es para gateways UniFi. El instalador para EdgeOS de esta rama se escribió aparte y no usa su código.
