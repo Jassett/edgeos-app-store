@@ -397,6 +397,9 @@ python3() {
     [[ $1 == -EsB && $3 == validate ]] || exit 3
     if [[ $2 == "$C/ui/panel_access.py" ]];then
         if [[ $mode == unrelated ]]; then echo 'Management interface changed' >&2
+        elif [[ $mode == large-* ]]; then
+            echo 'HTTPS dashboard · Choose advanced access for a large or ambiguous network.' >&2
+            if [[ $mode == large-extra ]]; then echo 'Management interface changed' >&2; fi
         elif [[ $mode == saved-* ]]; then
             echo 'HTTPS dashboard · Networks have changed. Review dashboard access in the menu.' >&2
             if [[ $mode == saved-extra ]]; then echo 'Management interface changed' >&2; fi
@@ -404,7 +407,7 @@ python3() {
         else echo 'HTTPS dashboard · Unknown local zone' >&2; fi
         return 1
     fi
-    [[ $2 == ./ui/panel_access.py && $mode != invalid && $mode != saved-invalid ]]
+    [[ $2 == ./ui/panel_access.py && $mode != invalid && $mode != saved-invalid && $mode != large-invalid ]]
 }
 panel_zone_retry
 """
@@ -415,11 +418,12 @@ panel_zone_retry
                 path=root/name
                 path.parent.mkdir(parents=True,exist_ok=True)
                 path.write_text('test')
-            for mode in ('fixed','saved-valid','saved-invalid','saved-extra','running','offline',
+            for mode in ('fixed','saved-valid','saved-invalid','saved-extra','large-valid',
+                         'large-invalid','large-extra','running','offline',
                          'stopped','unrelated','healthy','invalid','modified'):
                 if mode=='modified':(root/'units/ucgf-panel.service').write_text('changed')
                 result=sp.run(['bash','-c',body,'test',d,mode],capture_output=True,timeout=4)
-                self.assertEqual(result.returncode==0,mode in ('fixed','saved-valid'),(mode,result.stderr))
+                self.assertEqual(result.returncode==0,mode in ('fixed','saved-valid','large-valid'),(mode,result.stderr))
 
     def test_bounded_wait_for_dashboard_after_restarting_adguard(self):
         source=ucg.manager_source().decode().split('\ncase "${1:-}" in\n    trial|exercise|',1)[0]

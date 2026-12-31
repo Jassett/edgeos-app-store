@@ -663,6 +663,83 @@ echo recovered >>events
 ''',real_check=True)
         self.assertEqual(events[-1],'recovered')
 
+    def interrupted_dashboard(self, plan='tailscale', *, teleport=False):
+        boot=(ucg.GATEWAY/'on-boot').read_text()
+        suffix=',teleport@tlprt0@10.22.40.1/24@10.22.40.7/32' if teleport else ''
+        return (self.health_fixture+self.profile_fixture+boot[boot.index('recover() {'):]+
+                '\nSUFFIX='+suffix+'\nPLAN='+plan+'\n'+r"""
+check_units(){ :; }
+stat(){ echo 0:600:1; }
+timeout(){ shift; "$@"; }
+connectivity(){ printf 'UCG_LINK=unknown unknown %064d %064d\n' "${ROUTES:-0}" 0; }
+mkdir "$D/tls"
+echo "1054 13102 13443" >"$D/ports.conf"
+touch "$D/tls/"{cert.pem,key.pem,panel.service,panel.socket} "$UNITS/$WEB.service" "$UNITS/$WEB.socket"
+echo "10.22.0.1/24 local,br0@10.22.0.1/24@10.22.0.0/24$SUFFIX" > "$D/panel.conf"
+echo 'UniFi Gateway 1.8.14 · arm64' > "$C/versions"
+echo previous > "$C/ui/panel_access.py"
+echo current > ui/panel_access.py
+python3(){
+    case "${3:-}" in
+        restart-scope) echo "$PLAN" ;;
+        pending-scope) echo "${RECHECK:-$PLAN}" ;;
+        validate)
+            if [[ $(cat "$2") == previous ]]; then
+                if [[ $PLAN == @none ]]; then
+                    echo 'HTTPS dashboard · Choose advanced access for a large or ambiguous network.'
+                else
+                    echo 'HTTPS dashboard · Networks have changed. Review dashboard access in the menu.'
+                fi
+                return 1
+            fi
+            [[ ${INVALID:-no} != yes ]] ;;
+    esac
+}
+# Interrupt without running the live error handler, after selecting the new release.
+set +e
+( set -e; refresh_dns_watcher(){ trap - EXIT; exit 97; }; deploy update )
+rc=$?
+set -e
+[[ $rc == 97 && $(readlink "$C") != rel.old && -s $C/.panel-update ]] || exit 1
+: >events
+load_apps "$C"
+""")
+
+    def test_interrupted_dashboard_rechecks_and_finishes_the_exact_update(self):
+        for plan in ('@none','tailscale'):
+            with self.subTest(plan=plan):
+                self.run_manager(self.interrupted_dashboard(plan)+r"""
+echo rewritten > "$D/agh/AdGuardHome.yaml"
+recover
+[[ $(cat "$D/agh/AdGuardHome.yaml") == rewritten ]] || exit 1
+[[ $(readlink "$C") != rel.old && ! -e $D/pending && ! -e $C/.panel-update ]] || exit 1
+[[ $(cat "$D/previous-restarts") == "rel.old $(readlink "$C") $PLAN" ]] || exit 1
+""",real_check=True)
+
+    def test_repair_rechecks_the_exact_saved_teleport_selection(self):
+        for plan in ('@none','tailscale'):
+            with self.subTest(plan=plan):
+                self.run_manager(self.interrupted_dashboard(plan,teleport=True)+r"""
+policy=$(<"$D/panel.conf")
+[[ $policy == *"$SUFFIX" && -n $SUFFIX ]] || exit 1
+restore_previous "$D/pending" repair
+[[ $(<"$D/panel.conf") == "$policy" && ! -e $D/pending ]] || exit 1
+[[ $(readlink "$C") != rel.old && ! -e $C/.panel-update ]] || exit 1
+""",real_check=True)
+
+    def test_interrupted_dashboard_never_commits_on_incomplete_evidence(self):
+        for damage in ('rm "$C/.panel-update"', 'echo edit >>"$D/panel.conf"',
+                       'RECHECK=adguard', 'INVALID=yes', 'ROUTES=1', 'touch "$D/stopped"',
+                       'echo invalid > "$D/agh/AdGuardHome.yaml"'):
+            with self.subTest(damage=damage):
+                self.run_manager(self.interrupted_dashboard()+damage+'\n'+r"""
+set +e
+( set -e; recover )
+rc=$?
+set -e
+[[ $rc != 0 && $(readlink "$C") != rel.old && -s $D/pending/restarts && ! -e $D/previous ]] || exit 1
+""",real_check=True)
+
     def interrupted_partial(self,plan='stopliga',setup=''):
         # Bash 3.2 can continue after a failed [[ ... ]] under set -e.
         # Fail these assertions explicitly on every supported test host.

@@ -411,18 +411,21 @@ def vendor_scope(installed, target):
     return REGISTRY.encode(changed)
 
 
-def probe_unchanged(installed,target):
+def probe_unchanged(running,target):
     # Only the staged manager can decide this, after both manifests pass.
     # An offline package comparison must never inspect the gateway's settings.
-    if installed!=C or target.resolve()!=Path(__file__).resolve().parent:
+    if running!=C or target.resolve()!=Path(__file__).resolve().parent:
         return False
     result=sp.check_output([sys.executable,'-IBS',str(target/'lan.py'),'probe-plan'],timeout=20)
     require(result in (b'keep\n',b'migrate\n'),'Unrecognized DNS migration plan')
     return result==b'keep\n'
 
 
-def restart_scope(installed, target, *, separate_dns=False):
+def restart_scope(installed, target, *, separate_dns=False, resuming=False):
     """Compare verified runtime files, including network apps. Unknown changes use a full restart."""
+    # On reverse verification the target already owns the active link. Keep
+    # the before/after order of the release comparison and the live data root.
+    running = target if resuming else installed
     prior, incoming = verified_entries(installed), verified_entries(target)
     old, new = prior.keys(), incoming.keys()
     required = {'architecture','components','manage','versions','updates.service','on-boot','open','updates.py'}
@@ -462,7 +465,7 @@ def restart_scope(installed, target, *, separate_dns=False):
     # The optional route watcher keeps ts_options.py loaded between checks.
     # BindsTo ties its lifecycle to tailscaled. Reload only an opted-in node
     # when that program changes, even if the vendor binaries are identical.
-    if (installed==C and 'tailscale' in apps and prior.get('ts_options.py') != incoming.get('ts_options.py')
+    if (running==C and 'tailscale' in apps and prior.get('ts_options.py') != incoming.get('ts_options.py')
             and os.path.lexists(D/'ts/routed.json')):
         changes.add('ts_options.py')
     restart = []
@@ -488,7 +491,7 @@ def restart_scope(installed, target, *, separate_dns=False):
         if separate_dns and app == 'adguard' and helpers and v1[key]==v2[key]:
             if affected == {'lan.py'} and previous >= (1,7,3) and candidate[:2] == (1,7):
                 affected.clear()
-            elif previous[:2] == candidate[:2] == (1,8) and probe_unchanged(installed,target):
+            elif previous[:2] == candidate[:2] == (1,8) and probe_unchanged(running,target):
                 affected.clear()
         if v1[key] != v2[key] or affected:
             restart.append(app)
@@ -1302,6 +1305,17 @@ def check(action, selected=None):
     if not selected:
         save_status(True,','.join(f'{x.app} {x.release}' for x in changes) or 'up to date')
 
+def pending_scope():
+    """Recompute the original plan against the new live tree after a switch."""
+    marker = D/'pending/previous'
+    require(not marker.parent.is_symlink() and not marker.is_symlink() and
+            marker.is_file() and marker.stat().st_size <= 256, 'Invalid pending release')
+    old = marker.read_text().strip()
+    require(re.fullmatch(r'rel\.[A-Za-z0-9]+', old) and not (D/old).is_symlink()
+            and not (D/old).samefile(C), 'Invalid pending release')
+    return restart_scope(D/old, C, separate_dns=True, resuming=True)
+
+
 def main():
     try:
         if sys.argv[1]=='retain':retain_newer(C,Path.cwd())
@@ -1309,6 +1323,8 @@ def main():
         elif sys.argv[1]=='extend':extend(C,Path.cwd(),Path(sys.argv[2]))
         elif sys.argv[1]=='vendor-scope':
             print(vendor_scope(C,Path.cwd()))
+        elif sys.argv[1]=='pending-scope':
+            print(pending_scope())
         elif sys.argv[1]=='restart-scope':
             print(restart_scope(C,Path.cwd(),separate_dns=True))
         elif sys.argv[1]=='menu-only':

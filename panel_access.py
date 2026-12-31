@@ -81,6 +81,17 @@ def detect_teleport():
     return result
 
 
+def tunnel_address(value):
+    """Apply the same address rules to live peers and saved, offline peers."""
+    addr = ip.IPv4Interface(value)
+    if addr.network.prefixlen != 32:
+        addr = lan(value)
+    if (value != str(addr) or addr.network.prefixlen < 16 or
+            not any(addr.network.subnet_of(n) for n in PRIVATE)):
+        raise ValueError('Invalid Teleport address')
+    return addr
+
+
 def tunnel_networks(facts):
     """Keep ambiguous tunnels out of the picker and out of the socket list."""
     local = [lan(a).network for a in facts.addresses]
@@ -90,14 +101,10 @@ def tunnel_networks(facts):
         if not TELEPORT.fullmatch(dev) or dev in facts.zones:
             continue
         try:
-            addr = ip.IPv4Interface(value)
-            if addr.network.prefixlen != 32:
-                addr = lan(value)
+            addr = tunnel_address(value)
         except ValueError:
             continue
-        if (value == str(addr) and addr.network.prefixlen >= 16 and
-                any(addr.network.subnet_of(n) for n in PRIVATE)):
-            rows.append((dev, addr))
+        rows.append((dev, addr))
     if len(rows) > 64:
         return []
     return [(dev, a) for dev, a in rows if not any(a.network.overlaps(n) for n in local)
@@ -263,7 +270,9 @@ def live_access(primary, policy, *, require_tunnel):
         if (tunnel, ip.IPv4Interface(addr)) not in tunnel_networks(facts):
             if require_tunnel:
                 raise ValueError('Teleport is unavailable or has changed. Reconnect and select it again.')
-            # A disconnected VPN must not prevent the LAN panel from starting.
+            # A saved tunnel can be offline. Still check its source and the
+            # interface limit before accepting a LAN-only launch.
+            interfaces(primary, policy, dev)
             return dev, base
         if edit_policy(facts, primary, base, net) != policy:
             raise ValueError('Invalid Teleport dashboard selection')
@@ -371,7 +380,10 @@ def interfaces(primary, policy, dev):
         device, addr, net = extra.split('@')
         if not TELEPORT.fullmatch(device) or device in groups:
             raise ValueError('Invalid Teleport device')
-        groups[device] = [tunnel_source(net, ip.IPv4Interface(addr))]
+        saved = tunnel_source(net, tunnel_address(addr))
+        if net != saved:
+            raise ValueError('Invalid Teleport source')
+        groups[device] = [saved]
     if len(groups) > 16:
         raise ValueError('Too many dashboard interfaces')
     return groups

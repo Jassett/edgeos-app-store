@@ -1278,7 +1278,8 @@ panel_zone_retry() {
     cmp -s "$D/tls/panel.socket" "$UNITS/$WEB.socket" || return 1
     error=$(python3 -EsB "$C/ui/panel_access.py" validate 2>&1) && return 1
     case "$error" in
-        'HTTPS dashboard · Unknown local zone'|'HTTPS dashboard · Networks have changed. Review dashboard access in the menu.') ;;
+        'HTTPS dashboard · Unknown local zone'|'HTTPS dashboard · Networks have changed. Review dashboard access in the menu.'|\
+        'HTTPS dashboard · Choose advanced access for a large or ambiguous network.') ;;
         *) return 1 ;;
     esac
     python3 -EsB ./ui/panel_access.py validate
@@ -1908,6 +1909,82 @@ rollback_checkpoint() (
     done
 )
 
+# A previous local policy may reject an added, unselected network. A live
+# helper alone does not mean that the old launcher could start after reboot.
+previous_panel_rejected() {
+    local error
+    [[ $TEST == 0 && -s $D/panel.conf && ! -L $D/panel.conf &&
+       -f $1/ui/panel_access.py && ! -L $1/ui/panel_access.py ]] || return 1
+    grep -Eq '^UniFi Gateway 1[.]8[.]14 · ' "$1/versions" || return 1
+    grep -Eq '^[^ ]+ local,' "$D/panel.conf" || return 1
+    error=$(python3 -EsB "$1/ui/panel_access.py" validate 2>&1) && return 1
+    [[ $error == 'HTTPS dashboard · Networks have changed. Review dashboard access in the menu.' ||
+       $error == 'HTTPS dashboard · Choose advanced access for a large or ambiguous network.' ]]
+}
+
+# Store no credentials. Keep this temporary record with the staged release,
+# outside pending: an interrupted pre-switch update still belongs to the old manager.
+panel_evidence() (
+    local f
+    local -a files=("$rel/SHA256SUMS" "$D/panel.conf" "$D/ports.conf" "$D/tls/cert.pem"
+                    "$D/tls/key.pem" "$UNITS/$WEB.service" "$UNITS/$WEB.socket")
+    [[ -d $rel && ! -L $rel && -d $D/$old && ! -L $D/$old ]] || return 1
+    cmp -s "$D/tls/panel.service" "$UNITS/$WEB.service" || return 1
+    cmp -s "$D/tls/panel.socket" "$UNITS/$WEB.socket" || return 1
+    printf '%s\n' "$old" "${rel##*/}" "$restart" "$panel_header"
+    rollback_journal "$old" || return 1
+    for f in "$D/lan.json" "$D/lan6.json" "$D/ts/routed.json"; do
+        if [[ -e $f || -L $f ]]; then files+=("$f"); fi
+    done
+    for f in "${files[@]}"; do [[ -f $f && ! -L $f ]] || return 1; done
+    sha256sum "${files[@]}"
+)
+
+check_panel_evidence() {
+    local actual
+    actual=$(panel_evidence | sha256sum) || die 'Cannot verify the interrupted dashboard update.'
+    [[ -f $rel/.panel-update && ! -L $rel/.panel-update &&
+       $(<"$rel/.panel-update") == "$panel_header ${actual%% *}" ]] ||
+        die 'The interrupted update changed. Restore the earlier dashboard network layout, then run Repair.'
+    [[ $(readlink "$C") == "${rel##*/}" &&
+       $(python3 -IB "$C/updates.py" pending-scope) == "$restart" ]] ||
+        die 'The interrupted update no longer has the same restart plan.'
+    # AdGuard can rewrite the live YAML while healthy. Validate what it
+    # would start with, without comparing or replacing mutable settings.
+    local profile=$D/agh/AdGuardHome.yaml
+    [[ -d $D/agh && ! -L $D/agh && -f $profile && ! -L $profile ]] &&
+        timeout 15 "$C/AdGuardHome" --check-config -c "$profile" -w "$D/agh" >/dev/null 2>&1 ||
+        die 'Check the AdGuard settings, then run Repair.'
+    python3 -EsB "$C/ui/panel_access.py" validate
+}
+
+resume_panel_update() {
+    local mode=update old=$1 rel=$D/$2 restart=$3 full_selection=$APPS
+    local snapshot='' updated vendor='' ts_before baseline prior6='' panel_plan panel_header
+    local link web routes dns family ignored
+    [[ -f $rel/.panel-update && ! -L $rel/.panel-update &&
+       $(stat -c '%u:%a:%h' "$rel/.panel-update") == 0:600:1 ]] ||
+        die 'No verified baseline. Restore the earlier dashboard network layout, then run Repair.'
+    read -r link web routes dns ts_before family panel_plan ignored < "$rel/.panel-update"
+    [[ $link =~ ^UCG_LINK=(yes|unknown)$ && $web =~ ^(yes|unknown)$ &&
+       $routes =~ ^[0-9a-f]{64}$ && $dns =~ ^[0-9a-f]{64}$ &&
+       $ts_before =~ ^(-|Running|NeedsLogin|NeedsMachineAuth|Stopped)$ &&
+       $family =~ ^(single|dual)$ && $panel_plan =~ ^(-|retry-panel)$ ]] ||
+        die 'Invalid baseline for the interrupted dashboard update.'
+    baseline="$link $web $routes $dns"
+    panel_header="$baseline $ts_before $family $panel_plan"
+    if [[ $family == dual ]]; then prior6=$(<"$D/lan6.json"); fi
+    if [[ $panel_plan == - ]]; then panel_plan=''; fi
+    check_panel_evidence
+    check_addresses "$D"
+    select_restarts "$restart"
+    active_refresh_plan "$old" "$restart" || die 'Unexpected interrupted dashboard update.'
+    if [[ $restart == @none ]]; then check "$panel_plan"
+    else check_unchanged_apps "$full_selection" "$panel_plan"; fi
+    log 'The previous dashboard cannot validate these networks. Rechecking the interrupted update.'
+    finish_deployment
+}
+
 restore_previous() {
     local prev backup=${1:-$D} failed staged='' fallback='' finished
     local panel_mode=recovery receipt=$REC_STATUS.partial checkpoint='' journal='' resume=no
@@ -1936,6 +2013,16 @@ restore_previous() {
         die 'Remove DNS rules from port 53 before rolling back to a manager without IPv6 support.'
     fi
     restart=$(rollback_restarts "$backup" "$prev" "$failed")
+    if [[ $failed != "$prev" && ( $backup == "$D" || -e $C/.panel-update || -L $C/.panel-update ||
+          $restart == @none || $restart == tailscale ) ]] && has_ag && previous_panel_rejected "$D/$prev"; then
+        [[ $backup == "$D/pending" ]] ||
+            die 'The previous manager cannot start this dashboard. Review access before rolling back.'
+        [[ ( ${FUNCNAME[1]:-} == recover || ${2:-} == repair ) &&
+           ( $restart == @none || $restart == tailscale ) && ! -e $backup/vendor && ! -L $backup/vendor ]] ||
+            die 'Dashboard recovery is pending. Check the recovery service journal.'
+        resume_panel_update "$prev" "$failed" "$restart"
+        return
+    fi
     full_selection=$APPS
     if has_nb; then
         python3 -IB "$D/$prev/local/netbird.py" --check "$D/apps/netbird.json" >/dev/null 2>&1 ||
@@ -2346,7 +2433,7 @@ stage_binary() {
 
 deploy() {
     local key mode=$1 rel old='' seed snapshot baseline='' ts_before='' updated restart=@all
-    local vendor=${4:-} full_selection=$APPS save_ag=no prior6='' panel_plan=''
+    local vendor=${4:-} full_selection=$APPS save_ag=no prior6='' panel_plan='' panel_header=''
     if [[ -n $vendor ]]; then
         [[ $mode == update && ( $vendor =~ ^(adguard|tailscale|both|netbird|adguard\+netbird|netbird\+tailscale|adguard\+netbird\+tailscale)$ ) && -n ${2:-} && -z ${3:-} ]] && marked ||
             die 'Invalid app update request'
@@ -2490,6 +2577,13 @@ deploy() {
            multi_dns ipv6-verify >/dev/null 2>&1; then
             prior6=$(<"$D/lan6.json")
         fi
+        if [[ $save_ag == yes && -z $vendor && ( $restart == @none || $restart == tailscale ) ]] &&
+            previous_panel_rejected "$D/$old"; then
+            python3 -EsB "$rel/ui/panel_access.py" validate
+            local family=single
+            if [[ -n $prior6 ]]; then family=dual; fi
+            panel_header="$baseline ${ts_before:--} $family ${panel_plan:--}"
+        fi
         snapshot=$(mktemp -d "$D/snapshot.XXXXXXXX")
         # Keep a complete backup for older recovery programs. Only a restarted
         # service may restore its data, including on an explicit rollback.
@@ -2507,8 +2601,20 @@ deploy() {
             halt_pair
             if has_ts && [[ -f $D/ts/tailscaled.state ]]; then cp -p "$D/ts/tailscaled.state" "$D/pending/ts.state"; fi
         fi
+        if [[ -n $panel_header ]]; then
+            local digest
+            digest=$(panel_evidence | sha256sum)
+            printf '%s %s\n' "$panel_header" "${digest%% *}" >"$rel/.panel-update"
+            chmod 600 "$rel/.panel-update"
+        fi
     fi
     link_release "${rel##*/}"
+    finish_deployment
+}
+
+# A resumed transaction uses the same service, DNS, IPv6, Tailscale,
+# connectivity and commit checks as an uninterrupted deployment.
+finish_deployment() {
     if [[ $restart != @none ]]; then
         if has_ag; then
             if [[ $mode == update ]]; then python3 -IB "$C/lan.py" quiet-probe; fi
@@ -2551,7 +2657,8 @@ deploy() {
         local bcloud bweb broutes bdns newcloud newweb newroutes newdns
         read -r bcloud bweb broutes bdns <<< "$baseline"
         read -r newcloud newweb newroutes newdns <<< "$updated"
-        [[ $broutes == "$newroutes" && $bdns == "$newdns" && ( $bcloud != UCG_LINK=yes || $newcloud == UCG_LINK=yes ) && ( $bweb != yes || $newweb == yes ) ]] || die 'UniFi connectivity changed. Rolling back installation'
+        [[ $broutes == "$newroutes" && $bdns == "$newdns" && ( $bcloud != UCG_LINK=yes || $newcloud == UCG_LINK=yes ) && ( $bweb != yes || $newweb == yes ) ]] || die 'UniFi connectivity changed. The update could not be verified.'
+        if [[ -n $panel_header && ${FUNCNAME[1]:-} == resume_panel_update ]]; then check_panel_evidence; fi
         # Keep the complete pending snapshot until the fallback is committed.
         if has_ag; then
             cp -p "$D/pending/before.yaml" "$D/.before.tmp"
@@ -2568,8 +2675,10 @@ deploy() {
             cp -p "$D/pending/restarts" "$D/.restarts.tmp"
             mv -f "$D/.restarts.tmp" "$D/previous-restarts"
         else rm -f "$D/previous-restarts"; fi
+        if [[ -z $snapshot ]]; then snapshot=$(mktemp -d "$D/snapshot.XXXXXXXX"); fi
         mv -T "$D/pending" "$snapshot"
         trap - EXIT
+        if [[ -n $panel_header ]]; then rm -f "$rel/.panel-update"; fi
         rm -f "$snapshot/previous" "$snapshot/before.yaml" "$snapshot/ts.state" "$snapshot/vendor" "$snapshot/restarts"
         rmdir "$snapshot"
     fi
@@ -2960,7 +3069,7 @@ case "${1:-}" in
         if has_ag; then check_addresses "$D"; fi
         if [[ -s $D/pending/previous ]]; then
             log 'Recovering interrupted update'
-            restore_previous "$D/pending"
+            restore_previous "$D/pending" repair
             exit 0
         fi
         if has_ag && [[ ! -f $D/enabled ]]; then

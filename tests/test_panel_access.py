@@ -126,6 +126,27 @@ class Access(unittest.TestCase):
             with self.assertRaises(ValueError):
                 panel.edit_policy(self.f,A,OLD,bad)
 
+    def test_offline_teleport_must_still_be_an_exact_valid_selection(self):
+        private='10.73.40.1/24'
+        cases=['br0@'+private+'@10.73.40.3/32', 'wg0@'+private+'@10.73.40.3/32',
+               'tlprt0@'+private+'@10.73.41.3/32', 'tlprt0@'+private+'@10.73.40.3',
+               'tlprt0@'+private+'@10.73.40.1/32', 'tlprt0@198.51.100.7/32@198.51.100.7/32',
+               'tlprt0@10.73.40.7/32@10.73.40.8/32', 'tlprt0@10.73.40.7/31@10.73.40.6/31']
+        with patch.object(panel.sp,'check_output',return_value=REPORT):
+            for suffix in cases:
+                with self.subTest(suffix=suffix),self.assertRaises(ValueError):
+                    panel.live_access(A,OLD+panel.SUFFIX+suffix,require_tunnel=False)
+            peer='tlprt0@10.73.40.7/32@10.73.40.7/32'
+            self.assertEqual(panel.live_access(A,OLD+panel.SUFFIX+peer,require_tunnel=False),('br0',OLD))
+
+    def test_disconnected_tunnel_still_counts_towards_the_interface_limit(self):
+        report=REPORT+''.join(f'UCG_LAN=br{i} 10.77.{i}.1/24\nUCG_ZONE=br{i} UBIOS_LAN_LOCAL_USER\n'
+                              for i in range(33,46))
+        local=panel.encode(Facts.parse(report),A,'local')
+        self.assertEqual(len(panel.interfaces(A,local,'br0')),16)
+        with patch.object(panel.sp,'check_output',return_value=report),self.assertRaisesRegex(ValueError,'Too many'):
+            panel.live_access(A,local+panel.SUFFIX+'tlprt0@10.73.40.7/32@10.73.40.7/32',require_tunnel=False)
+
     def test_teleport_rebind_only_after_the_same_peer_returns(self):
         tunnel='tlprt0 10.73.40.3/32'
         self.f.teleport=(tunnel,)

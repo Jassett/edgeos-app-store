@@ -120,6 +120,42 @@ class SafeRelease(unittest.TestCase):
                 ' · Local movistar 0.2.1 · Local stopliga 0.1.1\n')
             up.refresh_manifest(root,self.names)
 
+    def test_interrupted_route_plan_rechecks_both_manifests(self):
+        self.network_installation()
+        root=self.old.parent
+        self.old.rename(root/'rel.old')
+        (root/'pending').mkdir()
+        (root/'pending/previous').write_text('rel.old\n')
+        with patch.object(up,'D',root),patch.object(up,'C',self.new):
+            self.replace('ts_options.py','updated route decisions')
+            self.assertEqual(up.pending_scope(),'@none')
+            (root/'ts').mkdir()
+            (root/'ts/routed.json').write_text('{}')
+            self.assertEqual(up.pending_scope(),'tailscale')
+            (root/'rel.old/ts_options.py').write_text('edited')
+            with self.assertRaises(ValueError):
+                up.pending_scope()
+            self.assertEqual(up.C,self.new)
+
+    def test_interrupted_scope_requires_a_distinct_previous_release(self):
+        self.network_installation()
+        root=self.old.parent
+        pending=root/'pending'
+        pending.mkdir()
+        marker=pending/'previous'
+        self.new.rename(root/'rel.active')
+        (root/'rel.alias').symlink_to(self.old)
+        with patch.object(up,'D',root),patch.object(up,'C',root/'rel.active'):
+            for name in ('rel.active','rel.alias','../rel.old','rel.old'+' '*260):
+                with self.subTest(name=name),self.assertRaises(ValueError):
+                    marker.write_text(name)
+                    up.pending_scope()
+            marker.unlink()
+            (root/'unexpected').write_text('rel.active')
+            marker.symlink_to(root/'unexpected')
+            with self.assertRaises(ValueError):
+                up.pending_scope()
+
     def test_running_routed_worker_must_pick_up_new_tailscale_code(self):
         self.network_installation()
         root=self.old.parent
