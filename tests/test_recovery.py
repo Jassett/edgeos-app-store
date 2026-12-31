@@ -74,8 +74,10 @@ else finish_dns_resume cancel "$3" "$4"; fi
                 self.assertEqual((root/'events').read_text().splitlines(),events)
 
     def test_ipv6_can_retry_one_missing_address_but_never_loops(self):
+        import hashlib
         source=(ucg.GATEWAY/'manage').read_text().split('\ncase "${1:-}" in\n    trial|exercise|',1)[0]
         source=source.replace('/run/ucgf-ipv6-tried','"$D/attempt"').replace('/run/ucgf-ipv6.lock','"$D/lock"')
+        source=source.replace('/proc/uptime','"$D/clock"')
         script=source+r"""
 D=$1 outcome=$2 proposed=$3 checked=no
 if [[ $OSTYPE == darwin* ]];then sha256sum(){ shasum -a 256 "$@"; };fi
@@ -101,18 +103,41 @@ multi_dns(){
         *) exit 92 ;;
     esac
 }
-ipv6_resume
+if [[ $outcome == finish ]];then ipv6_finish;else ipv6_resume;fi
 """
         with tempfile.TemporaryDirectory() as d:
             root=Path(d)
             for name in ('lan.json','ipv6-deferred'):(root/name).write_text('saved')
-            for outcome,plan,attempt in [('missing','first',True),('down','first',False),
-                    ('changed','first',False),('missing','first',True),('missing','first',False),
-                    ('policy','second',True),('policy','second',False)]:
+            marker=root/'attempt'
+            digest=lambda name:hashlib.sha256(name.encode()).hexdigest()
+            def run(outcome,plan,attempt,seconds=100):
+                (root/'clock').write_text(f'{seconds}.25 0.00\n')
                 result=sp.run(['bash','-s','--',d,outcome,plan],input=script,
                               capture_output=True,text=True,timeout=5)
-                self.assertEqual(result.returncode,1 if attempt else 0,result.stderr)
-            self.assertEqual((root/'events').read_text().splitlines(),['missing','missing','policy'])
+                self.assertEqual(result.returncode,1 if attempt else 0,(outcome,plan,result.stderr))
+            # Legacy single-entry records, alternating prefixes and a cancelled final check.
+            marker.write_text(digest('prior')+'\n')
+            run('policy','prior',False)
+            marker.unlink()
+            for row in [('missing','a',True),('down','a',False),('missing','b',True),
+                        ('changed','a',False),('missing','a',True),('missing','b',True),
+                        ('missing','a',False),('missing','b',False),
+                        ('policy','c',True),('policy','c',False),('missing','d',True)]:
+                run(*row)
+            self.assertEqual((root/'events').read_text().splitlines(),['missing']*4+['policy','missing'])
+            before=marker.read_bytes()
+            run('missing','d',False,1899)
+            run('policy','e',False,1899)
+            self.assertEqual(marker.read_bytes(),before)
+            run('policy','a',False,1900)
+            run('policy','e',True,1900)
+            self.assertEqual(marker.read_text().splitlines(),[
+                digest('e'),'retry '+digest('d'),digest('c'),digest('b'),'uptime 1900'])
+            run('missing','d',False,1901)
+            run('missing','d',True,3700)
+            run('missing','d',False,5500)
+            run('finish','d',False)
+            self.assertFalse(marker.exists())
 
     def test_dns_off_keeps_only_the_last_active_selection(self):
         source=(ucg.GATEWAY/'manage').read_text()

@@ -8,7 +8,7 @@ UniFi keeps port 53. The manager redirects selected clients to AdGuard and tests
 
 IPv4 checks cover the whole selection. A failed IPv4 check can return all selected LANs to UniFi DNS. IPv6 checks each network separately, so a missing IPv6 prefix can leave other LANs filtering. If UniFi removes the private port protections and the manager cannot restore them, it restarts AdGuard with IPv6 listeners disabled.
 
-After a restart, IPv4 can run on its own until all saved IPv6 networks pass their checks. Recovery checks the same bridges every five minutes and can adopt a new delegated prefix. If a checked address disappears during activation, the store can try once more when it returns.
+After a restart, IPv4 can run on its own until all saved IPv6 networks pass their checks. Recovery checks the same bridges every five minutes and can adopt a new delegated prefix. If a checked address disappears during activation, the store can try once more when it returns. After four different failed configurations, automatic activation waits at least 30 minutes between attempts. Successful activation clears this history. You can retry manually at any time.
 
 Open **AdGuard Home → IPv6 DNS** to check progress or retry. **Waiting** keeps your selection. **Check IPv6 routes** means the gateway could not confirm a route back to your clients. Test DNS from a device on each affected network.
 

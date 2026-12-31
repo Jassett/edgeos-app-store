@@ -938,7 +938,7 @@ ipv6_finish() {
         multi_dns save-config || log 'Check the AdGuard recovery snapshot'
     fi
     if dns_incomplete; then multi_dns dns-journal finish; fi
-    rm -f -- "$D/ipv6-deferred"
+    rm -f -- "$D/ipv6-deferred" /run/ucgf-ipv6-tried
     trap - EXIT INT TERM HUP
 }
 ipv6_sync() {
@@ -1097,8 +1097,31 @@ ipv6_resume() {
     plan=$(multi_dns ipv6-resume plan)
     [[ -n $plan ]] || return 0
     stamp=$(printf '%s' "$plan" | sha256sum | cut -d' ' -f1)
-    if [[ -f /run/ucgf-ipv6-tried ]]; then previous=$(cat /run/ucgf-ipv6-tried); fi
-    [[ $stamp != "$previous" ]] || return 0
+    # Keep the last four failed plans in /run, newest first. An old single
+    # digest (or "retry digest") is already a valid one-entry record.
+    local retry=no entry recent='' kept=0 last='' now
+    if [[ -f /run/ucgf-ipv6-tried ]]; then
+        previous=$(</run/ucgf-ipv6-tried)
+        while IFS= read -r entry; do
+            if [[ $entry == "$stamp" ]]; then return 0
+            elif [[ $entry == "retry $stamp" ]]; then retry=yes
+            elif [[ $entry == 'uptime '* ]]; then last=${entry#uptime }
+            elif [[ $kept -lt 3 && ${entry#retry } =~ ^[0-9a-f]{64}$ ]]; then
+                recent+=$'\n'"$entry"
+                ((++kept))
+            fi
+        done <<< "$previous"
+    fi
+    # Only a full history needs a clock. Wall time can jump at startup.
+    if (( kept == 3 )); then
+        read -r now _ </proc/uptime || return 0
+        now=${now%%.*}
+        [[ $now =~ ^[0-9]{1,12}$ ]] || return 0
+        if [[ -n $last ]]; then
+            [[ $last =~ ^[0-9]{1,12}$ ]] && (( 10#$now - 10#$last >= 1800 )) || return 0
+        fi
+        recent+=$'\n'"uptime $now"
+    fi
     sleep 2
     next=$(multi_dns ipv6-resume plan)
     [[ $plan == "$next" ]] || return 0
@@ -1106,10 +1129,10 @@ ipv6_resume() {
     # An unavailable listener is temporary. Do not spend this prefix's
     # automatic attempt until AdGuard can bind every address.
     ( check_addresses "$D" ) || return 0
-    echo "$stamp" >/run/ucgf-ipv6-tried
+    echo "$stamp$recent" >/run/ucgf-ipv6-tried
     # Only the first rollback can grant a retry. The ordinary digest is
     # already in place if the retry fails or the manager is interrupted.
-    if [[ $previous == "retry $stamp" ]]; then
+    if [[ $retry == yes ]]; then
         trap 'ipv6_abort retry' EXIT
     else
         trap 'ipv6_abort resume' EXIT
@@ -1117,7 +1140,7 @@ ipv6_resume() {
     trap 'exit 1' INT TERM HUP
     log 'IPv6 addressing restored. Checking the previously selected networks.'
     ipv6_sync resume "$plan"
-    if [[ ${DNS_RESTART:-no} != yes && $previous == "retry $stamp" ]]; then
+    if [[ ${DNS_RESTART:-no} != yes && -n $previous ]]; then
         # The last preflight skipped the restart. Preserve the retry.
         echo "$previous" >/run/ucgf-ipv6-tried
     else
