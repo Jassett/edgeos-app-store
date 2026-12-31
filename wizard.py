@@ -561,6 +561,8 @@ def panel_pages(options,hints,*,review=False,spacer=False,pin_scope=False):
     groups=[list(_text(text,tone=tone)) for text,tone in hints]
     fields=[list(_option(i,label,digits=digits)) for i,(label,digits) in enumerate(options,1)]
     height=selector.viewport().lines
+    if not review and width()<len('  Dashboard access [keep] > 255.255.255.255'):
+        height-=1  # A typed IPv4 address can wrap the prompt.
     if sum(map(len,groups+fields))+(3 if review else 1+spacer)<=height:
         return []
     # Keep the effective Teleport scope in sight, even on a narrow console.
@@ -583,6 +585,33 @@ def panel_pages(options,hints,*,review=False,spacer=False,pin_scope=False):
         start=1 if review else 0
         pages[0]=pages[0][:start]+pages[0][count:]+pages[0][start:count]
     return [scope+page for page in pages] if scope else pages
+
+
+def panel_device_prompt(codes, clients, default):
+    """Render just the requested devices. Codes belong to the full sorted inventory."""
+    page=0
+    while True:
+        next_page()
+        # Leave space for instructions, paging and a prompt that may wrap.
+        rows=max(1,selector.viewport().lines-4) if selector.reserved_rows else len(codes)
+        total=(len(codes)+rows-1)//rows
+        page%=total
+        note('Codes E1,E2 · ? Networks',tone='accent')
+        columns=width()
+        for i in range(page*rows+1,min((page+1)*rows,len(codes))+1):
+            code=f'E{i}'
+            addr=codes[code]
+            dev=clients[ip.IPv4Address(addr)]
+            prefix=f'  {code:>4}  '
+            suffix='  '+dev if len(prefix)+17+len(dev)<=columns else ''
+            print(ink(prefix,'accent')+f'{addr:<15}'+ink(suffix,'muted'))
+        if total>1:
+            note(f'{page+1}/{total}  n Next  p Prev',tone='accent')
+        raw=ask('Dashboard access',default)
+        if raw not in ('n','p'):
+            next_page()
+            return raw
+        page+=1 if raw=='n' else -1
 
 
 def panel_prompt(facts, primary, current='', peer='', *, review=note):
@@ -661,12 +690,13 @@ def panel_prompt(facts, primary, current='', peer='', *, review=note):
             next_page()
             redraw=True
             continue
+        if raw == '?' and codes:
+            raw=panel_device_prompt(codes,clients,default)
+            if raw=='?':
+                redraw=True
+                continue
         if current and raw in ('keep','\x1b'):
             return None
-        if raw == '?' and codes:
-            for code,addr in codes.items():
-                print('  '+ink(f'{code:>4}','accent')+f'   {addr:<15}  '+ink(clients[ip.IPv4Address(addr)],'muted'))
-            continue
         try:
             if current and raw=='all':
                 policy=panel_access.encode(facts,primary,'local')

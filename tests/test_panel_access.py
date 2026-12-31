@@ -419,6 +419,54 @@ class Access(unittest.TestCase):
                 if tunnel!='tlprt0':
                     with self.assertRaises(ValueError):panel.validate_live(A,policy)
 
+    def test_each_detected_device_is_reachable_by_its_original_code(self):
+        self.f.neighbours=tuple(f'br0 10.73.0.{i}' for i in range(241,1,-1))+(
+            'br0 10.73.0.2','br10 10.73.0.3','br20 10.73.20.4','tlprt0 10.73.90.4')
+        for size in ((80,24),(54,16),(30,10)):
+            devices=[]
+            views=[]
+            def answer(prompt):
+                view=self.out.getvalue().split('\033[J')[-1]
+                if not views:
+                    views.append(view)
+                    return '?'
+                self.assertLessEqual(len(view.splitlines()),size[1]-3)
+                self.assertIn('? Networks',view)
+                page,total=map(int,re.search(r'(\d+)/(\d+)  n Next',view).groups())
+                if len(views)<=total:
+                    self.assertEqual(len(views),page)
+                    views.append(view)
+                    devices.extend(re.findall(r'^ +(E\d+) +([0-9.]+)',view,re.M))
+                    return 'n'
+                if len(views)==total+1:
+                    self.assertEqual(view,views[1])
+                    views.append(view)
+                    return 'p'
+                self.assertEqual(view,views[total])
+                return 'e1,E240'
+            with self.subTest(size=size),patch.object(w.selector,'reserved_rows',2), \
+                 patch.object(w.selector,'terminal_size',return_value=os.terminal_size(size)), \
+                 patch('builtins.input',side_effect=answer):
+                self.assertEqual(w.panel_prompt(self.f,A,current=OLD),'10.73.0.2/32,10.73.0.241/32')
+                self.assertEqual(devices,[(f'E{i}',f'10.73.0.{i+1}') for i in range(1,241)])
+
+    def test_exit_device_list_returns_to_same_network_page(self):
+        replies=iter(('n','?','?','keep'))
+        views=[]
+        def answer(prompt):
+            views.append(self.out.getvalue().split('\033[J')[-1])
+            return next(replies)
+        with patch.object(w.selector,'reserved_rows',2), \
+             patch.object(w.selector,'terminal_size',return_value=os.terminal_size((30,10))), \
+             patch('builtins.input',side_effect=answer):
+            self.assertIsNone(w.panel_prompt(self.f,A,current=OLD))
+        self.assertIn('? Networks',views[2])
+        self.assertIn('E1',views[2])
+        self.assertIn('2/',views[1])
+        self.assertEqual(views[1],views[3])
+        for view in views[:2]:
+            self.assertLessEqual(len(view.splitlines()),6)  # Two header rows and a wrapped IP entry.
+
     def test_detected_devices(self):
         with patch("builtins.input",side_effect=["?", "E3", "1, E2"]):
             result=w.panel_prompt(self.f,A,current=OLD)
