@@ -483,6 +483,81 @@ recover_local(){ echo local; }
         self.assertNotIn('Unexpected systemctl',p.stderr)
         return p.stdout+p.stderr
 
+    def test_teleport_probe_failure_does_not_disappear_when_lan_https_is_ready(self):
+        source=(ucg.GATEWAY/'manage').read_text()
+        start=source.index('        # Reuse the recovery timer and update lock.')
+        stop=source.index(' ;;\n    check-lan)',start)
+        check=source[start:stop]
+        setup=r"""
+APPS=adguard
+DASH_ACTIVE=yes
+fail_case=none
+trap_dir="$D/stage"
+mkdir "$D/tls" "$D/current"
+printf '%s\n' fake > "$D/tls/key.pem"
+printf '%s\n' fake > "$D/tls/cert.pem"
+printf '%s\n' '10.73.0.1/24 10.73.0.2/32,teleport@tlprt0@10.73.40.1/24@10.73.40.3/32' > "$D/panel.conf"
+systemctl(){
+    case $1 in
+        is-active)
+            if [[ $3 == "$WEB.service" && $DASH_ACTIVE == no ]]; then return 1; fi
+            return 0 ;;
+        is-enabled) return 0 ;;
+        is-failed) return 1 ;;
+        start) DASH_ACTIVE=yes ;;
+        *) echo "Unexpected systemctl $*" >&2; exit 92 ;;
+    esac
+}
+verify_files(){ [[ " $* " == *' ui/panel_access.py ui/compat.py '* ]]; }
+check_addresses(){ :; }
+ensure_definition(){ :; }
+read_ports(){ PANEL_PORT=13443; }
+panel_setup(){ touch "$1/panel.service" "$1/panel.socket"; }
+mktemp(){ mkdir "$trap_dir" && echo "$trap_dir"; }
+openssl(){
+    [[ $fail_case != expiry || $* != *'-checkend 2592000'* ]]
+}
+python3(){
+    case $3 in
+        recover-tunnel)
+            echo probe
+            [[ $fail_case == none ]] ;;
+        validate|ready) return 0 ;;
+        *) echo "Unexpected Python command" >&2; exit 92 ;;
+    esac
+}
+recover_adguard(){ echo adguard; }
+recover_filter(){ echo dns; [[ $fail_case != both ]]; }
+updates_needed(){ return 0; }
+technitium_recover(){ echo beta1; }
+zerotier_recover(){ echo beta2; }
+ipv6_resume(){ echo resume6; }
+trap 'echo receipt; recovery_status' EXIT
+"""
+        for mode,expected in [('tunnel','HTTPS'),('both','DNS HTTPS'),('expiry','HTTPS'),
+                              ('none',''),('local',''),('inactive',''),('ipv6','HTTPS')]:
+            with self.subTest(mode=mode):
+                config='fail_case='+mode+'\n'
+                if mode=='inactive':config+='DASH_ACTIVE=no\n'
+                if mode=='local':config+='echo "10.73.0.1/24 10.73.0.2/32" > "$D/panel.conf"\n'
+                if mode=='ipv6':config+='echo saved > "$D/lan6.json"\n'
+                output=self.check_script(setup+config+check+'\n',success=not expected)
+                detail,_,receipt=output.partition('receipt\n')
+                self.assertEqual(detail.splitlines().count('resume6'),int(mode=='ipv6'))
+                for label in ('beta1','beta2'):
+                    self.assertEqual(detail.splitlines().count(label),1)
+                self.assertIn('· Check recovery · '+expected if expected else '· Offline recovery · services checked',receipt)
+                self.assertEqual(output.splitlines().count('probe'),int(mode not in ('local','inactive')))
+                if mode=='expiry':self.assertIn('HTTPS certificate expires in less than 30 days',output)
+                self.assertIn('updates',output)
+                if expected:
+                    self.assertIn('Check Teleport in Dashboard access',output)
+                    self.assertIn('Check recovery · '+expected,output)
+                    self.assertNotIn('services checked',output)
+                else:
+                    self.assertIn('Offline recovery · services checked',output)
+                    self.assertNotIn('Check recovery ·',output)
+
     def test_only_skip_idle_repair_when_there_is_no_journal(self):
         result=self.check_script(r"""
 python3(){ printf '%s\n' "$3"; }

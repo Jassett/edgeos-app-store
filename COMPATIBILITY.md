@@ -1,9 +1,10 @@
-# Gateway compatibility · 1.8.17
+# Gateway compatibility · 1.8.18
 
 The installer checks each gateway’s capabilities before making changes.
 
 | Gateway | UniFi OS | Network | Hardware tests |
 | --- | --- | --- | --- |
+| UCG Fiber | 6.1.13, 6.1.14 | 11.1.69 | AdGuard Home, Tailscale and StopLiga recovered after the OS upgrade. Client DNS and dashboard checks passed. |
 | UCG Fiber | 6.1.13 | 11.1.65 | Store 1.8.16 update with AdGuard Home, Tailscale and StopLiga running. Settings and DNS checks passed. |
 | UCG Fiber | 6.1.12 | 11.1.65 | Automatic recovery of the store, AdGuard Home, Tailscale and StopLiga after an upgrade from 6.0.19 |
 | UCG Fiber | 6.0.19 | 11.1.61 | AdGuard Home and Tailscale running after reboot |

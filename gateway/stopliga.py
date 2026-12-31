@@ -508,6 +508,10 @@ class Unsupported(Exception):
     """Only these explicit HTTP responses permit trying another API."""
 
 
+class RetiredCollection(Unsupported):
+    """Network explicitly rejected the retired trafficroute collection."""
+
+
 class Controller:
     """The API key can travel only to the loopback HTTPS connection we inspected."""
 
@@ -547,7 +551,7 @@ class Controller:
                 raw = response.read(1025)
                 if (len(raw) <= 1024 and response.length in (None, 0)
                         and json.loads(raw) == {'meta': {'rc': 'error', 'msg': 'api.err.InvalidObject'}, 'data': []}):
-                    raise Unsupported
+                    raise RetiredCollection
             if method == 'GET' and response.status in (404, 405, 501):
                 raise Unsupported
             require(response.status in (200, 201, 204), f'UniFi returned HTTP {response.status}')
@@ -594,14 +598,24 @@ def named(row):
                for v in (row.get('description'), row.get('name'), row.get('desc')))
 
 
-def find_route(api, site, expected=None, *, missing=False, absent_from=None):
+def find_route(api, site, expected=None, *, missing=False, absent_from=None, idle=None):
     """Never infer absence from an API error or lose a saved route identity."""
     first = None
     checked = set()
     for template in COLLECTIONS:
         path = template.format(identifier(site))
+        # Only an unbound idle check can skip the retired fallback, and only
+        # after a complete v2 read in this call. Never cache a route inventory.
+        if (first and template == COLLECTIONS[1] and idle is not None
+                and idle.get('instance') and network_instance() == idle['instance']):
+            idle['reused'] = True
+            break
         try:
             rows = api.records(path)
+        except RetiredCollection:
+            if first and idle is not None:
+                idle['retired'] = True
+            continue
         except Unsupported:
             continue
         checked.add(path)
@@ -801,7 +815,7 @@ def snapshot():
                 status=runtime_data('status.json') or {})
 
 
-def current(api, config, *, removing=False):
+def current(api, config, *, removing=False, idle=None):
     """Match both ID and last verified contents before any policy write."""
     owner = binding()
     if owner:
@@ -818,7 +832,8 @@ def current(api, config, *, removing=False):
                     'Original policy record does not match the reviewed import. No changes made')
         require(owner.get('id') or removing, 'Unconfirmed creation. Inspect StopLiga in UniFi before retrying')
     path, row = find_route(api, config['site'], owner['id'] if owner else None, missing=removing,
-                           absent_from=owner.get('path') if removing and owner else None)
+                           absent_from=owner.get('path') if removing and owner else None,
+                           idle=None if owner or removing or config.get('existing') else idle)
     if not owner:
         require(not config.get('existing'), 'Original policy record missing. Check the UniFi policy table')
         require(row is None, 'A StopLiga route already exists. Review it in the wizard')
@@ -1046,6 +1061,42 @@ def completed_check(feed, now, grace=STARTUP_GRACE):
         return status
 
 
+def network_instance():
+    """Optional systemd hint. Older gateways keep the full discovery path."""
+    try:
+        token = os.readlink('/run/systemd/units/invocation:unifi.service')
+    except OSError:
+        return None
+    return token if re.fullmatch('[0-9a-f]{32}', token) and token != '0' * 32 else None
+
+
+def idle_check(api, config, previous, status):
+    """Keep reading the policy table without logging a known invalid object every 20 minutes."""
+    now = status['checked']
+    previous = previous or {}
+    absent = previous.get('absent')
+    instance = network_instance()
+    retired = previous.get('legacy_checked')
+    if previous.get('network_run') != instance:
+        absent = None
+    if not (instance and type(retired) is int and type(absent) is int
+            and 0 <= retired <= absent <= previous['checked'] <= now < retired + 86400):
+        retired = None
+    if type(absent) is not int or not 0 <= now - absent < MAX_AGE:
+        hint = {'instance': instance if retired is not None else None}
+        current(api, config, idle=hint)
+        require(network_instance() == instance,
+                'Network restarted during the policy check. Retry after Network is ready')
+        absent = now
+        if not hint.get('reused'):
+            retired = now if hint.get('retired') and instance else None
+    status['absent'] = absent
+    if instance:
+        status['network_run'] = instance
+    if retired is not None:
+        status['legacy_checked'] = retired
+
+
 def sync(force=False):
     if (WORK/'removing').exists():
         return 'Removal pending. Check the policy and retry Remove configuration'
@@ -1096,11 +1147,7 @@ def sync(force=False):
             # policy ID. Only reuse a recent absence across complete idle ticks.
             # Always check again on manual sync, edit or an interrupted write.
             previous = None if force or 'warning' in status else completed_check(old, now, INTERVAL + 120)
-            absent = previous.get('absent') if previous and not old['hosts'] else None
-            if type(absent) is not int or not 0 <= now - absent < MAX_AGE:
-                current(api, config)
-                absent = now
-            status['absent'] = absent
+            idle_check(api, config, previous if previous and not old['hosts'] else None, status)
         status['routed'] = len(hosts)
     except ERRORS as exc:
         status['warning'] = message(exc)

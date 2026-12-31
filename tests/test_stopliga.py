@@ -406,6 +406,7 @@ class Policy(unittest.TestCase):
         sl.RUN.mkdir()
         sl.WORK.mkdir()
         sl.atomic(sl.CONFIG,None)
+        self.real_controller=sl.Controller
         self.api=MockNetwork()
         for key,kw in [('Controller',dict(return_value=self.api)),
                        ('download',dict(side_effect=lambda *a:self.payload))]:
@@ -662,6 +663,173 @@ class Policy(unittest.TestCase):
         sl.remember(backup)
         self.assertIn('Routing off',sl.sync(True))
         self.assertFalse(self.api.rows[0]['enabled'])
+
+    def idle_controller(self):
+        """Use the real loopback response parser with a scripted transport."""
+        self.enable()
+        self.payload.update(blocked=False,hosts=[],updated=NOW)
+        def start(stub):
+            self.addCleanup(stub.stop)
+            return stub.start()
+        self.clock=start(patch.object(sl.time,'time',return_value=NOW))
+        self.epoch=start(patch.object(sl.os,'readlink',return_value='b'*32))
+        self.primary=(200,[])
+        self.retired=(400,{'meta':{'rc':'error','msg':'api.err.InvalidObject'},'data':[]})
+        self.urls=[]
+        start(patch.object(sl,'client',side_effect=lambda config:self.real_controller(KEY)))
+        conn=start(patch.object(sl.http.client,'HTTPSConnection')).return_value
+        conn.sock.getpeercert.return_value=b'certificate'
+        def reply():
+            method,path=conn.request.call_args.args[:2]
+            self.assertEqual(method,'GET')
+            uri=path[len(sl.PREFIX):]
+            self.assertIn(uri,(V2,LEGACY))
+            self.urls.append(uri)
+            code,data=self.primary if uri==V2 else self.retired
+            return Mock(status=code,length=0,read=Mock(return_value=json.dumps(data).encode()))
+        conn.getresponse.side_effect=reply
+        self.assertIn('policy off',sl.sync(True))
+        self.assertEqual(self.urls,[V2,LEGACY])
+        self.urls.clear()
+
+    def advance_idle(self,steps=4):
+        for _ in range(steps):
+            self.clock.return_value+=sl.INTERVAL
+            self.payload['updated']=self.clock.return_value
+            status=sl.sync()
+        return status
+
+    def test_idle_legacy_invalid_object_is_not_repeated_every_twenty_minutes(self):
+        self.idle_controller()
+        self.assertIn('policy off',self.advance_idle(12))
+        self.assertEqual(self.urls,[V2]*3)
+        self.assertFalse(self.api.writes)
+        self.primary=200,[dict(sl.make_route(SETUP,HOSTS,True),_id='foreign')]
+        self.assertIn('Routing unconfirmed',self.advance_idle())
+        self.assertEqual(self.urls,[V2]*4)
+        self.assertIsNone(sl.binding())
+
+    def test_idle_legacy_hint_does_not_authorize_manual_or_failed_check(self):
+        self.idle_controller()
+        self.assertIn('policy off',sl.sync(True))
+        self.assertEqual(self.urls,[V2,LEGACY])
+        self.urls.clear()
+        self.clock.return_value+=sl.INTERVAL
+        with patch.object(sl,'download',side_effect=TimeoutError):
+            self.assertIn('Feed unavailable',sl.sync())
+        self.assertEqual(self.urls,[V2,LEGACY])
+        self.urls.clear()
+        self.assertIn('policy off',self.advance_idle(1))
+        self.assertEqual(self.urls,[V2,LEGACY])
+
+    def test_idle_legacy_hint_does_not_hide_a_controller_switch(self):
+        self.idle_controller()
+        self.primary=(404,{})
+        self.retired=(200,[dict(sl.make_route(SETUP,HOSTS,True),_id='foreign')])
+        self.assertIn('Routing unconfirmed',self.advance_idle())
+        self.assertEqual(self.urls,[V2,LEGACY])
+        self.assertIsNone(sl.binding())
+
+    def test_idle_legacy_hint_needs_a_matching_network_process(self):
+        self.idle_controller()
+        self.epoch.return_value='c'*32
+        self.assertIn('policy off',self.advance_idle())
+        self.assertEqual(self.urls,[V2,LEGACY])
+        self.urls.clear()
+        self.epoch.side_effect=FileNotFoundError
+        self.assertIn('policy off',self.advance_idle(8))
+        self.assertEqual(self.urls,[V2,LEGACY]*2)
+
+    def test_idle_legacy_hint_rejects_non_specific_errors(self):
+        self.idle_controller()
+        self.retired=(404,{})
+        self.assertIn('policy off',sl.sync(True))
+        self.assertIn('policy off',self.advance_idle(8))
+        self.assertEqual(self.urls,[V2,LEGACY]*3)
+        self.retired=(403,{})
+        self.assertIn('Routing unconfirmed',self.advance_idle())
+        self.assertEqual(self.urls,[V2,LEGACY]*4)
+
+    def test_idle_legacy_hint_never_hides_an_incomplete_inventory(self):
+        self.idle_controller()
+        self.primary=(200,dict(data=[],total=2))
+        self.assertIn('Routing unconfirmed',self.advance_idle())
+        self.assertEqual(self.urls,[V2])
+        self.primary=(200,[])
+        self.assertIn('policy off',self.advance_idle(1))
+        self.assertEqual(self.urls,[V2,V2,LEGACY])
+
+    def test_idle_legacy_hint_dropped_when_the_other_inventory_works(self):
+        self.idle_controller()
+        self.primary=(404,{})
+        self.retired=(200,[])
+        self.assertIn('policy off',self.advance_idle())
+        self.assertNotIn('legacy_checked',sl.runtime_data('status.json'))
+        self.primary=(200,[])
+        self.retired=(200,[dict(sl.make_route(SETUP,HOSTS,True),_id='foreign')])
+        self.assertIn('Routing unconfirmed',self.advance_idle())
+        self.assertEqual(self.urls,[V2,LEGACY]*2)
+
+    def test_idle_rechecks_both_inventories_when_network_restarts_during_read(self):
+        self.idle_controller()
+        self.retired=(200,[dict(sl.make_route(SETUP,HOSTS,True),_id='foreign')])
+        records=self.real_controller.records
+        def switch(controller,path):
+            result=records(controller,path)
+            if path==V2:
+                self.epoch.return_value='c'*32
+            return result
+        with patch.object(self.real_controller,'records',switch):
+            self.assertIn('Routing unconfirmed',self.advance_idle())
+        self.assertEqual(self.urls,[V2,LEGACY])
+        self.assertIsNone(sl.binding())
+
+    def test_idle_network_change_invalidates_recent_absence(self):
+        self.idle_controller()
+        self.epoch.return_value='c'*32
+        self.primary=200,[dict(sl.make_route(SETUP,HOSTS,True),_id='foreign')]
+        self.assertIn('Routing unconfirmed',self.advance_idle(1))
+        self.assertEqual(self.urls,[V2])
+
+    def test_idle_retired_hint_expires_even_if_worker_never_restarts(self):
+        self.idle_controller()
+        self.assertIn('policy off',self.advance_idle(86400//sl.INTERVAL))
+        self.assertEqual(self.urls,[V2]*(86400//sl.MAX_AGE)+[LEGACY])
+
+    def test_idle_controller_appearing_or_disappearing_cannot_confirm_absence(self):
+        self.idle_controller()
+        for old,new in ((None,'e'*32),('f'*32,None),('e'*32,'a'*32)):
+            with self.subTest(old=old,new=new):
+                self.epoch.side_effect=[old or FileNotFoundError(),new or FileNotFoundError()]
+                self.urls.clear()
+                self.assertIn('Routing unconfirmed',sl.sync(True))
+                self.assertEqual(self.urls,[V2,LEGACY])
+                self.assertNotIn('absent',sl.runtime_data('status.json'))
+                self.epoch.side_effect=None
+                self.assertIn('policy off',sl.sync(True))
+
+    def test_idle_hint_cannot_be_used_to_create_a_policy(self):
+        self.idle_controller()
+        self.assertIn('policy off',self.advance_idle())
+        self.urls.clear()
+        self.retired=(200,[dict(sl.make_route(SETUP,HOSTS,True),_id='foreign')])
+        self.payload.update(blocked=True,hosts=HOSTS)
+        self.clock.return_value+=sl.INTERVAL
+        with patch.object(sl,'vpn_clients',return_value={'vpn1':{'available':True}}):
+            self.assertIn('Routing unconfirmed',sl.sync())
+        self.assertEqual(self.urls,[V2,LEGACY])
+        self.assertIsNone(sl.binding())
+
+    def test_idle_api_hint_must_be_well_formed(self):
+        self.idle_controller()
+        for token in ('', '.', 'b'*31, 'b'*33, '/'+'b'*31, 'x'*32, '0'*32):
+            with self.subTest(token=token):
+                self.epoch.return_value=token
+                self.urls.clear()
+                self.assertIn('policy off',sl.sync(True))
+                self.assertIn('policy off',self.advance_idle())
+                self.assertEqual(self.urls,[V2,LEGACY,V2,LEGACY])
+                self.assertNotIn('legacy_checked',sl.runtime_data('status.json'))
 
     def test_idle_confirmations_expire_and_never_adopt_a_foreign_policy(self):
         self.enable()

@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.8.18](https://github.com/jcastro/unifi-app-store/releases/tag/v1.8.18) · 2026-12-31
+
+**StopLiga and dashboard recovery**
+
+- StopLiga 0.1.9 reduces repeated `Invalid object: trafficroute` errors on gateways where Network has retired the old API. Idle checks still read the current policy table. Manual sync and policy changes keep full discovery.
+- Recheck routing when Network restarts or switches APIs. If it restarts during a check, report the result as unconfirmed until a fresh check succeeds.
+- Keep a failed Teleport access check visible in AdGuard dashboard recovery, even when local HTTPS works. Show simultaneous DNS and dashboard failures together.
+
 ## [1.8.17](https://github.com/jcastro/unifi-app-store/releases/tag/v1.8.17) · 2026-12-31
 
 **DNS recovery and app updates**

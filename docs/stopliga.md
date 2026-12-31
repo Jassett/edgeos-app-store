@@ -19,6 +19,7 @@ If UniFi loses the response during creation, the store will not try to create a 
 ## Manage
 
 - **View policy and status** shows the last check and policy ID. **Sync now** checks immediately.
+- When no route exists, StopLiga checks the policy table every 20 minutes. If Network explicitly rejects its old route API, idle checks can skip that extra request for up to a day. Restarting Network or choosing **Sync now** triggers full discovery. Policy changes always require a fresh read.
 - If an automatic check coincides with a store update, StopLiga retries for up to 45 seconds. If the update is still pending, it leaves the policy alone until the next check. Use **Repair** if the update was interrupted.
 - **Change VPN, devices or ISP** reuses the saved key. **Reconnect API key** lets you replace it.
 - **Remove configuration** restores an imported policy or deletes the one created by this installation, and removes local credentials. Deleting the app performs the same cleanup. Keep the key valid until cleanup succeeds, then revoke it in UniFi.

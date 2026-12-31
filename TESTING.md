@@ -27,6 +27,8 @@ For [#22](https://github.com/jcastro/unifi-app-store/issues/22), upgrade an AdGu
 - For a compatible change to the AdGuard dashboard alone, verify that its HTTPS service picks up the new code. Check that the socket, DNS process and filtering stay up during the switch and rollback. Changes to the resolver, service files or probe migration require the normal restart.
 - Start a linked Tailscale node with the control server unreachable for at least 20 seconds. Confirm its process survives and its original profile reconnects. A new node, interrupted sign-in or unprotected profile must still pass normal startup checks.
 - Test Tailscale with and without saved routes behind a second router. When the route monitor code changes, an opted-in installation must refresh its running worker. Confirm the original LAN and exit node still work after route withdrawal and recovery.
+- Simulate an empty route table and a retired legacy endpoint. Verify the current table is still checked, and that restarting Network, switching backends or running a manual sync restores discovery.
+- Fail the Teleport check while local HTTPS works. Confirm recovery still identifies the dashboard problem alongside any DNS failure and clears it after a healthy check.
 - Compare StopLiga policy hashes against the previous journal format, including large destination lists. Reject stale feed data after download.
 
 ## NetBird lab

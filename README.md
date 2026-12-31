@@ -11,7 +11,7 @@ Your gateway must run UniFi Network. Back up UniFi first. This community install
 **2.** Paste this command and press **Enter**.
 
 ```sh
-( installer=$(curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 https://raw.githubusercontent.com/jcastro/unifi-app-store/v1.8.17/install.sh) && bash -c "$installer" )
+( installer=$(curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 https://raw.githubusercontent.com/jcastro/unifi-app-store/v1.8.18/install.sh) && bash -c "$installer" )
 ```
 
 **3.** Choose an app with **↑ ↓** and **Enter**. Review its settings and select **Continue → Install**.
@@ -54,6 +54,7 @@ The store and installed stable apps update every 24 hours by default.
 
 | Gateway | UniFi OS | UniFi Network |
 | --- | --- | --- |
+| UCG Fiber | 6.1.13, 6.1.14 | 11.1.69 |
 | UCG Fiber | 6.1.12, 6.1.13 | 11.1.65 |
 | UCG Fiber | 6.0.19 | 11.1.61, 11.1.65 |
 | UniFi Express 7 (UX7) · isolated tests only | 5.2.17 | 10.6.111 |
