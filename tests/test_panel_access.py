@@ -450,6 +450,22 @@ class Access(unittest.TestCase):
                 self.assertEqual(w.panel_prompt(self.f,A,current=OLD),'10.73.0.2/32,10.73.0.241/32')
                 self.assertEqual(devices,[(f'E{i}',f'10.73.0.{i+1}') for i in range(1,241)])
 
+    def test_device_paging_after_resize_follows_the_adjacent_code(self):
+        self.f.neighbours=tuple(f'br0 10.73.0.{i}' for i in range(2,242))
+        replies=iter(('?','p','p','n','E225'))
+        views=[]
+        def answer(prompt):
+            views.append(self.out.getvalue().split('\033[J')[-1])
+            return next(replies)
+        with patch.object(w.selector,'reserved_rows',2), \
+             patch.object(w.selector,'terminal_size',side_effect=lambda:os.terminal_size(
+                 (30,10) if len(views)==3 else (80,22))), \
+             patch('builtins.input',side_effect=answer):
+            self.assertEqual(w.panel_prompt(self.f,A,current=OLD),'10.73.0.226/32')
+        self.assertIn('E225',views[2])
+        self.assertIn('E224',views[3])
+        self.assertIn('E225',views[4])
+
     def test_exit_device_list_returns_to_same_network_page(self):
         replies=iter(('n','?','?','keep'))
         views=[]

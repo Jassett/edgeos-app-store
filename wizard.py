@@ -589,16 +589,18 @@ def panel_pages(options,hints,*,review=False,spacer=False,pin_scope=False):
 
 def panel_device_prompt(codes, clients, default):
     """Render just the requested devices. Codes belong to the full sorted inventory."""
-    page=0
+    anchor=0
     while True:
         next_page()
         # Leave space for instructions, paging and a prompt that may wrap.
         rows=max(1,selector.viewport().lines-4) if selector.reserved_rows else len(codes)
         total=(len(codes)+rows-1)//rows
-        page%=total
+        page=anchor//rows
+        start=page*rows
+        end=min(start+rows,len(codes))
         note('Codes E1,E2 · ? Networks',tone='accent')
         columns=width()
-        for i in range(page*rows+1,min((page+1)*rows,len(codes))+1):
+        for i in range(start+1,end+1):
             code=f'E{i}'
             addr=codes[code]
             dev=clients[ip.IPv4Address(addr)]
@@ -611,7 +613,8 @@ def panel_device_prompt(codes, clients, default):
         if raw not in ('n','p'):
             next_page()
             return raw
-        page+=1 if raw=='n' else -1
+        # A resize changes the number of pages, not the next device.
+        anchor=(end if raw=='n' else start-1)%len(codes)
 
 
 def panel_prompt(facts, primary, current='', peer='', *, review=note):
