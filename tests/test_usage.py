@@ -47,6 +47,28 @@ class Interactive(unittest.TestCase):
             (base/'new').rmdir()
             self.assertEqual((ucg.GATEWAY/'manage').read_text(),'old')
 
+    def test_rollback_warning_matches_the_installed_apps_and_update_setting(self):
+        for profile in ('@store','netbird','tailscale','adguard','both'):
+            for shared,enabled in ((True,True),(True,False),(False,True)):
+                site=facts()
+                site.apps=profile
+                site.unified_updates=shared
+                site.app_auto=site.manager_auto=enabled
+                run=Mock()
+                choices=w.store_actions(site,True)[':maintenance'][1]
+                rollback=next(entry for entry in choices if entry[1]=='rollback')
+                with self.subTest(profile=profile,shared=shared,enabled=enabled), \
+                        patch.object(w,'maintenance_choice',return_value=rollback), \
+                        patch.object(w,'actions',return_value=False) as confirm, \
+                        contextlib.redirect_stdout(io.StringIO()) as out:
+                    w.maintenance([],run,site,HOST,offline=True)
+                    confirm.assert_called_once_with('Roll back',safe_default=True,danger=False)
+                    run.assert_not_called()
+                    text=' '.join(out.getvalue().split())
+                    self.assertEqual('AdGuard' in text,profile in ('both','adguard'))
+                    if 'AdGuard' in text:self.assertIn('may replace',text)
+                    self.assertEqual('turns off automatic updates' in text,shared and enabled)
+
     def test_only_guest_does_not_loop(self):
         f=facts()
         f.zones.pop('br0')

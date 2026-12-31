@@ -3461,7 +3461,10 @@ def maintenance(ssh,run,facts,host,offline=False,dns_setup=None,*,terminal=None)
         resume_menu()
         return
     if act=='rollback':
-        note('Rolling back also restores AdGuard settings from the previous backup.',tone='gold')
+        if facts.unified_updates and facts.automatic:
+            note('Rollback turns off automatic updates until you enable them again.',tone='gold')
+        if REGISTRY.has(facts.apps,'adguard'):
+            note('Rollback may replace newer AdGuard settings with a saved copy.',tone='gold')
     if act=='uninstall':
         note('All managed services will stop. Their settings and keys stay on the gateway.',tone='gold')
     if act in ('uninstall','rollback') and REGISTRY.has(facts.apps,'adguard'):
