@@ -1271,11 +1271,17 @@ def failed_services(lines):
     failures={}
     for line in lines:
         if line.startswith('Check failed ('):
-            for key in re.findall(r' · ucgf-([a-z0-9_-]+)\.service inactive(?= · |\.|$)',line):
+            for key in re.findall(r' · ucgf-([a-z0-9_-]+)\.service inactive(?= *·|\.| *$)',line):
                 failures[key]='Service inactive'
         elif line.startswith('Startup check prevented '):
             hit=re.match(r'Startup check prevented ucgf-([a-z0-9_-]+)\.service from starting\.',line)
             if hit:failures[hit[1]]='Startup check failed'
+        elif line.startswith('ERROR: '):
+            reason,_,path=line.partition(' · ')
+            if reason in ('ERROR: Missing local file','ERROR: Local file changed','ERROR: Missing or invalid checksum'):
+                key={'netbird':'netbird','local/netbird.py':'netbird','local/netbird.py netbird':'netbird',
+                     'local/movistar.py':'movistar','local/stopliga.py':'stopliga'}.get(path)
+                if key:failures['app-'+key]='Check app files'
     return failures
 
 
@@ -1345,7 +1351,8 @@ def status_summary(output, *, failed=False):
         else:add('Tailscale',states.get(node,'Check connection'),'green' if node=='Running' else 'gold')
         if node and info and not info['protected']:add('Tailscale','Review external settings','gold')
     policy=after('StopLiga · ')
-    if policy or 'Local stopliga ' in versions or 'app-stopliga' in listed:
+    if '· Check StopLiga settings' in report:add('StopLiga','Check settings','gold')
+    elif policy or 'Local stopliga ' in versions or 'app-stopliga' in listed:
         known=re.fullmatch(r'(No active blocks|No matching destinations) · policy off · [0-9:]{8}',policy)
         active=re.fullmatch(r'(\d+ destinations?) · VPN policy active · [0-9:]{8}',policy)
         if services.get('app-stopliga',('active',))[0]!='active':
@@ -1355,14 +1362,16 @@ def status_summary(output, *, failed=False):
         elif policy in ('Not configured','Waiting for first check'):add('StopLiga',policy,'muted')
         else:add('StopLiga','Check VPN policy','gold')
     nb=after('NetBird · ')
-    if nb or 'NetBird ' in versions or 'app-netbird' in listed:
+    if '· Check NetBird settings' in report:add('NetBird','Check settings','gold')
+    elif nb or 'NetBird ' in versions or 'app-netbird' in listed:
         if services.get('app-netbird',('active',))[0]!='active':add('NetBird','Check service','error')
         elif nb in ('Paused','Not linked'):add('NetBird',nb,'muted')
         elif nb=='Connected':add('NetBird',nb,'green')
         else:add('NetBird',nb or 'Check connection','gold')
     mode=after('· Movistar · ')
-    if mode or 'Local movistar ' in versions:
-        if '· Check Movistar settings and network status.' in report:mode=''
+    if '· Check Movistar settings and network status.' in report:
+        add('Movistar','Check TV and phone','gold')
+    elif mode or 'Local movistar ' in versions:
         add('Movistar',{'active':'Active','empty':'Not configured','saved':'Saved · inactive'}.get(mode,
             'Check TV and phone'),{'active':'green','empty':'muted'}.get(mode,'gold'))
     if '· Updates every 24 hours · active' in report:add('Updates','Every 24 hours','green')
@@ -1386,7 +1395,7 @@ def status_summary(output, *, failed=False):
         add('UniFi','Cloud checks passed','green')
     elif link or versions:add('UniFi','Check Site Manager','gold')
     warnings=[line for line in lines if line.startswith(('Warning · ','· HTTPS certificate expires ',
-              '· Check the AdGuard','· Cannot read','· Low resources','· Check StopLiga')) or
+              '· Check the AdGuard','· Cannot read','· Low resources')) or
               (line.startswith('Last ') and line.endswith(('· check manager update','· check update')))]
     for service,state in services.items():
         if state==('active','enabled') or (service=='dns' and state==('inactive','disabled')):continue

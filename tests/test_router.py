@@ -884,6 +884,44 @@ class ScreenOutput(unittest.TestCase):
             self.assertTrue(any(name==label and tone=='green' for name,_,tone in summary))
         self.assertIn(('Checks','Incomplete. Open Details.','error'),summary)
 
+    def test_completed_service_error_survives_a_truncated_separator(self):
+        prefix='Check failed (both) · ucgf-adguard.service '
+        for suffix in ('inactive','inactive ','inactive ·','inactive · ','inactive. Check journalctl.'):
+            with self.subTest(suffix=suffix):
+                summary=router.w.status_summary(prefix+suffix,failed=True)
+                self.assertIn(('AdGuard','Service inactive','error'),summary)
+        for suffix in ('inactiv','inactive-state','inactiveX','active',''):
+            with self.subTest(suffix=suffix):
+                self.assertNotIn('AdGuard',str(router.w.status_summary(prefix+suffix,failed=True)))
+
+    def test_failed_checks_preserve_other_explicit_warnings_without_guessing(self):
+        lines=['· Movistar · ','· Check Movistar settings and network status.',
+               '· Check NetBird settings','ERROR: Missing local file · local/stopliga.py']
+        summary=router.w.status_summary('\n'.join(lines),failed=True)
+        self.assertIn(('Movistar','Check TV and phone','gold'),summary)
+        self.assertIn(('NetBird','Check settings','gold'),summary)
+        self.assertIn(('StopLiga','Check app files','error'),summary)
+        self.assertNotIn('green',str(summary))
+        for issue,path,name in (
+                ('Missing local file','netbird','NetBird'),
+                ('Missing or invalid checksum','local/netbird.py netbird','NetBird'),
+                ('Local file changed','local/movistar.py','Movistar'),
+                ('Local file changed','local/stopliga.py','StopLiga')):
+            with self.subTest(path=path):
+                output='ERROR: '+issue+' · '+path
+                self.assertIn((name,'Check app files','error'),router.w.status_summary(output,failed=True))
+                self.assertNotIn('Check app files',str(router.w.status_summary(output+'.old',failed=True)))
+
+    def test_status_errors_take_precedence_over_partial_success_lines(self):
+        lines=['· Movistar · active','· Check Movistar settings and network status.',
+               'NetBird · Connected','· Check NetBird settings',
+               'StopLiga · No active blocks · policy off · 10:11:12','· Check StopLiga settings']
+        for failed in (False,True):
+            with self.subTest(failed=failed):
+                summary=router.w.status_summary('\n'.join(lines),failed=failed)
+                self.assertNotIn('green',str(summary))
+                self.assertEqual({name for name,_,_ in summary if name!='Checks'},{'Movistar','NetBird','StopLiga'})
+
     def test_status_uses_the_latest_tailscale_observation(self):
         from gateway import ts_options as ts
         from test_options import prefs
