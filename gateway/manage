@@ -464,6 +464,7 @@ doctor() {
     fi
     printf 'UCG_APPS=%s\n' "$APPS"
     if [[ $exists == 1 ]]; then app_modes "$features"; fi
+    if [[ $exists == 1 && ( -e $D/pending || -L $D/pending ) ]]; then echo UCG_UPDATE_PENDING=1; fi
     if [[ $exists == 1 && ! -e $D/enabled && ! -L $D/enabled && ! -e $D/pending && ! -L $D/pending ]]; then
         printf 'UCG_SAVED_ONLY=1\n'
     fi
@@ -514,7 +515,10 @@ doctor() {
         else echo UCG_PANEL_ACCESS=1; fi
     fi
     connectivity
-    if marked; then log 'Existing installation. Use status, update or repair.'; fi
+    if marked; then
+        if [[ -e $D/pending || -L $D/pending ]]; then log 'Interrupted operation. Open Maintenance and choose Repair.'
+        else log 'Existing installation. Use status, update or repair.'; fi
+    fi
     used=$(busy)
     printf 'UCG_ARCH=%s\nUCG_MODEL=%s\nUCG_OS=%s\nUCG_NETWORK=%s\nUCG_EXISTS=%s\nUCG_BUSY=%s\n' "$ARCH" "$MODEL_ID" "$UOS" "$NETWORK" "$exists" "$used"
     panel_networks
@@ -1991,7 +1995,9 @@ check_panel_evidence() {
     [[ -d $D/agh && ! -L $D/agh && -f $profile && ! -L $profile ]] &&
         timeout 15 "$C/AdGuardHome" --check-config -c "$profile" -w "$D/agh" >/dev/null 2>&1 ||
         die 'Check the AdGuard settings, then run Repair.'
-    python3 -EsB "$C/ui/panel_access.py" validate
+    # Dashboard access is read-only while the update is pending.
+    python3 -EsB "$C/ui/panel_access.py" validate >/dev/null 2>&1 ||
+        die 'Cannot verify saved dashboard access. Check the approved LANs in UniFi, then run Repair.'
 }
 
 resume_panel_update() {

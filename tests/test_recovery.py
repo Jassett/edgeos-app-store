@@ -733,7 +733,10 @@ python3(){
                 fi
                 return 1
             fi
-            [[ ${INVALID:-no} != yes ]] ;;
+            if [[ ${INVALID:-no} == yes ]]; then
+                echo 'HTTPS dashboard · Networks have changed. Review dashboard access in the menu.' >&2
+                return 1
+            fi ;;
     esac
 }
 # Interrupt without running the live error handler, after selecting the new release.
@@ -766,6 +769,19 @@ policy=$(<"$D/panel.conf")
 restore_previous "$D/pending" repair
 [[ $(<"$D/panel.conf") == "$policy" && ! -e $D/pending ]] || exit 1
 [[ $(readlink "$C") != rel.old && ! -e $C/.panel-update ]] || exit 1
+""",real_check=True)
+
+    def test_repair_does_not_offer_a_locked_dashboard_edit(self):
+        self.run_manager(self.interrupted_dashboard(teleport=True)+r"""
+policy=$(<"$D/panel.conf")
+INVALID=yes
+set +e
+( set -e; restore_previous "$D/pending" repair ) >message 2>&1
+rc=$?
+set -e
+[[ $rc != 0 && -s $D/pending/restarts && $(<"$D/panel.conf") == "$policy" ]] || exit 1
+grep -Fq 'Check the approved LANs in UniFi, then run Repair.' message || exit 1
+if grep -Eq 'Review dashboard access in the menu|Installation verified' message; then exit 1; fi
 """,real_check=True)
 
     def test_interrupted_dashboard_never_commits_on_incomplete_evidence(self):

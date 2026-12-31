@@ -2903,7 +2903,7 @@ def store_actions(facts,offline):
         return tools
     tools={}
     maintenance=[]
-    if not facts.custom:
+    if not facts.custom and not facts.update_pending:
         shared=facts.unified_updates and not REGISTRY.local
         if shared:
             tools[':automatic']=('Automatic updates · '+('On' if facts.automatic else 'Off'),None)
@@ -2923,10 +2923,11 @@ def store_actions(facts,offline):
             tools[':updates']=('Updates',updates)
     maintenance.append(('Repair after a reboot or update','repair','REPAIR'))
     if not facts.custom:
-        maintenance.extend([('Roll back to the previous version','rollback','ROLLBACK'),
-                            ('Uninstall…','removal','')])
+        if not facts.update_pending:
+            maintenance.append(('Roll back to the previous version','rollback','ROLLBACK'))
+        maintenance.append(('Uninstall…','removal',''))
     tools[':status']=('Status and diagnostics',None)
-    tools[':maintenance']=('Maintenance',maintenance)
+    tools[':maintenance']=('Maintenance · Repair needed' if facts.update_pending else 'Maintenance',maintenance)
     tools[':exit']=('Exit',None)
     return tools
 

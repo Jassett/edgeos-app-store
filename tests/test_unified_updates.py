@@ -193,6 +193,60 @@ class StoreUpdates(unittest.TestCase):
                      b'BUNDLED_VERSIONS = {}\nBUNDLED_VERSIONS = {}'):
             with self.assertRaises(ValueError):up.bundled_versions(body)
 
+    def test_interrupted_store_hides_updates_and_rollback_independently_of_apps(self):
+        manager=(ROOT/'gateway/manage').read_text()
+        script=manager[manager.index('doctor() {'):manager.index('panel_networks() {')]+r"""
+D=$1 C=$1/current APPS=$2 ARCH=arm64 MODEL_ID=UCGFIBER UOS=6.0.19 NETWORK=11.1.61
+marked(){ :; }
+load_apps(){ :; }
+preflight(){ :; }
+menu_features(){ echo 'manager unified'; }
+app_modes(){ :; }
+connectivity(){ :; }
+log(){ echo "· $*"; }
+busy(){ :; }
+panel_networks(){ :; }
+has_ag(){ [[ $APPS != tailscale ]]; }
+ip(){ :; }
+doctor
+"""
+        (self.base/'ui').mkdir()
+        (self.base/'ui/panel_access.py').touch()
+        (self.base/'updates.py').touch()
+        (self.root/'enabled').touch()
+        marker=self.root/'pending'
+        for state in ('clear','pending','broken-link','restored','interrupted-setup'):
+            if state=='pending':marker.mkdir()
+            if state=='broken-link':
+                marker.rmdir()
+                marker.symlink_to('missing')
+            if state=='restored':marker.unlink()
+            if state=='interrupted-setup':
+                (self.root/'enabled').unlink()
+                marker.mkdir()
+            pending=state not in ('clear','restored')
+            for apps,panel in (('both',True),('adguard',False),('tailscale',False)):
+                (self.root/'panel.conf').write_text('configured' if panel else '')
+                report=sp.check_output(['bash','-ec',script,'test',str(self.root),apps],
+                                       text=True,env={'PATH':'/usr/bin:/bin'})
+                facts=compat.Facts.parse(report)
+                self.assertEqual(facts.update_pending,pending)
+                self.assertEqual('Use status, update or repair.' in report,not pending)
+                self.assertEqual(facts.panel_read_only,panel and pending)
+                legacy=compat.Facts.parse(report.replace('UCG_UPDATE_PENDING=1\n',''))
+                self.assertFalse(legacy.update_pending)
+                self.assertIn('rollback',[a[1] for a in wizard.store_actions(legacy,True)[':maintenance'][1]])
+                for offline in (False,True):
+                    with self.subTest(state=state,apps=apps,offline=offline):
+                        tools=wizard.store_actions(facts,offline)
+                        actions={code for _,items in tools.values() for _,code,_ in items or []}
+                        self.assertIn(':status',tools)
+                        self.assertIn('repair',actions)
+                        self.assertEqual('Repair needed' in tools[':maintenance'][0],pending)
+                        self.assertEqual('rollback' in actions,not pending)
+                        self.assertEqual('apps' in actions,not pending)
+                        self.assertEqual('update' in actions,not pending and not offline)
+
     def test_every_profile_has_one_switch_and_exact_24_hour_deadline(self):
         for scope,keys in profiles():
             with self.subTest(scope=scope), patch.object(up.time,'time',return_value=2000) as clock:
