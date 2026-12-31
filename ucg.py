@@ -250,6 +250,7 @@ dns:
   cache_size: 4194304
   ratelimit: 50
   ratelimit_subnet_len_ipv4: 32
+  ratelimit_subnet_len_ipv6: 128
 querylog:
   ignored: [dns-healthcheck.test]
   ignored_enabled: true

@@ -845,7 +845,7 @@ TECHNITIUM_BETAS = {
     '0.1.0-beta.6': '1d4d4571009b9f8bb375efd8eb0ec135fbcf3baacc779f31513bc4f6e999eb66',
     '0.1.0-beta.7': '7e2b7b917ad730c704797c5004c6d2f1ae01f68105571917e309aae7707bac97',
     '0.1.0-beta.8': '84661c5300dd7e49f1d45fde413ec36d60a47bd337ce7f226377590aba1de5d0',
-    '0.1.0-beta.9': '71e3ca3f846e025f2b6de8b550f0ab71b810d59fef96b7b9a05e9c40ad5a08bd',
+    '0.1.0-beta.9': '4817028a09020950eb9fa43bd0b155ba5bea2dbfcb954527d3c0a6cf5d3021c5',
 }
 
 

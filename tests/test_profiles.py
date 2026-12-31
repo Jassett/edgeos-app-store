@@ -73,6 +73,8 @@ filtering:
         self.assertEqual(cfg["dns"]["bind_hosts"],["127.0.0.1","10.20.1.1"])
         self.assertEqual(cfg["dns"]["cache_size"],4194304)
         self.assertEqual(cfg["dns"]["ratelimit_subnet_len_ipv4"],32)
+        self.assertEqual(cfg["dns"]["ratelimit_subnet_len_ipv6"],128)
+        self.assertEqual(cfg["dns"]["ratelimit"],50)
         self.assertFalse(cfg["querylog"]["file_enabled"])
         self.assertEqual(cfg["statistics"]["interval"],"24h")
         self.assertEqual(cfg["http"]["address"],"127.0.0.1:13002")

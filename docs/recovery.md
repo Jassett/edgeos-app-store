@@ -4,6 +4,8 @@
 
 ## DNS fallback
 
+**Missing UDP replies under load?** Check **Status and diagnostics → Details** and AdGuard's DNS settings. New installs allow 50 UDP queries per second per IP address. A device with several addresses can use several quotas. Updates keep existing limits. A shared IPv6 prefix can group several LANs together even when the local health check passes.
+
 UniFi keeps port 53. The manager redirects selected clients to AdGuard and tests filtering over UDP and TCP. It checks IPv4 and IPv6 separately. A failed check withdraws the affected redirects. Healthy checks restore filtering. When AdGuard stops, both protocols fall back to UniFi. The built-in resolver must be working. A few requests can fail during the switch.
 
 IPv4 checks cover the whole selection. A failed IPv4 check can return all selected LANs to UniFi DNS. IPv6 checks each network separately, so a missing IPv6 prefix can leave other LANs filtering. If UniFi removes the private port protections and the manager cannot restore them, it restarts AdGuard with IPv6 listeners disabled.

@@ -1837,12 +1837,12 @@ def ipv6_command(action,args):
         raise ValueError('Unknown IPv6 action')
 
 
-def rate_summary(text):
-    """Read only two integers from canonical AdGuard output. Do not echo YAML."""
-    names = ('ratelimit','ratelimit_subnet_len_ipv4')
+def rate_summary(text, *, selected=()):
+    """Report only explicit limits. Never echo settings or client addresses."""
+    names = ('ratelimit','ratelimit_subnet_len_ipv4','ratelimit_subnet_len_ipv6')
     if text.lstrip().startswith('{'):
         try:
-            section = json.loads(text).get('dns')
+            section = _ag6_json(text).get('dns')
         except (ValueError,TypeError,AttributeError,RecursionError):
             return ''
         if not isinstance(section,dict):
@@ -1874,22 +1874,39 @@ def rate_summary(text):
                     return ''
                 seen[key] = int(value.strip())
         values = [seen.get(n) for n in names]
-    quota,prefix = values
+    quota,prefix,prefix6 = values
     if type(quota) is not int or type(prefix) is not int or not (0 <= quota < 2**32 and 0 <= prefix <= 32):
         return ''
     if quota == 0:
         return 'Warning · The AdGuard UDP query limit is disabled.'
+    dual=bool(selected) and type(prefix6) is int and 0<=prefix6<=128
     if prefix == 32:
-        return f'AdGuard · {quota} UDP queries per second per IPv4 address.'
-    return (f'Warning · AdGuard shares {quota} UDP queries per second across each /{prefix} IPv4 subnet.\n'
-            '  One client can use the entire quota. Check the prefix under Settings → DNS.')
+        if dual and prefix6==128:
+            return f'AdGuard · {quota} UDP queries per second per IPv4 or IPv6 address.'
+        line=f'AdGuard · {quota} UDP queries per second per IPv4 address.'
+    else:
+        line=(f'Warning · AdGuard shares {quota} UDP queries per second across each /{prefix} IPv4 subnet.\n'
+              '  One client can use the entire quota. Check the prefix under Settings → DNS.')
+    if not dual:return line
+    if prefix6==128:return line+f'\nAdGuard · {quota} UDP queries per second per IPv6 address.'
+    line+=f'\nAdGuard · IPv6 limit of {quota} UDP queries per second per /{prefix6} subnet.'
+    # Saved /64s are distinct. Larger buckets can span several selected LANs.
+    if prefix6<64 and len(selected)>1:
+        buckets={ip.IPv6Interface(row['address']).network.supernet(new_prefix=prefix6) for row in selected}
+        if len(buckets)<len(selected):
+            line+=' Multiple selected networks share this limit.'
+    return line
 
 
 def show_rate():
     config = D/'agh/AdGuardHome.yaml'
     if config.is_symlink() or not config.is_file() or config.stat().st_size > 8*1024*1024:
         return
-    line = rate_summary(config.read_text(encoding='utf-8'))
+    selected=()
+    if os.path.lexists(D/'lan6.json'):
+        try:selected=ipv6_saved()
+        except ValueError:pass  # IPv6 verification reports invalid selections separately.
+    line = rate_summary(config.read_text(encoding='utf-8'),selected=selected)
     if line:
         print(line)
 

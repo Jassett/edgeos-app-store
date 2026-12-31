@@ -4,6 +4,7 @@
 
 **DNS recovery and app updates**
 
+- Give each IPv6 address its own 50-query UDP limit per second on new AdGuard installs. Existing settings stay unchanged. Details shows when selected IPv6 networks share a limit.
 - Keep IPv4 DNS clients that reuse a UDP port on the right resolver after an outage, pause or restart when the gateway supports connection tracking. Limit cleanup to the selected clients and skip redundant firewall reads while the resolver is down.
 - Detect unreachable DNS rules after a firewall refresh. Flag overlapping DHCP pools for review without changing the network.
 - Keep a failed vendor download from holding back unrelated app updates. Verify the installed versions before reporting success. Retry unsuccessful automatic checks in an hour.

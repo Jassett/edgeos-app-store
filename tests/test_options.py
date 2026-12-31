@@ -256,6 +256,50 @@ class Settings(unittest.TestCase):
         run.assert_not_called()
 
 class DNSRateReport(unittest.TestCase):
+    pair=[dict(dev='br0',address='fd44:1234:77::1/64'),dict(dev='br41',address='fd44:1234:77:41::1/64')]
+
+    def test_selected_ipv6_prefix_reports_configuration_without_guessing(self):
+        prefix='dns:\n  ratelimit: 50\n  ratelimit_subnet_len_ipv4: 32\n'
+        self.assertNotIn('IPv6',lan.rate_summary(prefix,selected=self.pair))
+        for bits in (56,64,128):
+            text=prefix+f'  ratelimit_subnet_len_ipv6: {bits}\n'
+            self.assertNotIn('IPv6',lan.rate_summary(text))
+            summary=lan.rate_summary(text,selected=self.pair)
+            self.assertIn('per IPv4',summary)
+            self.assertIn('IPv6',summary)
+            self.assertNotIn('Warning',summary)
+            self.assertNotIn('fd44',summary)
+            self.assertEqual('share this limit' in summary,bits==56)
+            if bits==128:self.assertIn('IPv6 address',summary)
+            else:self.assertIn('/'+str(bits),summary)
+            self.assertNotIn('share this limit',lan.rate_summary(text,selected=self.pair[:1]))
+            separate=[self.pair[0],dict(dev='br1',address='fd44:1234:77:100::1/64')]
+            self.assertNotIn('share this limit',lan.rate_summary(text,selected=separate))
+
+    def test_existing_shared_and_disabled_limits_are_read_only(self):
+        with TemporaryDirectory() as tmp,patch.object(lan,'D',Path(tmp)):
+            path=lan.D/'agh'/'AdGuardHome.yaml'
+            path.parent.mkdir()
+            scope=lan.D/'lan6.json'
+            for selection in (self.pair,[],self.pair*2):
+                scope.write_text(json.dumps(selection))
+                for rate in (0,25):
+                    raw=json.dumps(dict(users=['private-fixture'],dns=dict(ratelimit=rate,
+                        ratelimit_subnet_len_ipv4=24,ratelimit_subnet_len_ipv6=56)))
+                    path.write_text(raw)
+                    with contextlib.redirect_stdout(io.StringIO()) as output:lan.show_rate()
+                    result=output.getvalue()
+                    self.assertIn('disabled' if not rate else 'shares 25',result)
+                    self.assertEqual('IPv6' in result,selection==self.pair and rate>0)
+                    self.assertNotIn('private-fixture',result)
+                    self.assertEqual(path.read_text(),raw)
+                    self.assertEqual(scope.read_text(),json.dumps(selection))
+
+    def test_invalid_or_duplicate_prefix_cannot_produce_a_quota_claim(self):
+        for value in ('true','null','"128"','-1','129','56,"ratelimit_subnet_len_ipv6":128'):
+            data='{"dns":{"ratelimit":50,"ratelimit_subnet_len_ipv4":32,"ratelimit_subnet_len_ipv6":'+value+'}}'
+            self.assertNotIn('IPv6',lan.rate_summary(data,selected=self.pair))
+
     def test_reject_duplicate_after_large_unrelated_section(self):
         dns='dns:\n  ratelimit: 50\n  ratelimit_subnet_len_ipv4: 32\n'
         rules='user_rules:\n'+'  - ||something.test^\n'*10000

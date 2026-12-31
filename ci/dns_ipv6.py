@@ -17,6 +17,18 @@ CLIENT=r"""
 import socket, sys
 gw,peer,mode,source_port=sys.argv[1:]
 q=bytes.fromhex('012301000001000000000000')+b'\x0fdns-healthcheck\x04test\x00\x00\x1c\x00\x01'
+if mode=='quota':
+    with socket.socket(socket.AF_INET6,socket.SOCK_DGRAM) as s:
+        s.settimeout(3)
+        s.bind((peer,0))
+        s.connect((gw,53))
+        for i in range(32):
+            query=i.to_bytes(2,'big')+q[2:]
+            s.sendall(query)
+            reply=s.recv(1024)
+            assert reply[:2]==query[:2] and reply[4:8]==b'\0\1\0\1'
+            assert reply[38:44]==bytes.fromhex('c00c001c0001') and reply[50:66]==bytes(16)
+    sys.exit(0)
 for kind in (socket.SOCK_DGRAM,socket.SOCK_STREAM):
     with socket.socket(socket.AF_INET6,kind) as s:
         udp=kind==socket.SOCK_DGRAM
@@ -94,6 +106,19 @@ def answer(query):
     return (query[:2]+bytes.fromhex('81800001000100000000')+query[12:]+
             bytes.fromhex('c00c001c0001000000010010')+
             socket.inet_pton(socket.AF_INET6,'2001:db8::123'))
+
+
+def check_quota(fixture,ns):
+    """Two clients on one /64 should each be able to use their own quota."""
+    if not fixture:return
+    for peer in ('fd73:8:cc::3','fd73:8:cc::4'):
+        run=['nsenter','-t',ns,'-n']
+        sp.run([*run,'ip','-6','addr','add',peer+'/64','dev','guest','nodad'],check=True)
+        try:
+            sp.run([*run,sys.executable,'-Ic',CLIENT,GW,peer,'quota','0'],check=True,timeout=10)
+        finally:
+            sp.run([*run,'ip','-6','addr','del',peer+'/64','dev','guest'],check=True)
+    print('IPv6 DNS · 64 filtered UDP replies across two addresses on one LAN')
 
 
 def check_order(fixture,ns):

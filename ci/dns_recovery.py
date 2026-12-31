@@ -272,6 +272,7 @@ def run(base,uid,gid,stack):
         elif len(steps)==5:
             verify()
             dns_ipv6.check(dual,ns,'filtered')
+            dns_ipv6.check_quota(dual,ns)
             dns_ipv6.check_order(dual,ns)
             dns_ipv6.check(dual,ns,'private')
             stop()
