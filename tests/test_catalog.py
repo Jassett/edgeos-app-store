@@ -274,6 +274,42 @@ class Catalog(unittest.TestCase):
                 os.close(slave)
                 os.close(master)
 
+    def test_narrow_terminal_uses_complete_network_numbers(self):
+        labels=['Network-'+str(i) for i in range(1,17)]
+        valid=b'2,3,4,5,6,7,12'
+        many=','.join(str(i) for i in range(2,17)).encode()
+        for width in (30,31,42,80):
+            for keys,expected in [(valid+b'\n\n',[1,2,3,4,5,6,11]),
+                                  (many+b'\n\n',list(range(1,16))),
+                                  (valid+b'\x7f4\n\n',[1,2,3,4,5,6,13]),
+                                  (valid+b'\x157\n\n',[6]),
+                                  (b'\t2,3,4,5,6,7,19\n\n7\n\n',[6]),
+                                  (b'\t \n',[0])]:
+                read,write=os.pipe()
+                try:
+                    os.write(write,keys)
+                    os.close(write)
+                    with self.subTest(width=width,keys=keys), \
+                            patch.object(selector,'keyboard',return_value=nullcontext(read)), \
+                            patch.object(selector,'menu_size',return_value=os.terminal_size((width,13))), \
+                            redirect_stdout(Terminal()):
+                        self.assertEqual(selector.network_picker(labels,w.ink,initial=[0]),expected)
+                finally:
+                    os.close(read)
+
+    def test_command_overflow_cannot_turn_into_a_valid_prefix(self):
+        read,write=os.pipe()
+        try:
+            long=b'1'+b' '*selector.MAX_COMMAND
+            for keys,expected in [(long+b'2\x7f\n','TOO_LONG'),(long+b'\x152\n','2'),
+                                  (b'1\xff2\n','1?2'),(b'1,2,3,4,5,6,7,8,9\n','1,2,3,4,5,6,7,8,9')]:
+                os.write(write,keys)
+                with redirect_stdout(Terminal()):
+                    self.assertEqual(selector.read_command(read,8),expected)
+        finally:
+            os.close(read)
+            os.close(write)
+
     def test_text_console_lists_every_network_even_when_the_screen_is_short(self):
         labels=['Network-'+str(i) for i in range(1,13)]
         with patch.object(selector,'keyboard',return_value=nullcontext(None)), \

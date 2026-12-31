@@ -6,7 +6,7 @@
 2. Select **Continue → Install**. Open the private link and approve the device.
 3. Return to the terminal and choose **Check connection**.
 
-![Tailscale setup](screenshots/tailscale.png)
+![Tailscale setup](https://raw.githubusercontent.com/jcastro/unifi-app-store/main/docs/screenshots/tailscale.png)
 
 To sign in later, uncheck **Link my account**. Reopen [the menu](maintenance.md) and choose **Tailscale → Configure account, subnets and exit node**.
 
@@ -44,7 +44,7 @@ Keep local access. Check existing VPNs and Site Magic for overlapping routes. Au
 
 Review the full list before choosing **Advertise**. It replaces the previous selection.
 
-![Review shared networks](screenshots/review-tailscale.png)
+![Review shared networks](https://raw.githubusercontent.com/jcastro/unifi-app-store/main/docs/screenshots/review-tailscale.png)
 
 Test from another device on mobile data. Check LAN access and [Site Manager](https://unifi.ui.com/). For internet access, select the gateway in the client’s [Exit Node menu](https://tailscale.com/docs/features/exit-nodes). Test IPv4 and IPv6 separately.
 

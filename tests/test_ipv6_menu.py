@@ -443,6 +443,7 @@ class IPv6Menu(unittest.TestCase):
                     patch.object(router,'D',Path(work)),patch.object(w,'show_dhcp'), \
                     patch.object(router,'apply_dns',return_value=after) as apply, \
                     patch.object(w,'ipv6_summary') as summary:
+                (Path(work)/'address').write_text(row['addr'])
                 (Path(work)/'lan-paused.json').write_text(json.dumps([row]))
                 router.reenable(before,None)
                 apply.assert_called_once()

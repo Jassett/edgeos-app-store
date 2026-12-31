@@ -226,13 +226,32 @@ class BackRequested(Exception):
     """Leave a picker with no Back row without choosing a default."""
 
 
+MAX_COMMAND = 512
+
+
 def read_command(fd, cap):
-    """Support plain numbers as well as arrows, even on a minimal SSH terminal."""
+    """Keep the entire command across resizes. Only its echo is width-limited."""
     value = ''
-    decoder = codecs.getincrementaldecoder('utf-8')('ignore')
+    shown = ''
+    decoder = codecs.getincrementaldecoder('utf-8')('replace')
+    def echo():
+        nonlocal shown
+        if len(value)>MAX_COMMAND:
+            visible='Too long'[:cap]
+        elif len(value)>cap:
+            visible='…'+value[1-cap:] if cap>1 else '…'
+        else:
+            visible=value
+        if visible.startswith(shown):
+            change=visible[len(shown):]
+        else:
+            pad=max(0,len(shown)-len(visible))
+            change='\b'*len(shown)+visible+' '*pad+'\b'*pad
+        if change:print(change,end='',flush=True)
+        shown=visible
     if frame and frame.pending:
         value, frame.pending = frame.pending, ''
-        print(fit(value,cap),end='',flush=True)
+        echo()
     while True:
         if frame:
             # Only wait for geometry while a menu is open. Do not restart a
@@ -247,7 +266,8 @@ def read_command(fd, cap):
         if key in (b'',b'\x04'):raise EOFError
         if key==b'\x03':raise KeyboardInterrupt
         if key==b'\t' and not value:return 'TAB'
-        if key in (b'\r',b'\n'):return value.strip().casefold()
+        if key in (b'\r',b'\n'):
+            return 'TOO_LONG' if len(value)>MAX_COMMAND else value.strip().casefold()
         if key==b'\x1b':
             # Arrow keys in normal and application mode also start with Esc.
             # Never treat a following Return as approval of the focused item.
@@ -266,15 +286,22 @@ def read_command(fd, cap):
                 return 'UP' if seq[-1:] in (b'A',b'D') else 'DOWN'
             continue
         if key==b' ' and not value:return 'SPACE'
-        if key in (b'\x08',b'\x7f',b'\x15'):
-            remove = len(value) if key==b'\x15' else min(1,len(value))
-            value = value[:len(value)-remove]
-            print('\b \b'*remove,end='',flush=True)
+        if key==b'\x15':
+            value=''
+            decoder.reset()
+            echo()
+            continue
+        # Drain the entire line after an overflow. Backspacing into the
+        # saved prefix could otherwise turn invalid input into a valid ID.
+        if len(value)>MAX_COMMAND:continue
+        if key in (b'\x08',b'\x7f'):
+            value=value[:-1]
+            echo()
             continue
         char = decoder.decode(key)
-        if char and char.isprintable() and ord(char)<256 and len(value)<cap:
-            value += char
-            print(char,end='',flush=True)
+        if char and char.isprintable():
+            value+=char if len(char)==1 and ord(char)<256 else '?'
+            echo()
 
 
 def fit(text, limit):
@@ -596,6 +623,9 @@ def catalog(ink, apps=APPLICATIONS, bundles=BUNDLES, *, preview=False, registry=
                     continue
                 last = (dimensions,len(rows))
             message = ''
+            if command=='TOO_LONG':
+                message='Input too long. Try again.'
+                continue
             if command=='ESC':
                 # The catalog has no parent. Clear an active filter, never exit.
                 if picker.query:picker.update('/',size)
@@ -646,6 +676,7 @@ def network_picker(labels, ink, *, initial=None, noun='network', limit=16, unche
     focus = 0
     proceed = len(labels)+1
     message = ''
+    invalid = False
     previous = None
     with keyboard() as fd:
         while True:
@@ -692,7 +723,16 @@ def network_picker(labels, ink, *, initial=None, noun='network', limit=16, unche
                     previous = None
                     continue
                 previous = (width,height,len(rows))
+            if invalid and not command and fd is not None:
+                # A second Enter after an invalid list must not toggle all
+                # networks or accept a previously focused Continue button.
+                continue
+            invalid = False
             message = ''
+            if command=='TOO_LONG':
+                invalid = True
+                message='Input too long. Try again.'
+                continue
             if command == 'TAB':
                 focus = 0 if focus==proceed else proceed
                 continue
@@ -718,6 +758,7 @@ def network_picker(labels, ink, *, initial=None, noun='network', limit=16, unche
             elif command:
                 parts = [s.strip() for s in command.split(',')]
                 if len(set(parts)) != len(parts) or not set(parts) <= {str(i+1) for i in all_ids}:
+                    invalid = True
                     message = f'Choose {noun} numbers without duplicates.'
                     continue
                 chosen = {int(s)-1 for s in parts}

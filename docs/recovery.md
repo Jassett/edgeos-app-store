@@ -6,9 +6,11 @@
 
 UniFi keeps port 53. The manager redirects selected clients to AdGuard and tests filtering over UDP and TCP. It checks IPv4 and IPv6 separately. A failed check withdraws the affected redirects. Healthy checks restore filtering. When AdGuard stops, both protocols fall back to UniFi. The built-in resolver must be working. A few requests can fail during the switch.
 
-While AdGuard is running, a missing IPv6 prefix, a disconnected link or a conflicting DNS rule on one LAN leaves the other healthy LANs filtering. If UniFi removes the private port protections and the manager cannot restore them, it restarts AdGuard with IPv6 listeners disabled.
+IPv4 checks cover the whole selection. A failed IPv4 check can return all selected LANs to UniFi DNS. IPv6 checks each network separately, so a missing IPv6 prefix can leave other LANs filtering. If UniFi removes the private port protections and the manager cannot restore them, it restarts AdGuard with IPv6 listeners disabled.
 
-After a restart, IPv4 can run on its own until all saved IPv6 networks pass their checks. Recovery checks the same bridges every five minutes and can adopt a new delegated prefix. Open **AdGuard Home → IPv6 DNS** to check progress. **Waiting** keeps your selection. To stop filtering a network permanently, deselect it in the DNS network picker.
+After a restart, IPv4 can run on its own until all saved IPv6 networks pass their checks. Recovery checks the same bridges every five minutes and can adopt a new delegated prefix. It makes one automatic activation attempt per prefix per boot. Open **AdGuard Home → IPv6 DNS** to check progress or retry. **Waiting** keeps your selection.
+
+If UniFi removes a gateway address, restore it before restarting AdGuard or changing DNS networks. Even an unselected LAN can have a configured listener. To stop filtering a network, deselect it in the DNS network picker.
 
 Queries can fail briefly or go unfiltered. UniFi needs a working upstream DNS server. To switch back manually, choose **AdGuard Home → Remove DNS rules from port 53** and test a normal lookup.
 

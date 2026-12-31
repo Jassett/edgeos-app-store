@@ -216,7 +216,7 @@ check_addresses() {
     if [[ -s $base/address ]]; then lan_dev "$(<"$base/address")" "$records" >/dev/null; fi
     if [[ -s $base/extra-lans ]]; then
         [[ -s $base/address ]] || die 'Primary LAN missing'
-        while read -r addr; do lan_dev "$addr" "$records" >/dev/null; done < "$base/extra-lans"
+        while read -r addr || [[ -n $addr ]]; do lan_dev "$addr" "$records" >/dev/null; done < "$base/extra-lans"
     fi
     if [[ -s $base/panel.conf ]]; then
         need openssl systemd-escape
@@ -895,6 +895,19 @@ ipv6_sync() {
         ipv6_finish
         return
     fi
+    # Rebinding IPv6 restarts all listeners, including unselected IPv4 LANs.
+    # Run the same inventory check as ExecStartPre before stopping a healthy
+    # instance. A removed VLAN must not strand the dashboard or DNS service.
+    if [[ $mode == initial ]]; then
+        # lan_dev redirects its output. Isolate its exit so the recovery
+        # notice reaches the terminal after IPv4 has passed its checks.
+        ( check_addresses "$D" ) 2>/dev/null || {
+            log 'Check the configured LAN addresses before retrying IPv6.'
+            exit 1
+        }
+    else
+        check_addresses "$D"
+    fi
     # The independent startup condition must reject an incomplete profile
     # after a power loss, but allow this transaction to start the candidate.
     exec 7>/run/ucgf-ipv6.lock
@@ -1003,6 +1016,9 @@ ipv6_resume() {
     next=$(multi_dns ipv6-resume plan)
     [[ $plan == "$next" ]] || return 0
     multi_dns verify
+    # An unavailable listener is temporary. Do not spend this prefix's
+    # single automatic attempt until AdGuard can bind every address.
+    ( check_addresses "$D" ) || return 0
     echo "$stamp" >/run/ucgf-ipv6-tried
     trap 'ipv6_abort resume' EXIT
     trap 'exit 1' INT TERM HUP
@@ -1011,6 +1027,12 @@ ipv6_resume() {
     rm -f /run/ucgf-ipv6-tried
 }
 
+check_dns_revision() {
+    local path=$1 revision=$2
+    [[ $revision =~ ^[0-9a-f]{64}$ && -f $path && -s $path && ! -L $path &&
+       $(sha256sum "$path" | cut -d' ' -f1) == "$revision" ]] ||
+        die 'DNS settings changed. Reopen AdGuard Home.'
+}
 lan_on() {
     # Never displace a second DNS provider, including while its supervisor
     # has temporarily withdrawn redirects or is awaiting service recovery.
@@ -1021,12 +1043,20 @@ lan_on() {
     fi
     need python3 iptables
     check_local_dns
+    local resume=''
+    if [[ ${1:-} == --resume-from=* ]]; then
+        resume=${1#*=}
+        shift
+        check_dns_revision "$D/lan-paused.json" "$resume"
+    fi
     multi_dns prepare "$@"
-    trap 'dns_off' ERR
+    # A failed attempt is not a request to save a different selection.
+    trap 'trap - EXIT INT TERM HUP; dns_off discard' EXIT
+    trap 'exit 1' INT TERM HUP
     systemctl --quiet enable --now "$LAN"
-    if ! wait_rules; then dns_off; die 'Could not verify rules. Native DNS restored'; fi
-    trap - ERR
-    rm -f -- "$D/lan-paused.json"
+    wait_rules || die 'Could not verify rules. Removing the new selection.'
+    trap - EXIT INT TERM HUP
+    if [[ -z $resume ]]; then rm -f -- "$D/lan-paused.json"; fi
     log 'DNS on port 53 active. DHCP and UniFi outbound rules are unchanged.'
     # The IPv4 route has already passed. Keep it even if IPv6 is unsupported.
     trap 'ipv6_abort initial' EXIT
@@ -1099,10 +1129,29 @@ dns_off() {
         # Keep the exact rows out of the watcher's path while DNS is disabled.
         if [[ -f $D/lan.json ]]; then
             [[ ! -L $D/lan.json && ! -d $D/lan-paused.json ]] || die 'Check the saved DNS selection'
-            mv -f "$D/lan.json" "$D/lan-paused.json"
+            if [[ ${1:-} == discard && -f $D/lan-paused.json && ! -L $D/lan-paused.json ]]; then
+                rm -f -- "$D/lan.json"
+            else
+                mv -f "$D/lan.json" "$D/lan-paused.json"
+            fi
         fi
         rm -f "$D/scope"
     fi
+}
+finish_dns_resume() {
+    # The menu checks upstream DNS and connectivity outside the lock. Only
+    # finish the same attempt, never undo an intervening edit or pause.
+    [[ $# == 3 && ! -e $D/pending && ! -e $D/scope && -f $D/enabled ]] ||
+        die 'Check the active DNS settings before continuing.'
+    check_dns_revision "$D/lan-paused.json" "$2"
+    check_dns_revision "$D/lan.json" "$3"
+    case $1 in
+        keep) rm -f -- "$D/lan-paused.json" ;;
+        cancel)
+            if [[ -e $D/lan6.json || -s $D/ipv6-deferred ]]; then ipv6_manage disable; fi
+            dns_off discard ;;
+        *) die 'Invalid DNS confirmation' ;;
+    esac
 }
 trial() {
     # This branch runs inside a time-limited, transient systemd unit.
@@ -2533,7 +2582,7 @@ case "${1:-}" in
 esac
 case "${1:-}" in
     login|ts-enroll|routes|ts-options|ts-info|ts-check|ts-pause|ts-resume|ts-policy) has_ts || die 'Tailscale is not installed' ;;
-    dns-on|dns-off|lan-on|lan-preview|watch|clear|edit-dns|panel-set|ipv6-info|ipv6-test|ipv6-apply|check-lan)
+    dns-on|dns-off|lan-on|lan-finish|lan-preview|watch|clear|edit-dns|panel-set|ipv6-info|ipv6-test|ipv6-apply|check-lan)
         has_ag || die 'AdGuard is not installed'
         APPS=adguard; parse_apps ;;
 esac
@@ -2543,7 +2592,7 @@ case "${1:-}" in
             die 'Interrupted Tailscale sign-in. Restart the Tailscale service to recover.' ;;
 esac
 case "${1:-}" in
-    add|update|rollback|uninstall|purge|dns-on|dns-off|lan-on)
+    add|update|rollback|uninstall|purge|dns-on|dns-off|lan-on|lan-finish)
         [[ ! -e $D/site-dns ]] || die 'This gateway uses a custom DNS integration. Leaving it unchanged.' ;;
 esac
 # Repair and full removal can be run from a downloaded installer. A
@@ -2634,6 +2683,7 @@ case "${1:-}" in
     check-lan) check_addresses "$D" ;;
     lan-preview) platform; multi_dns preview "${@:2}" ;;
     lan-on) lock; platform; lan_on "${@:2}" ;;
+    lan-finish) lock; finish_dns_resume "${@:2}" ;;
     trial)
         # The unique transient unit is the trial lock. Leave no lock file.
         preflight

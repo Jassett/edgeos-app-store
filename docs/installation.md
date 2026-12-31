@@ -9,7 +9,7 @@ Back up UniFi first. On your local network, open **UniFi Network → Devices →
 Paste the [installer](../install.sh) command on the **gateway** and press **Enter**.
 
 ```sh
-( installer=$(curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 https://raw.githubusercontent.com/jcastro/unifi-app-store/v1.8.13/install.sh) && bash -c "$installer" )
+( installer=$(curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 https://raw.githubusercontent.com/jcastro/unifi-app-store/v1.8.14/install.sh) && bash -c "$installer" )
 ```
 
 If the line ends before `"$installer" )`, press **Ctrl+C** and paste it again.
@@ -18,16 +18,16 @@ If the line ends before `"$installer" )`, press **Ctrl+C** and paste it again.
 
 Use **↑ ↓** and **Enter**. Choose **Available** to install or **Installed** to [manage an app](maintenance.md#manage-installed-apps). Select a [**Beta** app](maintenance.md#try-a-beta) directly from the same list. Press **q** to quit.
 
-![Choose an app](screenshots/choose.png)
+![Choose an app](https://raw.githubusercontent.com/jcastro/unifi-app-store/main/docs/screenshots/choose.png)
 
 ### AdGuard Home
 
 - **One device** — Type **a**, press **Enter** and choose **Test on this computer only**. Use your computer’s local IPv4 address for DNS and dashboard access.
-- **Whole networks** — All eligible networks start checked. Use **Space** to toggle a network or the first row to toggle all. Keep at least one selected. Setup checks both IPv4 and IPv6 on each selected LAN.
+- **Whole networks** — Eligible networks start checked except those marked **Device Guard**. The store uses the DHCP name when available, so review the selection. Press **Space** to toggle a network or the first row to toggle all. Keep at least one selected. Setup checks IPv4 and IPv6 on each selected LAN.
 
 **Dashboard access is separate.** By default, eligible LANs can reach the login screen wherever UniFi permits, including guests. Use **a** to restrict access or [change it later](maintenance.md#change-dashboard-access).
 
-![Choose networks for DNS filtering](screenshots/adguard.png)
+![Choose networks for DNS filtering](https://raw.githubusercontent.com/jcastro/unifi-app-store/main/docs/screenshots/adguard.png)
 
 ### Tailscale
 
@@ -53,7 +53,7 @@ Press **Tab** to highlight **Continue**, then **Enter**. Review the settings and
 
 The store and installed stable apps update automatically every 24 hours. [One switch](maintenance.md#update-the-manager) controls them all.
 
-![Review before installing](screenshots/review.png)
+![Review before installing](https://raw.githubusercontent.com/jcastro/unifi-app-store/main/docs/screenshots/review.png)
 
 **Tailscale** — Follow the sign-in link and choose **Check connection** when prompted. If you selected a Headscale key, paste it at the hidden prompt. [Check approvals](tailscale.md#check-approvals).
 
@@ -63,7 +63,7 @@ Run `unifistore` on the gateway to [reopen the menu](maintenance.md) later.
 
 **AdGuard Home** — Save the HTTPS URL, username `admin` and password. The password appears once. Compare the browser certificate’s SHA-256 fingerprint with the one in the console before signing in. Stop if they differ.
 
-![Example dashboard credentials](screenshots/adguard-finish.png)
+![Example dashboard credentials](https://raw.githubusercontent.com/jcastro/unifi-app-store/main/docs/screenshots/adguard-finish.png)
 
 Find the URL again under **AdGuard Home → Dashboard URL and sign-in**.
 

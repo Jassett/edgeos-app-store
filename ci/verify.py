@@ -61,6 +61,13 @@ def sources(root, tag=''):
     for path in [root/'README.md', root/'ADVANCED.md', *(root/'docs').glob('*.md')]:
         for link in re.findall(r'\]\(([^ )]+)\)',path.read_text(encoding='utf-8')):
             local = link.partition('#')[0]
+            screenshots='https://raw.githubusercontent.com/jcastro/unifi-app-store/main/docs/screenshots/'
+            if local.startswith(screenshots):
+                image=local[len(screenshots):]
+                require(re.fullmatch(r'[A-Za-z0-9_-]+\.(?:png|gif)',image)
+                        and (root/'docs/screenshots'/image).is_file(),
+                        'Missing screenshot linked from '+str(path.relative_to(root)))
+                continue
             if not local or ':' in local:
                 continue
             target = (path.parent/local).resolve()

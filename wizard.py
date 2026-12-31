@@ -664,7 +664,8 @@ def dns_picker(labels,networks,*,ssh,initial=None):
     labels=list(labels)
     for i,net in enumerate(networks):
         name=dhcp_name(records.get(str(net)))
-        if re.fullmatch(r'device[ _.-]*guard(?:[ _.-]+(?:network|quarantine))?',name,re.ASCII|re.IGNORECASE):
+        if re.fullmatch(r'device[ _.-]*guard(?:[ _.-]+quarantined?)?(?:[ _.-]+network)?',
+                        name,re.ASCII|re.IGNORECASE):
             labels[i]+=' · Device Guard'
             marked.add(i)
         elif name:
@@ -935,9 +936,23 @@ def show_dhcp(ssh,scopes,*,review=False,app='AdGuard Home'):
     for line,tone in lines:note(line,tone=tone)
 
 
+def bind_dns_links(facts,scopes):
+    """Match the interfaces and zones reviewed on screen, also over SSH."""
+    links=[]
+    for entry in scopes:
+        if entry=='--shared-listener':continue
+        devices=facts.addresses.get(entry.partition('=')[0],[])
+        if len(devices)!=1 or not facts.zones.get(devices[0]):
+            raise ValueError('Check the selected interfaces and zones in UniFi.')
+        links.append(devices[0]+':'+facts.zones[devices[0]])
+    return ['--confirmed-links='+','.join(links),*scopes]
+
+
 def enable_dns(ssh,host,scopes,before,doctor):
-    ucg.execute(ssh,'lan-preview',scopes)
-    ucg.execute(ssh,'lan-on',scopes)
+    # This path follows a new installation or addition of this package.
+    checked=bind_dns_links(before,scopes)
+    ucg.execute(ssh,'lan-preview',checked)
+    ucg.execute(ssh,'lan-on',checked)
     try:
         selected=any(str(ucg.lan(s.split('=')[0]).ip)==host for s in scopes if '=' in s)
         if selected:

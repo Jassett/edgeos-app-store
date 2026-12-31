@@ -224,7 +224,24 @@ panel_networks
         with patch.object(ucg,'execute') as ssh,patch.object(w,'probe'),patch.object(w,'check_domain'):
             with self.assertRaises(RuntimeError):
                 w.enable_dns([],HOST,scopes,facts(),lambda:facts(BASE.replace('yes yes','unknown yes')))
-        self.assertEqual(ssh.call_args_list,[call([],'lan-preview',scopes),call([],'lan-on',scopes),call([],'dns-off')])
+        checked=['--confirmed-links=br0:UBIOS_LAN_LOCAL_USER',*scopes]
+        self.assertEqual(ssh.call_args_list,[call([],'lan-preview',checked),call([],'lan-on',checked),call([],'dns-off')])
+
+    def test_ssh_setup_keeps_the_links_shown_before_the_installation(self):
+        state=facts()
+        scopes=['--shared-listener','10.30.0.1/23=10.30.1.34/32','172.21.9.33/27=172.21.9.32/27']
+        remote=['ssh','gateway']
+        expected=['--confirmed-links=br0:UBIOS_LAN_LOCAL_USER,br22:UBIOS_GUEST_LOCAL_USER',*scopes]
+        with patch.object(ucg,'execute') as execute,patch.object(w,'probe'),patch.object(w,'check_domain'), \
+                patch.object(w,'show_dhcp') as dhcp:
+            w.enable_dns(remote,HOST,scopes,state,facts)
+            self.assertEqual(execute.call_args_list,[call(remote,'lan-preview',expected),call(remote,'lan-on',expected)])
+            dhcp.assert_called_once_with(remote,scopes)
+            execute.reset_mock()
+            state.zones.clear()
+            with self.assertRaisesRegex(ValueError,'interfaces and zones'):
+                w.enable_dns(remote,HOST,scopes,state,facts)
+            execute.assert_not_called()
 
     def test_dns_rollback_if_upstream_blocked(self):
         with patch.object(ucg,'execute') as ssh,patch.object(w,'probe'),patch.object(w,'check_domain',side_effect=TimeoutError):

@@ -4,6 +4,7 @@ import http.client
 import json
 import os
 from pathlib import Path
+import shutil
 import socket
 import subprocess as sp
 import sys
@@ -31,6 +32,108 @@ with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as sock:
 """
 
 
+GUARD_CLIENT="""
+import socket, sys
+sys.path.insert(0,sys.argv[1])
+from gateway import lan
+gateway,source,proto=sys.argv[2:5]
+blocked=sys.argv[5:]==['blocked']
+tcp=proto=='tcp'
+# Bind both source addresses explicitly. Keep the production DNS framing,
+# transaction, question and answer checks for the permitted address.
+class Peer(socket.socket):
+    def connect(self,endpoint):
+        if blocked:self.settimeout(.45)
+        self.bind((source,0))
+        super().connect(endpoint)
+socket.socket=Peer
+try:
+    lan.probe(gateway,53,tcp)
+except socket.timeout:
+    if not blocked:raise
+else:
+    if blocked:raise AssertionError('Quarantined peer reached DNS')
+"""
+
+
+def guard_regression(ns,row,lookup):
+    """Exercise the actual IPv4 firewall and resolver, before starting the watcher."""
+    if os.getpid()!=1 or {d for _,d in socket.if_nameindex()}!={'lo','br8'}:
+        raise RuntimeError('Expected the disposable DNS fixture')
+    enter=['nsenter','-t',ns,'-n']
+    allowed,blocked='10.73.8.2','10.73.8.3'
+    mac=json.loads(lan.command(*enter,'ip','-j','link','show','dev','guest'))[0]['address']
+    # br8 in this fixture is a veth. Model only UniFi's bridge and auxiliary
+    # address inventory. Firewall decisions and peer traffic stay in the kernel.
+    def address(addr,prefix):
+        return dict(family='inet',scope='global',local=addr,prefixlen=prefix)
+    alias='10.73.8.19'
+    links=[dict(ifname='br8',linkinfo=dict(info_kind='bridge'),addr_info=[address(GW,24)]),
+           dict(ifname='svc8',linkinfo=dict(info_kind='dummy'),flags=['UP','NOARP'],
+                addr_info=[address(alias,32)])]
+    with patch.object(lan,'command',return_value=json.dumps(links)):
+        live=lan.service_hosts([['br8',row['addr']],['svc8',alias+'/32']])
+    assert live==[['br8',row['addr']],['br8',alias+'/32']]
+
+    def count():
+        lines=lan.ipt('filter','-n','-v','-x','--line-numbers','-L',ZONE).splitlines()
+        fourth,=[line.split() for line in lines if line.split()[:1]==['4']]
+        assert fourth[3]=='DROP',fourth
+        return int(fourth[1])
+
+    def exercise(label,block):
+        baseline=tuple(lan.ipt(table,'-S') for table in ('filter','nat'))
+        # Keep the existing HTTPS drop first. Require explicit port 53 grants
+        # and a terminal drop so the translated port needs a scoped grant.
+        rules=[['-p','tcp','--dport','80','-j','DROP'],['-p','udp','--dport','123','-j','DROP'],
+               block,*[['-p',p,'--dport','53','-j','ACCEPT'] for p in lan.PROTOS],['-j','DROP']]
+        with contextlib.ExitStack() as cleanup:
+            for i,rule in enumerate(rules,2):
+                lan.ipt('filter','-I',ZONE,str(i),*rule)
+                cleanup.callback(lan.ipt,'filter','-D',ZONE,*rule)
+            before=tuple(lan.ipt(table,'-S') for table in ('filter','nat'))
+            client=[*enter,sys.executable,'-IBc',GUARD_CLIENT,str(ROOT),GW]
+            def expect_blocked(phase,proto):
+                hits=count()
+                sp.run([*client,blocked,proto,'blocked'],timeout=5,check=True)
+                assert count()>hits,(label,phase,proto,'rule 4 saw no blocked traffic')
+            for phase in ('enabled','resumed'):
+                lan.check_policy([row],1053,live=live)
+                lan.check_policy([row],1053,apply=True,live=live)
+                lan.check_policy([row],1053,verify=True,live=live)
+                for proto in lan.PROTOS:
+                    sp.run([*client,allowed,proto],timeout=5,check=True)
+                    expect_blocked(phase,proto)
+                lan.clean([row],1053)
+                assert tuple(lan.ipt(t,'-S') for t in ('filter','nat'))==before
+                if phase=='enabled':
+                    lookup('dns-healthcheck.test',fallback=True)
+                    for proto in lan.PROTOS:expect_blocked('paused',proto)
+        assert tuple(lan.ipt(t,'-S') for t in ('filter','nat'))==baseline
+        print('Device Guard · '+label+' · UDP/TCP, pause, recovery and cleanup passed')
+
+    # Two distinct IPv4 sources share the fixture's single client-side veth.
+    # A bare overlapping -s DROP is deliberately ambiguous to the policy checker.
+    exercise('source and MAC',['-s',blocked+'/32','-m','mac','--mac-source',mac,'-j','DROP'])
+    name='UBIOS_fixture8'
+    def supported(*args):
+        return sp.run(args,capture_output=True,timeout=5).returncode==0
+    if not shutil.which('ipset') or not supported('ipset','create',name,'hash:ip','family','inet'):
+        print('::warning::Device Guard ipset branch unavailable (ipset or hash:ip).')
+        return
+    try:
+        lan.command('ipset','add',name,blocked)
+        match=['-m','set','--match-set',name,'src','-j','DROP']
+        # Probe xt_set separately, behind the fixture's terminal ACCEPT.
+        if not supported('iptables','-w','3','-t','filter','-A',ZONE,*match):
+            print('::warning::Device Guard ipset branch unavailable (xt_set).')
+            return
+        lan.ipt('filter','-D',ZONE,*match)
+        exercise('ipset with excluded destination',['!','-d','224.0.0.0/4',*match])
+    finally:
+        lan.command('ipset','destroy',name)
+
+
 def api(path):
     conn=http.client.HTTPConnection('127.0.0.1',13000,timeout=3)
     try:
@@ -44,7 +147,7 @@ def api(path):
 
 def run(base,uid,gid,stack):
     linux_panel.ip('link','set','lo','up')
-    ns=linux_panel.peer(stack,8,[2])
+    ns=linux_panel.peer(stack,8,[2,3])
     for table,chain,parent,args in [('nat','UBIOS_PREROUTING_JUMP','PREROUTING',[]),
                                     ('filter',lan.HOOK,'INPUT',[]),('filter',ZONE,lan.HOOK,['-i','br8'])]:
         lan.ipt(table,'-N',chain)
@@ -109,6 +212,7 @@ def run(base,uid,gid,stack):
         assert names==['other.test'],names
         assert stats['num_dns_queries']==sum(x.get('other.test',0) for x in stats['top_blocked_domains'])>0,stats
     stop=start()
+    guard_regression(ns,row,lookup)
     steps=[]
     def tick(seconds):
         nonlocal stop

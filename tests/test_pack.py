@@ -1,5 +1,7 @@
 """The package should only include explicitly listed files, even when local data exists."""
 from pathlib import Path
+import posixpath
+import re
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -8,6 +10,18 @@ from tools import build_package as pack
 
 
 class Archive(unittest.TestCase):
+    def test_packed_guides_have_no_dangling_local_links(self):
+        _,files=pack.collect(pack.ROOT)
+        for required in ('docs/README.md','docs/installation.md','docs/maintenance.md','docs/recovery.md'):
+            self.assertIn(required,files)
+        for path,body in files.items():
+            if not path.endswith('.md'):continue
+            for url in re.findall(r'\]\(([^ )]+)\)',body.decode('utf-8')):
+                local=url.partition('#')[0]
+                if not local or ':' in local:continue
+                target=posixpath.normpath(posixpath.join(posixpath.dirname(path),local))
+                self.assertIn(target,files.keys(),path+' links to unpackaged '+target)
+
     def test_inventory(self):
         name,files=pack.collect(pack.ROOT)
         self.assertRegex(name,r'^UniFi-App-Store-\d+\.\d+\.\d+$')

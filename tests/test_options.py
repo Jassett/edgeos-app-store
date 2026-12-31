@@ -549,6 +549,31 @@ class DNSChains(unittest.TestCase):
                 lan.check_policy(rows,1053,apply=True)
 
 class SharedDNS(unittest.TestCase):
+    def test_service_alias_and_teleport_during_both_inventory_paths(self):
+        # The LAN inventory excludes tunnels. Kernel ownership proof sees
+        # all links and must still notice conflicts on the selected LAN.
+        def link(name,kind,address,prefix,**extra):
+            info=dict(family='inet',local=address,prefixlen=prefix,scope='global')
+            return dict(ifname=name,linkinfo={'info_kind':kind},addr_info=[info],**extra)
+        owner=link('br0','bridge',HOST,23)
+        aux=link('svc1','macvlan','10.24.0.17',32,link='br0',flags=['UP'])
+        listing='br0 10.24.0.1/23\nsvc1 10.24.0.17/32\n'
+        row=self.rows[:1]
+        for fallback in (False,True):
+            for tunnel,overlap in (('172.21.7.1',False),('10.24.1.1',True)):
+                data=[owner,aux,link('tlprt0','wireguard',tunnel,24)]
+                output=([RuntimeError('unsupported')] if fallback else [])+[listing,json.dumps(data)]
+                with self.subTest(fallback=fallback,tunnel=tunnel),patch.object(
+                        lan,'command',side_effect=output):
+                    live=lan.available()
+                    self.assertNotIn('tlprt0',dict(live))
+                    if overlap:
+                        with self.assertRaisesRegex(ValueError,'overlaps'):
+                            lan.validate_locations(row,lan.validate(row),live)
+                    else:
+                        lan.validate_locations(row,lan.validate(row),live)
+                        self.assertEqual(live[-1],['br0','10.24.0.17/32'])
+
     def test_inventory_fallback_never_uses_partial_results(self):
         manager=str(lan.D/'current/manage')
         with patch.object(lan,'command',side_effect=[RuntimeError('unsupported'),'br0 10.77.0.1/24\n']) as run:
@@ -584,6 +609,34 @@ class SharedDNS(unittest.TestCase):
             got=lan.plan(['--shared-listener']+[r['addr']+'='+r['src'] for r in self.rows])
             self.assertEqual(got,self.rows)
             read.assert_called_once_with('filter',lan.HOOK)
+    def test_menu_confirmation_binds_interfaces_and_zones_to_selected_gateways(self):
+        import router
+        data=facts()
+        scopes=['--shared-listener']+[r['addr']+'='+r['src'] for r in self.rows]
+        hooks=[['-i',r['dev'],'-j',r['zone']] for r in self.rows]
+        live=[(r['dev'],r['addr']) for r in self.rows]
+        with TemporaryDirectory() as tmp,patch.object(lan,'D',Path(tmp)),patch.object(router,'D',Path(tmp)), \
+                patch.object(lan,'rules',return_value=hooks),patch.object(lan,'available',return_value=live):
+            root=Path(tmp)
+            (root/'address').write_text(self.rows[0]['addr'])
+            (root/'extra-lans').write_text(self.rows[1]['addr'])
+            (root/'current').mkdir()
+            policy=root/'current/lan.py'
+            policy.write_text('# old manager')
+            self.assertEqual(router.confirmed_dns_scopes(data,scopes),scopes)
+            policy.write_bytes(Path(lan.__file__).read_bytes())
+            bound=router.confirmed_dns_scopes(data,scopes)
+            self.assertEqual(lan.plan(bound),self.rows)
+            hooks[1][-1]=self.rows[0]['zone']
+            with self.assertRaisesRegex(ValueError,'changed interface or zone'):lan.plan(bound)
+            hooks[1][-1]=self.rows[1]['zone']
+            live[1]=('br7',live[1][1])
+            hooks[1][1]='br7'
+            with self.assertRaisesRegex(ValueError,'changed interface or zone'):lan.plan(bound)
+            data.addresses.pop(self.rows[1]['addr'])
+            with self.assertRaisesRegex(ValueError,'interfaces and zones'):
+                router.confirmed_dns_scopes(data,scopes)
+
     def test_shared_probe_checks_existing_socket(self):
         lines='\n'.join(f'{p} x x x {HOST}:1053' for p in lan.PROTOS)
         with patch.object(lan,'command',return_value=lines),patch.object(lan,'probe'):

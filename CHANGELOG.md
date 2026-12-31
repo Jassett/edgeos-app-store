@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.8.14](https://github.com/jcastro/unifi-app-store/releases/tag/v1.8.14) · 2026-12-31
+
+**AdGuard Home and Device Guard**
+
+- Review the previous DNS selection before resuming filtering. If a check fails, keep the last working selection for the next attempt. Both the gateway and SSH wizards check for interface or firewall zone changes before applying a selection.
+- Check all configured IPv4 listeners before restarting AdGuard for an IPv6 change. A missing VLAN no longer triggers a restart that would leave the dashboard offline.
+- Recognize Device Guard client blocks with an excluded destination when the DNS redirect leaves the block intact. Ambiguous firewall policies still stop setup. [Issue #23](https://github.com/jcastro/unifi-app-store/issues/23)
+- Distinguish a verified local service address from an overlapping LAN. Keep blocking ambiguous setups and show the conflicting interface and prefix length. Recognize more Device Guard quarantine names during setup.
+- Compare interface snapshots once per check, even when many local service addresses share a bridge.
+- Preserve the full list of typed network and device numbers on narrow terminals. Reject oversized input without applying a partial selection.
+- Include the setup, recovery and maintenance guides in the ZIP and clarify the Device Guard defaults.
+
 ## [1.8.13](https://github.com/jcastro/unifi-app-store/releases/tag/v1.8.13) · 2026-12-31
 
 **AdGuard Home dashboard access and DNS checks**

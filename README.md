@@ -11,7 +11,7 @@ Your gateway must run UniFi Network. Back up UniFi first. This community install
 **2.** Paste this command and press **Enter**.
 
 ```sh
-( installer=$(curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 https://raw.githubusercontent.com/jcastro/unifi-app-store/v1.8.13/install.sh) && bash -c "$installer" )
+( installer=$(curl -q -fsSL --proto '=https' --proto-redir '=https' --max-time 60 https://raw.githubusercontent.com/jcastro/unifi-app-store/v1.8.14/install.sh) && bash -c "$installer" )
 ```
 
 **3.** Choose an app with **↑ ↓** and **Enter**. Review its settings and select **Continue → Install**.
@@ -32,7 +32,7 @@ Your gateway must run UniFi Network. Back up UniFi first. This community install
 | 🔎 Technitium DNS **Beta** | DNS | Filter DNS on selected networks. UCG Fiber only. |
 | 🌍 ZeroTier **Beta** | VPN | Join a private IPv4 network. UCG Fiber only. |
 
-**AdGuard Home** selects all eligible networks by default. Use **Space** to deselect a network. Check who can access the dashboard, including guests, and save the password shown once.
+**AdGuard Home** preselects eligible networks except those marked **Device Guard**. Use **Space** to change the selection. Check dashboard access separately, including guests, and save the password shown once.
 
 ## Update UniFi App Store
 

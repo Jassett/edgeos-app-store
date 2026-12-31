@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # This list is intentional. A worktree may contain local credentials and dumps.
 FILES = """
 .gitignore README.md COMPATIBILITY.md ADVANCED.md DISTRIBUTION.md TESTING.md
+docs/README.md docs/installation.md docs/maintenance.md docs/recovery.md docs/security.md docs/tailscale.md
 Install.command Copy-Command.command command.py install.sh setup.sh wizard.py selector.py install-gateway.sh router.py gateway/open gateway/updates.py gateway/updates.service UCG-Fiber.command compat.py ucg.py profile_import.py panel_access.py
 gateway/movistar.py gateway/movistar.service docs/movistar.md tests/test_movistar.py
 gateway/stopliga.py gateway/stopliga.service docs/stopliga.md tests/test_stopliga.py

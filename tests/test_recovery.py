@@ -12,6 +12,55 @@ import ucg
 
 
 class DNSRecoveryTests(unittest.TestCase):
+    def test_failed_attempt_cannot_replace_the_last_working_selection(self):
+        import hashlib
+        prefix=(ucg.GATEWAY/'manage').read_text().split('\ncase "${1:-}" in\n    trial|exercise|',1)[0]
+        script=prefix+r"""
+D=$1
+mode=$2
+if [[ $(uname) == Darwin ]]; then sha256sum(){ shasum -a 256 "$@"; }; fi
+owned(){ return 0; }
+need(){ :; }
+check_local_dns(){ :; }
+systemctl(){
+    [[ ${!#} == "$LAN" ]] || exit 81
+    [[ $2 != enable || $mode != start-failed ]]
+}
+multi_dns(){
+    [[ $1 == prepare && $2 == next && ! -e $D/lan.json ]] || exit 82
+    printf pending >"$D/lan.json"
+}
+clear_rules(){ [[ -s $D/lan.json ]] || exit 83; echo cleared >>"$D/events"; }
+wait_rules(){ [[ $mode != wait-failed ]]; }
+ipv6_sync(){ trap - EXIT INT TERM HUP; }
+ipv6_manage(){ [[ $1 == disable ]] || exit 84; echo ipv6 >>"$D/events"; }
+if [[ $mode == before ]]; then echo changed >"$D/lan-paused.json"; fi
+lan_on --resume-from="$3" next
+if [[ $mode == after ]]; then echo changed >"$D/lan.json"; fi
+if [[ $mode == concurrent-pause ]]; then dns_off; fi
+if [[ $mode == success ]]; then finish_dns_resume keep "$3" "$4"
+else finish_dns_resume cancel "$3" "$4"; fi
+"""
+        digest=lambda data:hashlib.sha256(data).hexdigest()
+        for mode,active,saved,events in [
+                ('start-failed',None,b'old',['cleared']),
+                ('wait-failed',None,b'old',['cleared']),
+                ('cancel',None,b'old',['ipv6','cleared']),
+                ('success',b'pending',None,[]),
+                ('before',None,b'changed\n',[]),
+                ('after',b'changed\n',b'old',[]),
+                ('concurrent-pause',None,b'pending',['cleared'])]:
+            with self.subTest(mode=mode),tempfile.TemporaryDirectory() as d:
+                root=Path(d)
+                for name in ('enabled','events','lan6.json'):(root/name).touch()
+                (root/'lan-paused.json').write_bytes(b'old')
+                p=sp.run(['bash','-c',script,'test',d,mode,digest(b'old'),digest(b'pending')],
+                         capture_output=True,text=True,timeout=10)
+                self.assertEqual(p.returncode==0,mode in ('success','cancel'),p.stderr)
+                for name,data in [('lan.json',active),('lan-paused.json',saved)]:
+                    self.assertEqual((root/name).read_bytes() if (root/name).exists() else None,data)
+                self.assertEqual((root/'events').read_text().splitlines(),events)
+
     def test_dns_off_keeps_only_the_last_active_selection(self):
         source=(ucg.GATEWAY/'manage').read_text()
         script=source.split('\ncase "${1:-}" in\n    trial|exercise|',1)[0]+r"""

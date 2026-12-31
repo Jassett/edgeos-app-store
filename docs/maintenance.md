@@ -12,7 +12,7 @@ If the name is taken, the gateway is read-only or you have an older version, run
 
 Choose an **Available** app, review its settings and select **Install**. The local menu sets up one app at a time. Existing apps keep running. AdGuard Home, Tailscale and NetBird downloads need internet access.
 
-![Add an app](screenshots/add.png)
+![Add an app](https://raw.githubusercontent.com/jcastro/unifi-app-store/main/docs/screenshots/add.png)
 
 ## Manage installed apps
 
@@ -22,16 +22,16 @@ Removal options appear in red when colors are enabled. Confirmations start on **
 
 On UniFi Debug consoles that report no size, the menu measures the screen when it opens. Reopen `unifistore` if that console changes size. If the console does not respond, use the numbered options.
 
-![Installed apps](screenshots/menu.png)
+![Installed apps](https://raw.githubusercontent.com/jcastro/unifi-app-store/main/docs/screenshots/menu.png)
 
 | Task | Menu |
 | --- | --- |
 | Check installed services | **Status and diagnostics** |
 | Show versions, warnings and technical results | **Status and diagnostics → Details** |
-| Find the dashboard URL | [AdGuard Home](screenshots/adguard-menu.png) → **Dashboard URL and sign-in** |
+| Find the dashboard URL | [AdGuard Home](https://raw.githubusercontent.com/jcastro/unifi-app-store/main/docs/screenshots/adguard-menu.png) → **Dashboard URL and sign-in** |
 | Pause filtering and keep the dashboard | **AdGuard Home → Remove DNS rules from port 53** |
 | Resume filtering | **AdGuard Home → Enable DNS for configured networks** |
-| Check routes | [Tailscale](screenshots/tailscale-menu.png) → **View status and advertised routes** |
+| Check routes | [Tailscale](https://raw.githubusercontent.com/jcastro/unifi-app-store/main/docs/screenshots/tailscale-menu.png) → **View status and advertised routes** |
 | Check TV and phone setup | [Movistar Triple VLAN](movistar.md) → **Check network setup** |
 | Check the VPN policy | [StopLiga](stopliga.md) → **View policy and status** or **Sync now** |
 | Update one app | **AdGuard Home**, **Tailscale** or **NetBird** → **Check for updates** → **Update** |
@@ -45,7 +45,13 @@ Update AdGuard blocklists in the dashboard. Use the gateway menu to update the a
 
 Select **AdGuard Home → Change DNS networks**. Toggle configured sources with **Space**, then **Continue → Apply**. To add a new source, back up your settings and reinstall AdGuard.
 
-If a LAN is missing, check for overlapping subnets or multiple gateway addresses on one interface. An extra host IP (`/32`) within the same LAN on the same bridge is fine. It never becomes a DNS target. A VPN pattern such as `tlprt+` does not identify a LAN. Refresh the menu after changing a network in UniFi.
+After a pause, choose **Enable DNS for configured networks**. Review the saved choices, then select **Continue → Enable**. Press **Esc** to stay paused. If verification fails, the menu keeps the previous selection for your next attempt.
+
+If a selected network changes, check its gateway address, interface and firewall zone in UniFi. Restore missing addresses before editing DNS. AdGuard needs every configured address to restart, including those on networks you are not filtering.
+
+If a LAN is missing, check for overlapping subnets or multiple gateway addresses on one interface. A host address (`/32`) can coexist with a LAN on the same bridge, on a verified dummy interface or on a macvlan attached to that bridge. These addresses never become DNS targets or individual client selections. A VPN pattern such as `tlprt+` does not identify a LAN.
+
+If the supervisor can no longer verify a selected LAN, all selected IPv4 networks temporarily use UniFi DNS. Filtering resumes with the saved limits once the checks pass. After a manual change, refresh the menu and review any networks you left unchecked. A saved single-device selection stays limited to that device.
 
 If setup reports a DNS deny policy, check the indicated interface, protocol and rule in the gateway firewall. Both port 53 and the configured AdGuard port matter. Leave Device Guard enabled. A restored selection means the previous networks are still in use.
 
@@ -67,7 +73,7 @@ The store checks the live tunnel and leaves UniFi's firewall in control. It neve
 
 Local access remains available while disconnected. If UniFi recreates the same tunnel, the five-minute recovery check can restore access. To reconnect sooner, or if the address changes, reselect the client. To remove VPN access, select only local entries. Do this before rolling back to a version without Teleport support.
 
-![Dashboard access](screenshots/access.png)
+![Dashboard access](https://raw.githubusercontent.com/jcastro/unifi-app-store/main/docs/screenshots/access.png)
 
 ## Try a beta
 

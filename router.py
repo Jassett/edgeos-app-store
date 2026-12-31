@@ -81,9 +81,39 @@ def panel_details(new_password=None):
         w.note(hashlib.sha256(der).hexdigest().upper())
         w.note('Compare it with the browser fingerprint before signing in.',tone='muted')
 
-def apply_dns(scopes,before,run):
-    ucg.execute([],'lan-preview',scopes)
-    ucg.execute([],'lan-on',scopes)
+def confirmed_dns_scopes(facts,scopes):
+    """Keep the displayed interfaces and zones fixed until the manager commits."""
+    # A downloaded menu can be newer than the installed DNS manager.
+    policy=D/'current/lan.py'
+    if not facts or not policy.is_file():return scopes
+    with policy.open('rb') as stream:
+        if b'--confirmed-links=' not in stream.read(2048):return scopes
+    return w.bind_dns_links(facts,scopes)
+
+
+def resume_revision(checked):
+    """Identify the newly active selection before checking external services."""
+    path=D/'lan.json'
+    if path.is_symlink() or not path.is_file() or path.stat().st_size>16384:
+        raise ValueError('Check the active DNS settings before continuing.')
+    raw=path.read_bytes()
+    rows=json.loads(raw)
+    w.validate_dns(rows)
+    actual=['--confirmed-links='+','.join(r['dev']+':'+r['zone'] for r in rows)]
+    if 'target' in rows[0]:actual.append('--shared-listener')
+    actual.extend(r['addr']+'='+r['src'] for r in rows)
+    if actual!=checked:
+        raise ValueError('DNS settings changed. Reopen AdGuard Home.')
+    return hashlib.sha256(raw).hexdigest()
+
+
+def apply_dns(scopes,before,run,*,resume=None):
+    checked=confirmed_dns_scopes(before,scopes)
+    if resume and checked==scopes:
+        raise ValueError('Check the installed DNS manager before resuming.')
+    ucg.execute([],'lan-preview',checked)
+    ucg.execute([],'lan-on',['--resume-from='+resume,*checked] if resume else checked)
+    if resume:active=resume_revision(checked)
     try:
         port=ucg.port((D/'ports.conf').read_text().split()[0])
         for tcp in (False,True):probe('127.0.0.1',port,tcp)
@@ -92,9 +122,11 @@ def apply_dns(scopes,before,run):
         w.ensure_link(before,after)
     except BaseException:
         w.note('Local DNS verification failed. Removing the new rules.',tone='error')
-        ucg.execute([],'dns-off')
+        if resume:ucg.execute([],'lan-finish',['cancel',resume,active])
+        else:ucg.execute([],'dns-off')
         print('AdGuard is still installed. Check the upstream DNS servers on the dashboard, then choose Enable DNS for configured networks.')
         raise
+    if resume:ucg.execute([],'lan-finish',['keep',resume,active])
     w.note('Service and local rules passed all checks.',tone='green')
     print('Test port 53 from each selected LAN.')
     for entry in scopes:
@@ -108,46 +140,47 @@ def reenable(facts,run):
     paused=D/'lan-paused.json'
     if paused.is_symlink():
         raise ValueError('Invalid saved DNS selection.')
+    raw=None
+    rows=[]
     if paused.exists():
         if not paused.is_file() or paused.stat().st_size>16384:
             raise ValueError('Invalid saved DNS selection.')
-        rows=json.loads(paused.read_bytes())
+        raw=paused.read_bytes()
+        rows=json.loads(raw)
         w.validate_dns(rows)
-        for row in rows:
-            if (facts.addresses.get(row['addr'])!=[row['dev']] or
-                    facts.zones.get(row['dev'])!=row['zone']):
-                raise ValueError('A saved network changed. Check the gateway interfaces and zones.')
-        scopes=[r['addr']+'='+r['src'] for r in rows]
-        if 'target' in rows[0]:
-            if rows[0]['addr']!=(D/'address').read_text().strip():
-                raise ValueError('The shared DNS listener changed. Check the gateway address.')
-            scopes.insert(0,'--shared-listener')
-        w.note('Resume filtering for the last selected devices or networks.')
-    else:
-        scopes=initial_dns_scopes(facts)
-        if not scopes:
-            w.resume_menu()
-            return
+    scopes=initial_dns_scopes(facts,rows)
+    if not scopes:
+        w.resume_menu()
+        return
     ucg.execute([],'lan-preview',scopes)
     if w.actions('Enable',safe_default=True):
-        after=apply_dns(scopes,facts,run)
+        if (paused.is_symlink() or paused.exists()!=(raw is not None) or
+                (raw is not None and (paused.stat().st_size!=len(raw) or paused.read_bytes()!=raw))):
+            raise ValueError('The saved DNS selection changed. Reopen AdGuard Home.')
+        manager=D/'current/manage'
+        if raw and manager.is_file() and b'--resume-from=' in manager.read_bytes():
+            after=apply_dns(scopes,facts,run,resume=hashlib.sha256(raw).hexdigest())
+        else:
+            after=apply_dns(scopes,facts,run)
         w.show_dhcp([],scopes)
         if getattr(after,'ipv6_dns',False) is True:w.ipv6_summary([])
 
-def live_dns_entries(entries,facts,current=()):
+def live_dns_entries(entries,facts,active=()):
     """Keep installed scope limits, even when a temporary LAN disappears."""
     # Older managers can omit both inventories. Their normal live preflight
     # is still mandatory. A partial inventory is not proof of availability.
     if facts is None or (not facts.addresses and not facts.zones):return entries
     available={str(net) for net in w.eligible_lans(facts)}
-    live={e for e in entries if e.partition('=')[0] in available}
+    # An edit must first verify the original selection to support rollback.
+    for row in active:
+        if (row['addr'] not in available or facts.addresses.get(row['addr'])!=[row['dev']] or
+                facts.zones.get(row['dev'])!=row['zone']):
+            w.note('Check the saved gateway address, interface and firewall zone in UniFi.',tone='gold')
+            raise ValueError('A saved network changed or is unavailable. Restore it in UniFi before editing DNS.')
+    live=[e for e in entries if e.partition('=')[0] in available]
     if not live:
         raise ValueError('No configured DNS networks are available. Refresh the menu and check UniFi.')
-    # Never silently remove an applied rule when another network is selected.
-    # Keep it visible so the user can explicitly deselect it.
-    if any(e not in live for e in current):
-        w.note('A selected network is unavailable. Check UniFi before applying changes.',tone='gold')
-    return [e for e in entries if e in live or e in current]
+    return live
 
 
 def pick_dns_entries(entries,initial,facts):
@@ -160,31 +193,71 @@ def pick_dns_entries(entries,initial,facts):
     return w.dns_picker(labels,sources,ssh=[],initial=initial)
 
 
-def initial_dns_scopes(facts=None):
-    """Choose from configured sources if an older manager discarded the selection."""
+def configured_dns_entries(rows):
+    """List installed sources without widening a previously restricted client."""
     endpoints=[ucg.lan((D/'address').read_text().strip())]
     if (D/'extra-lans').exists():
         endpoints.extend(ucg.lan(line) for line in (D/'extra-lans').read_text().split())
     ucg.validate_lans(endpoints)
-    admitted=[]
-    if (D/'allowed-dns').exists():
-        admitted=[ip.IPv4Network(raw) for raw in (D/'allowed-dns').read_text().split()]
+    admitted=[a.network for a in endpoints]
+    limits=D/'allowed-dns'
+    if limits.is_symlink():raise ValueError('Invalid DNS source limits.')
+    if limits.exists():
+        admitted=[ip.IPv4Network(raw) for raw in limits.read_text().split()]
+        if not admitted:raise ValueError('Empty DNS source limits.')
+    saved={r['addr']:ip.IPv4Network(r['src']) for r in rows}
+    if not saved.keys() <= {str(a) for a in endpoints}:
+        raise ValueError('A saved DNS network is no longer configured.')
     scopes=[]
+    omitted=False
     for net in endpoints:
-        matches=[n for n in admitted if n.subnet_of(net.network)] if admitted else [net.network]
+        matches=[n for n in admitted if n.subnet_of(net.network)]
+        if str(net) in saved:
+            previous=saved[str(net)]
+            if not any(previous.subnet_of(n) for n in matches):
+                raise ValueError('A saved source is outside the configured DNS limits.')
+            matches=[previous]
         if not matches and net==endpoints[0]:continue
         if len(matches)!=1:
+            # A CLI installation may listen on more networks than it admits,
+            # or allow several clients on an unused interface. Do not invent
+            # a subnet for those entries or block a valid saved selection.
+            if saved:
+                omitted=True
+                continue
             raise ValueError('Multiple exceptions or a missing network source. Check the scopes with lan-preview.')
         scopes.append(str(net)+'='+ucg.source(str(matches[0]),net))
     if not scopes:raise ValueError('No configured DNS sources')
+    if omitted:w.note('Unused networks with no DNS source or several sources are hidden.',tone='muted')
+    return endpoints[0],scopes
+
+
+def initial_dns_scopes(facts=None,rows=()):
+    """Review the saved selection before checking the firewall on those LANs."""
+    primary,scopes=configured_dns_entries(rows)
+    shared=bool(rows and 'target' in rows[0])
+    if shared and rows[0]['addr']!=str(primary):
+        raise ValueError('The shared DNS listener changed. Check the gateway address.')
     review=len(scopes)>1
+    saved={r['addr']+'='+r['src'] for r in rows}
+    changed={r['addr'] for r in rows if facts.addresses.get(r['addr'])!=[r['dev']]
+             or facts.zones.get(r['dev'])!=r['zone']}
+    scopes=[e for e in scopes if e.partition('=')[0] not in changed]
+    if not scopes:raise ValueError('A saved network changed. Check the gateway interfaces and zones.')
     scopes=live_dns_entries(scopes,facts)
+    if not saved.issubset(scopes):
+        w.note('Some saved networks are unavailable or have changed. Check UniFi.',tone='gold')
     if review:
-        w.note('No previous selection saved. Choose which networks should use AdGuard.')
-        chosen=pick_dns_entries(scopes,[],facts)
+        w.heading('AdGuard Home','LOCAL DNS')
+        w.note('Choose which devices or networks should use AdGuard.')
+        chosen=pick_dns_entries(scopes,[i for i,e in enumerate(scopes) if e in saved],facts)
         if not chosen:return
         scopes=[scopes[i] for i in chosen]
-    if scopes[0].startswith(str(endpoints[0])+'='):scopes.insert(0,'--shared-listener')
+        w.next_page()
+    if shared and not scopes[0].startswith(str(primary)+'='):
+        raise ValueError('This older shared listener requires the management network.')
+    if shared or (not rows and scopes[0].startswith(str(primary)+'=')):
+        scopes.insert(0,'--shared-listener')
     return scopes
 
 def edit_dns(*,ipv6=False,facts=None):
@@ -192,20 +265,12 @@ def edit_dns(*,ipv6=False,facts=None):
     raw=(D/'lan.json').read_bytes()
     rows=json.loads(raw)
     w.validate_dns(rows)
-    primary=ucg.lan((D/'address').read_text().strip())
-    nets=[primary]
-    if (D/'extra-lans').exists():
-        nets.extend(ucg.lan(a) for a in (D/'extra-lans').read_text().split())
-    ucg.validate_lans(nets)
-    admitted=[str(a.network) for a in nets]
-    if (D/'allowed-dns').exists():
-        admitted=(D/'allowed-dns').read_text().split()
-    entries=[f'{a}={n}' for a in nets for n in admitted if ip.IPv4Network(n).subnet_of(a.network)]
+    primary,entries=configured_dns_entries(rows)
     current=[r['addr']+'='+r['src'] for r in rows]
     if not set(current)<=set(entries) or len({e.split('=')[0] for e in entries})!=len(entries):
         raise ValueError('Custom DNS sources detected. Check the original configuration.')
     w.heading('AdGuard Home','LOCAL DNS')
-    entries=live_dns_entries(entries,facts,current)
+    entries=live_dns_entries(entries,facts,rows)
     w.note('Choose which devices or networks use AdGuard on port 53.')
     if ipv6:w.note('Full networks include IPv6 where supported.',tone='muted')
     chosen=pick_dns_entries(entries,[entries.index(v) for v in current],facts)
@@ -229,7 +294,8 @@ def edit_dns(*,ipv6=False,facts=None):
     if bypass:w.detail('UniFi DNS',', '.join(bypass))
     w.note('Local DNS may briefly use UniFi. Dashboard access and DHCP stay unchanged.',tone='gold')
     if w.actions('Apply',safe_default=True):
-        ucg.execute([],'edit-dns',(hashlib.sha256(raw).hexdigest(),*scopes))
+        checked=confirmed_dns_scopes(facts,scopes)
+        ucg.execute([],'edit-dns',(hashlib.sha256(raw).hexdigest(),*checked))
         w.note('Local DNS networks updated.',tone='green')
         w.show_dhcp([],scopes)
         if ipv6:w.ipv6_summary([])

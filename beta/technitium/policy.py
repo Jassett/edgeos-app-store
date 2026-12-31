@@ -16,7 +16,7 @@ import time
 
 import lan
 
-VERSION = '0.1.0-beta.6'
+VERSION = '0.1.0-beta.7'
 STORE = Path('/data/ucg-fiber')
 ROOT = STORE / 'beta-technitium'
 PORT = 8053

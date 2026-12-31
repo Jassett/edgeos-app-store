@@ -92,6 +92,84 @@ class FirewallTests(unittest.TestCase):
         return ''.join(f'-A {chain} {rule}\n' for chain,rule in entries
                        if len(args)==1 or chain==args[1])
 
+    def test_auxiliary_host_requires_kernel_confirmation_on_each_snapshot(self):
+        owner={'ifname':'br0','linkinfo':{'info_kind':'bridge'},
+               'addr_info':[{'family':'inet','scope':'global','local':'10.93.0.1','prefixlen':24}]}
+        local={'family':'inet','scope':'global','local':'10.93.0.19','prefixlen':32}
+        sample={'ifname':'svc37','flags':['UP','NOARP'],'addr_info':[local],
+                'linkinfo':{'info_kind':'dummy'}}
+        virtual=dict(sample,flags=['UP','MULTICAST'],link='br0',linkinfo={'info_kind':'macvlan'})
+        # The same device name and IPv4 address can be reused by an actual LAN.
+        plain=dict(sample,linkinfo={'info_kind':'bridge'})
+        source='10.93.0.19/32'
+        raw=[['br0','10.93.0.1/24'],['svc37',source]]
+        for order in (raw,raw[::-1]):
+            for link in (sample,virtual):
+                with self.subTest(link=link,order=order),patch.object(lan,'command',side_effect=[
+                        json.dumps([owner,link]),json.dumps([plain,owner])]) as probe:
+                    received=lan.service_hosts(order)
+                    self.assertIn(['br0',source],received)
+                    self.assertIn(['svc37',source],order)
+                    lan.check_policy(self.rows[:1],1053,live=received)
+                    with self.assertRaisesRegex(ValueError,'client.*router address'):
+                        lan.check_policy([dict(self.rows[0],src=source)],1053,live=received)
+                    self.assertEqual(lan.service_hosts(order),order)
+                    self.assertEqual(probe.call_count,2)
+
+    def test_malformed_or_ambiguous_host_proof_keeps_the_overlap(self):
+        owner={'ifname':'br0','linkinfo':{'info_kind':'bridge'},
+               'addr_info':[{'family':'inet','scope':'global','local':'10.93.0.1','prefixlen':24}]}
+        ip={'family':'inet','scope':'global','local':'10.93.0.19','prefixlen':32}
+        link={'ifname':'aux','flags':['UP','NOARP'],'addr_info':[ip],'linkinfo':{'info_kind':'dummy'}}
+        raw=[['br0','10.93.0.1/24'],['aux','10.93.0.19/32']]
+        bad_links=[
+            dict(link,flags=[]),dict(link,flags=['NOARP']),dict(link,flags=['UP']),
+            dict(link,flags=['UP','NOARP','POINTOPOINT']),dict(link,master='br0'),
+            dict(link,addr_info=[ip,ip]),dict(link,addr_info=[dict(ip,peer='10.93.0.2')]),
+            dict(link,addr_info=[dict(ip,local='10.93.0.12')]),dict(link,addr_info=[dict(ip,prefixlen=27)]),
+            dict(link,linkinfo={'info_kind':'veth'}),dict(link,linkinfo={'info_kind':'bridge'}),
+            dict(link,linkinfo={'info_kind':'macvlan'},link='br2'),
+            dict(link,linkinfo={'info_kind':'macvlan'},link='br0',link_netnsid=3),
+            dict(link,linkinfo=None),dict(link,link='br0'),dict(link,ifname='br0')]
+        cases=[json.dumps([owner,other]) for other in bad_links]
+        cases += [json.dumps(a) for a in ([link,link,owner],[link],[link,dict(owner,addr_info=[])],
+                  [link,dict(owner,linkinfo={'info_kind':'vlan'})],None,[None],{},[{}])]
+        for value in [*cases,'[',RuntimeError('unsupported'),lan.sp.TimeoutExpired('ip',8)]:
+            with self.subTest(value=value),patch.object(lan,'command',side_effect=[value]):
+                unchanged=lan.service_hosts(raw)
+                self.assertEqual(unchanged,raw)
+                with self.assertRaisesRegex(ValueError,'overlaps.*aux /32.*br0'):
+                    lan.check_policy(self.rows[:1],1053,live=unchanged,apply=True)
+
+    def test_auxiliary_host_checks_detect_new_conflicts_during_reprovision(self):
+        def addr(ip,prefix):
+            return dict(local=ip,prefixlen=prefix,scope='global',family='inet')
+        gateway=addr('10.93.0.1',24)
+        host=addr('10.93.0.19',32)
+        second=addr('10.93.0.129',25)
+        owner=dict(ifname='br0',linkinfo={'info_kind':'bridge'},addr_info=[gateway])
+        service=dict(ifname='aux',flags=['UP','NOARP'],linkinfo={'info_kind':'dummy'},addr_info=[host])
+        live=[['br0','10.93.0.1/24'],['aux','10.93.0.19/32']]
+        for links in ([dict(owner,addr_info=[gateway,gateway])],[dict(owner,addr_info=[gateway,host])],
+                      [dict(owner,addr_info=[gateway,second])],[owner,dict(owner,ifname='br7',addr_info=[host])],
+                      [owner,dict(owner,ifname='br7',addr_info=[second])]):
+            with self.subTest(links=links),patch.object(lan,'command',return_value=json.dumps([service,*links])):
+                self.assertEqual(lan.service_hosts(live),live)
+        office=dict(owner,ifname='br7',addr_info=[addr('172.21.7.1',24)])
+        with patch.object(lan,'command',return_value=json.dumps([service,owner,office])):
+            self.assertIn(['br0',live[1][1]],lan.service_hosts(live))
+
+    def test_normal_lans_and_unrelated_hosts_do_not_need_a_kernel_probe(self):
+        host=['svc37','10.93.0.19/32']
+        bridge=['br0','10.93.0.1/24']
+        for live in ([],[bridge],[host],[bridge,['br0',host[1]]],[bridge,['svc37','10.73.1.1/32']],
+                     [bridge,host,['br0',host[1]]],[bridge,host,['aux',host[1]]],
+                     [bridge,host,['svc37','10.93.0.18/32']],[bridge,host,['br4','10.93.0.17/28']],
+                     [bridge,host,['br4','10.93.0.1/24']],[bridge,['svc37','10.93.0.1/32']]):
+            with self.subTest(live=live),patch.object(lan,'command') as cmd:
+                self.assertEqual(lan.service_hosts(live),live)
+                cmd.assert_not_called()
+
     def test_only_exact_local_interface_bindings_qualify_for_dns(self):
         for dev in ('br2','br20','br4094','lan-2','br_lan','eth0.41','bond0.30','a'*15):
             for zone in (INTERNAL,'UBIOS_CUSTOM123_LOCAL_USER','UBIOS_GUEST_LOCAL_USER'):
@@ -198,6 +276,106 @@ class FirewallTests(unittest.TestCase):
                                            '-p udp --dport 53 -j ACCEPT','-j DROP']]
         row=self.rows[0]
         self.assertEqual(lan.dns_access(row,lan.parse_row(row),1054,'udp',entries),6)
+
+    def test_device_guard_excluded_destination_preserves_the_original_filter(self):
+        prefix=['-j LOG']*3
+        selector='-m set --match-set UBIOS_guard src'
+        for network in ('224.0.0.0/4','10.93.0.1/32','10.93.0.0/16'):
+            guard=f'! -d {network} {selector} -m comment --comment "client policy" -j DROP'
+            self.policy[INTERNAL]=prefix+[guard,ALLOW]
+            with self.subTest(network=network):
+                lan.check_policy(self.rows,1054)
+                self.policy[INTERNAL]=prefix+[guard,'-p udp --dport 53 -j ACCEPT',
+                                              '-p tcp --dport 53 -j ACCEPT','-j DROP']
+                row=self.rows[0]
+                for position,proto in enumerate(lan.PROTOS,6):
+                    self.assertEqual(lan.dns_access(row,lan.parse_row(row),1054,proto),position)
+                self.policy[INTERNAL]=prefix+[guard]
+                with self.assertRaisesRegex(ValueError,'Missing direct'):
+                    lan.check_policy([row],1054)
+        with patch.object(lan,'set_type',return_value='hash:net'):
+            self.policy[INTERNAL]=['! -d 224.0.0.0/4 -m set --match-set clients src -j DROP',ALLOW]
+            lan.check_policy(self.rows,1054)
+
+    def test_client_guard_remains_effective_after_conditional_permits(self):
+        guard='! -d 224.0.0.0/4 -m set --match-set UBIOS_guard src -j DROP'
+        before=['-m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT',
+                '-p udp -m udp --sport 68 --dport 67 -j ACCEPT',
+                '-d 224.0.0.251/32 -p udp --dport 5353 -j ACCEPT']
+        self.policy[INTERNAL]=before+[guard,ALLOW]
+        lan.check_policy(self.rows,1054)
+        row=dict(self.rows[1],target='10.93.0.1')
+        with self.assertRaisesRegex(ValueError,'allowance.*rule 1'):
+            lan.dns_access(row,lan.parse_row(row),1054,'tcp',
+                           ['-d 10.93.0.1 -j ACCEPT'.split(),guard.split(),ALLOW.split()])
+        for earlier in ('-p tcp --dport 1054','-p udp -m multiport --dports 443,1054',
+                        '-m conntrack --ctstate DNAT','-m set --match-set unknown dst',
+                        '-p tcp ! --dport 53','-p udp --sport 68 --dport 1054'):
+            for block in (guard,'-m set --match-set UBIOS_guard src -j DROP'):
+                self.policy[INTERNAL]=[earlier+' -j ACCEPT',block,ALLOW]
+                with self.subTest(earlier=earlier,block=block),self.assertRaisesRegex(
+                        ValueError,'allowance.*br0.*rule 1') as error:
+                    lan.check_policy(self.rows,1054,apply=True)
+                self.assertNotIn('unknown',str(error.exception))
+
+    def test_unrelated_client_blocks_do_not_invalidate_earlier_permits(self):
+        guard='-m set --match-set UBIOS_guard src -j DROP'
+        earlier='-p udp -m udp --dport 1054 -j ACCEPT'
+        for extra in ('-p tcp','-i br4','-s 10.77.0.0/16','! -d 10.93.0.0/24'):
+            unrelated=extra+' '+guard
+            with self.subTest(match=extra):
+                self.policy[INTERNAL]=[earlier,unrelated,ALLOW]
+                lan.check_policy(self.rows[:1],1054)
+                # The earlier permit must still be checked when a later
+                # client block actually applies to these DNS requests.
+                self.policy[INTERNAL].insert(2,guard)
+                with self.assertRaisesRegex(ValueError,'allowance.*rule 1'):
+                    lan.check_policy(self.rows[:1],1054)
+
+    def test_shared_listener_checks_address_and_port_as_one_destination(self):
+        guard='-m set --match-set UBIOS_guard src -j DROP'.split()
+        a,b='10.93.1.1','10.93.0.1'
+        row=dict(self.rows[1],target=b)
+        for proto in lan.PROTOS:
+            for dest,ports,refuse in ((a,'1054',False),(b,'53',False),
+                                      (a,'53',False),(b,'1054',True),
+                                      (b,'53,1054',True),('10.93.0.0/16','53,1054',False)):
+                permit=f'-d {dest} -p {proto} -m multiport --dports {ports} -j ACCEPT'.split()
+                args=(row,lan.parse_row(row),1054,proto,[permit,guard,ALLOW.split()])
+                with self.subTest(proto=proto,dest=dest,ports=ports):
+                    if refuse:
+                        with self.assertRaisesRegex(ValueError,'allowance.*rule 1'):
+                            lan.dns_access(*args)
+                    else:
+                        self.assertEqual(lan.dns_access(*args),0)
+
+    def test_icmp_echo_exceptions_are_unrelated_to_tcp_and_udp(self):
+        guard='-m set --match-set UBIOS_guard src -j DROP'
+        for kind in ('8','8/0','0'):
+            for block in (guard,'! -d 224.0.0.0/4 '+guard):
+                self.policy[INTERNAL]=[f'-p icmp -m icmp --icmp-type {kind} -j ACCEPT',block,ALLOW]
+                lan.check_policy(self.rows[:1],1054)
+        for invalid in ('--icmp-type 8','-p udp --icmp-type 8','-p icmp --icmp-type 256'):
+            self.policy[INTERNAL]=[invalid+' -j ACCEPT',guard,ALLOW]
+            with self.assertRaisesRegex(ValueError,'allowance'):
+                lan.check_policy(self.rows[:1],1054)
+
+    def test_inverted_destination_never_excuses_a_changed_policy(self):
+        row=dict(self.rows[1],target='10.93.0.1')
+        selector='-m set --match-set UBIOS_guard src'
+        for net in ('10.93.0.0/24','10.93.1.1','fd40::/64','!','invalid'):
+            entries=[f'! -d {net} {selector} -j DROP'.split(),ALLOW.split()]
+            with self.subTest(net=net),self.assertRaisesRegex(ValueError,'inverted'):
+                lan.dns_access(row,lan.parse_row(row),1054,'udp',entries)
+        rule='! -d 224.0.0.0/4 '+selector
+        for guard in (rule+' -p udp --dport 53',rule+' -p tcp --dport 1054',
+                      rule+' -m conntrack --ctstate DNAT','! -d 224.0.0.0/4',
+                      rule.replace(' src',' dst'),rule.replace(' src',' src,dst'),
+                      rule.replace('UBIOS_guard','unverified'),
+                      rule.replace('! -d','! -s'),rule.replace('--match-set','! --match-set')):
+            self.policy[INTERNAL]=[guard+' -j DROP',ALLOW]
+            with self.subTest(guard=guard),self.assertRaisesRegex(ValueError,'inverted'):
+                lan.check_policy(self.rows,1054,apply=True)
 
     def test_guard_does_not_exempt_port_destination_or_ambiguous_policies(self):
         guard='-m set --match-set UBIOS_isolation src'

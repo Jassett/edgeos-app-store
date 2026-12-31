@@ -177,7 +177,8 @@ class DHCP(unittest.TestCase):
         labels=['10.30.0.0/23 · br2','172.21.9.32/27 · br20']
         networks=[lan.ip.IPv4Network(item.split()[0]) for item in labels]
         for name in ('DeviceGuard','DEVICE_GUARD','Device - Guard','device.guard',
-                     'Device Guard Network','Device_Guard_Quarantine','  Device Guard '):
+                     'Device Guard Network','Device_Guard_Quarantine','  Device Guard ',
+                     'Device Guard Quarantine Network','Device_Guard_Quarantined_Network'):
             records={str(n):[name,None] for n in networks}
             with self.subTest(name=name),patch.object(w,'read_dhcp',return_value=records), \
                     patch.object(w.selector,'network_picker') as picker,redirect_stdout(io.StringIO()):

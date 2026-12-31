@@ -30,6 +30,12 @@ class PublicGuide(unittest.TestCase):
         self.assertLess(text.index('## Quick start'),text.index('## Catalog'))
         self.assertNotIn('1,2',text)
 
+    def test_setup_describes_device_guard_defaults(self):
+        for guide in ('README.md','docs/installation.md'):
+            text=(ci.ROOT/guide).read_text(encoding='utf-8')
+            self.assertIn('except those marked **Device Guard**',text)
+            self.assertNotIn('all eligible networks',text.lower())
+
     def test_shortcut_and_fallback(self):
         for guide in ('README.md','docs/maintenance.md','docs/recovery.md'):
             with self.subTest(guide=guide):

@@ -323,6 +323,7 @@ python3(){
         source=(ucg.GATEWAY/'manage').read_text()
         script,separator,_=source.partition('\ncase "${1:-}" in\n    trial|exercise|')
         self.assertTrue(separator)
+        script=script.replace('/run/ucgf-ipv6.lock','"$D/test.lock"')
         script+=r'''
 D=$1
 C=$D/current
@@ -549,6 +550,55 @@ check_addresses "$D"
                        'lan_records(){ return 1; }'):
             with self.subTest(change=change):
                 self.check_script(setup+change+'\ncheck_addresses "$D"',False)
+
+    def test_ipv6_rebind_keeps_running_process_if_an_ipv4_listener_is_missing(self):
+        setup=r'''
+printf '%s\n' 172.24.0.1/24 >"$D/address"
+printf '%s' 172.24.1.1/24 >"$D/extra-lans"
+lan_records(){ echo "br0 172.24.0.1/24"; }
+multi_dns(){
+    case "$1" in
+        ipv6-settings) [[ $2 == check ]] || exit 82 ;;
+        ipv6-auto) echo '[{"dev":"br0"}]' ;;
+        *) exit 83 ;;
+    esac
+}
+flock(){ echo unexpected-lock >&2; exit 84; }
+'''
+        for action in ('edit','disable','resume','apply'):
+            with self.subTest(action=action):
+                result=self.check_script(setup+'echo previous >"$D/lan6.json"\nipv6_sync '+action+" '[{}]'",False)
+                self.assertIn('IP 172.24.1.1/24 does not match exactly one available LAN',result)
+                self.assertNotIn('unexpected-lock',result)
+        # A pause with no IPv6 listeners needs no restart or rebind.
+        self.check_script(setup+'ipv6_sync disable')
+
+    def test_initial_ipv6_skip_reports_verified_ipv4_after_missing_listener(self):
+        setup=r"""
+echo 172.24.0.1/24 >"$D/address"
+echo 172.24.1.1/24 >"$D/extra-lans"
+lan_records(){ echo "br0 172.24.0.1/24"; }
+multi_dns(){
+    case "$1" in
+        ipv6-settings) [[ $2 == check ]] || exit 82 ;;
+        ipv6-auto) echo '[{"dev":"br0"}]' ;;
+        *) exit 83 ;;
+    esac
+}
+flock(){ echo unexpected-lock >&2; exit 84; }
+check_local_dns(){ echo validated; [[ $healthy == yes ]]; }
+trap 'ipv6_abort initial' EXIT
+ipv6_sync initial
+"""
+        for healthy in ('yes','no'):
+            with self.subTest(healthy=healthy):
+                out=self.check_script('healthy='+healthy+'\n'+setup,healthy=='yes')
+                self.assertIn('Check the configured LAN addresses before retrying IPv6.',out)
+                self.assertIn('validated',out)
+                self.assertNotIn('unexpected-lock',out)
+                self.assertNotIn('ERROR:',out)
+                self.assertEqual('IPv4 is active. IPv6 could not be verified and stays with UniFi.' in out,
+                                 healthy=='yes')
 
     def test_grouped_integrity_checks_strict_and_independent(self):
         setup=r'''

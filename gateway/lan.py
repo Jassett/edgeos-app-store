@@ -21,6 +21,7 @@ PRIVATE = tuple(map(ip.ip_network, ['10.0.0.0/8','172.16.0.0/12','192.168.0.0/16
 ZONES = r'UBIOS_(?:LAN|GUEST|CUSTOM[0-9]+)_LOCAL_USER'
 PROTOS = ('udp','tcp')
 FULL_CHECK_SECONDS = 120
+CONFIRMED_LINKS = '--confirmed-links='
 
 def require(ok, message):
     if not ok:
@@ -114,8 +115,28 @@ def guard_selector(name,direction,same_address):
     return ''
 
 
-def safe_dns_deny(rule,proto,scope):
-    """Prove a deny is disjoint or still enforced for the same UniFi clients.
+def guarded_exception(rule,scope):
+    """Device Guard can exempt a destination prefix from a client block."""
+    # Check the whole match. Never allow a negated set, a port match or an
+    # unknown extension on the strength of the exception alone.
+    if (len(rule)!=10 or rule[:2]!=['!','-d'] or rule[3:6]!=['-m','set','--match-set']
+            or rule[7:]!=['src','-j','DROP']):
+        return None
+    _,source,original,target,_=scope
+    try:
+        exception=ip.ip_network(rule[2])
+    except ValueError:
+        return None
+    # A legacy shared listener can move the packet into or out of the
+    # exception. In either case leave DNS with UniFi.
+    if (exception.version!=source.version or (original in exception)!=(target in exception)
+            or guard_selector(rule[6],'src',original==target)!='client'):
+        return None
+    return 'unrelated' if original in exception else 'preserved'
+
+
+def dns_deny_effect(rule,proto,scope):
+    """Return 'unrelated', 'preserved' or None when safety cannot be established.
 
     A source set may change while the watcher is asleep. Never infer permission
     from today's members. The original filter must still see the same inputs
@@ -124,80 +145,107 @@ def safe_dns_deny(rule,proto,scope):
     # Common UniFi block list, also checked without a LAN scope by older callers.
     if (len(rule)==7 and rule[:3]==['-m','set','--match-set'] and
             client_set(rule[3]) and rule[4:]==['src','-j','DROP']):
-        return True
-    if not scope or '-j' not in rule or '!' in rule:
-        return False
-    dev,source,original,target,port=scope
+        return 'preserved'
+    if not scope or '-j' not in rule:
+        return None
+    if '!' in rule:
+        return guarded_exception(rule,scope)
     start=rule.index('-j')
     action=rule[start+1:]
     if action not in (['DROP'],['REJECT']) and not (
             len(action)==3 and action[:2]==['REJECT','--reject-with'] and
             re.fullmatch(r'[a-z0-9-]+',action[2])):
-        return False
-    fields=iter(rule[:start])
+        return None
+    return dns_match_effect(rule[:start],proto,scope)
+
+
+def dns_match_effect(match,proto,scope,*,permit=False):
+    """Prove that a client block stays effective or that an earlier allow cannot expand."""
+    dev,source,original,target,port=scope
+    fields=iter(match)
     seen=set()
     excluded=False
+    before=after=True
+    icmp=False
     try:
         for option in fields:
             value=next(fields)
             if option=='-m':
                 if value=='set':
-                    if next(fields)!='--match-set':return False
+                    if next(fields)!='--match-set':return None
                     kind=guard_selector(next(fields),next(fields),original==target)
-                    if not kind or kind in seen:return False
+                    if not kind or kind in seen:return None
                     seen.add(kind)
                     continue
                 if value=='mac':
-                    if 'client' in seen or next(fields)!='--mac-source':return False
-                    if not re.fullmatch(r'(?:[a-fA-F0-9]{2}:){5}[a-fA-F0-9]{2}',next(fields)):return False
+                    if 'client' in seen or next(fields)!='--mac-source':return None
+                    if not re.fullmatch(r'(?:[a-fA-F0-9]{2}:){5}[a-fA-F0-9]{2}',next(fields)):return None
                     seen.add('client')
                     continue
                 if value in ('state','conntrack'):
                     name='--state' if value=='state' else '--ctstate'
-                    if 'state' in seen or next(fields)!=name:return False
+                    if 'state' in seen or next(fields)!=name:return None
                     states=next(fields).split(',')
                     # In particular, SNAT and DNAT are translation-dependent.
                     if (len(states)!=len(set(states)) or
                             not set(states).issubset({'NEW','ESTABLISHED','RELATED','INVALID','UNTRACKED'})):
-                        return False
+                        return None
                     seen.add('state')
                     continue
-                if value not in ('tcp','udp','multiport','icmp','icmp6'):return False
+                if value not in ('tcp','udp','multiport','icmp','icmp6'):return None
                 continue
-            if option in seen:return False
+            if option in seen:return None
             seen.add(option)
             if option=='-i':
-                if not re.fullmatch(r'[A-Za-z0-9_.-]{1,15}\+?',value):return False
+                if not re.fullmatch(r'[A-Za-z0-9_.-]{1,15}\+?',value):return None
                 match=dev.startswith(value[:-1]) if value.endswith('+') else dev==value
                 excluded |= not match
             elif option in ('-s','-d'):
                 network=ip.ip_network(value)
-                if network.version!=source.version:return False
+                if network.version!=source.version:return None
                 if option=='-s':excluded |= not source.overlaps(network)
-                else:excluded |= original not in network and target not in network
+                else:
+                    before &= original in network
+                    after &= target in network
             elif option=='-p':
                 if value not in ('tcp','udp','6','17','icmp','ipv6-icmp','icmpv6','1','58','all','0'):
-                    return False
+                    return None
                 excluded |= value not in (proto,'6' if proto=='tcp' else '17','all','0')
+                icmp=value in ('icmp','1','icmpv6','ipv6-icmp','58')
+            elif option in ('--icmp-type','--icmpv6-type'):
+                if not icmp or not re.fullmatch(r'[0-9]{1,3}(?:/[0-9]{1,3})?',value):return None
+                if any(int(n)>255 for n in value.split('/')):return None
+            elif permit and option in ('--sport','--source-port'):
+                # The DHCP exception can restrict the unmodified source port.
+                if 'sport' in seen or not re.fullmatch(r'[0-9]{1,5}',value) or int(value)>65535:
+                    return None
+                seen.add('sport')
             elif option in ('--dport','--destination-port','--dports','--destination-ports'):
-                if 'ports' in seen:return False
+                if 'ports' in seen:return None
                 seen.add('ports')
                 parts=value.split(',') if option.endswith('s') else [value]
-                hit=False
+                native=translated=False
                 for item in parts:
-                    if not re.fullmatch(r'[0-9]{1,5}(?::[0-9]{1,5})?',item):return False
+                    if not re.fullmatch(r'[0-9]{1,5}(?::[0-9]{1,5})?',item):return None
                     low,_,high=item.partition(':')
                     lo,hi=int(low),int(high or low)
-                    if not 0<=lo<=hi<=65535:return False
-                    hit |= lo<=53<=hi or lo<=port<=hi
-                excluded |= not hit
+                    if not 0<=lo<=hi<=65535:return None
+                    native |= lo<=53<=hi
+                    translated |= lo<=port<=hi
+                before &= native
+                after &= translated
             else:
-                return False
+                return None
     except (ValueError, StopIteration):
-        return False
+        return None
+    # Each destination must match its own port. A shared listener can
+    # change both, so a cross-pair need not match either packet.
+    if excluded or not (before or after):return 'unrelated'
+    if permit:return None if after and not before else 'preserved'
     # Only source, ingress, protocol and ordinary connection state survive
     # translation unconditionally. Ports and destinations need disjoint proof.
-    return excluded or ('client' in seen and seen.isdisjoint(('-d','ports')))
+    if 'client' in seen and seen.isdisjoint(('-d','ports')):return 'preserved'
+    return None
 
 
 def policy_hint(rule):
@@ -226,6 +274,7 @@ def direct_dns_grant(rule,proto):
 def privilege(chain,proto,entries=None,*,scope=None):
     # Only a plain permit for DNS qualifies. Never jump ahead of a block.
     if entries is None:entries=rules('filter',chain)
+    permits=[]
     for i,r in enumerate(entries,1):
         if r==['-j','ACCEPT']:
             return 0
@@ -239,9 +288,21 @@ def privilege(chain,proto,entries=None,*,scope=None):
             if '!' not in r and '-p' in r and r[r.index('-p')+1:][:1]==[other]:
                 continue
             raise ValueError(f'Managed rule precedes the UniFi DNS allowance · {chain}')
-        if action in ('ACCEPT','LOG','NFLOG'):
+        if action=='ACCEPT':
+            permits.append((i,r))
             continue
-        if action in ('DROP','REJECT') and safe_dns_deny(r,proto,scope):
+        if action in ('LOG','NFLOG'):
+            continue
+        effect=dns_deny_effect(r,proto,scope) if action in ('DROP','REJECT') else None
+        if effect=='unrelated':continue
+        if effect=='preserved':
+            # A permit for the translated port ahead of a quarantine could
+            # let a blocked client reach the resolver. Check each permit once.
+            if scope and permits:
+                for pos,prior in permits:
+                    if prior[-2:]!=['-j','ACCEPT'] or not dns_match_effect(prior[:-2],proto,scope,permit=True):
+                        raise ValueError(f'Check the {proto.upper()} allowance before the client block for {scope[0]} · {chain} rule {pos} ({policy_hint(prior)})')
+                permits.clear()
             continue
         # A RETURN, a goto or a jump to an unknown chain may bypass the grant.
         dev=scope[0] if scope else chain
@@ -271,6 +332,71 @@ def parse_row(row):
             'Source outside the LAN or too broad')
     return a,n
 
+def service_hosts(live):
+    """Recognize an auxiliary address only with matching kernel link metadata."""
+    # Do not incur another process in the ordinary case. A /32 already on
+    # a LAN interface is checked directly by location_error.
+    if not any(raw.endswith('/32') for _,raw in live):return live
+    lans={dev for dev,raw in live if not raw.endswith('/32')}
+    if all(dev in lans for dev,_ in live):return live
+    from collections import Counter
+    records=lan_inventory(live)
+    counts=Counter(dev for dev,_,_ in records)
+    ip_counts=Counter(a.ip for _,_,a in records)
+    gateways=[(dev,a) for dev,_,a in records if a.network.prefixlen<=30]
+    candidates={}
+    for dev,_,host in records:
+        if dev in lans or counts[dev]!=1 or ip_counts[host.ip]!=1:continue
+        owners=[(d,a) for d,a in gateways if host.ip in a.network]
+        if len(owners)!=1:continue
+        parent,addr=owners[0]
+        if host.ip not in (addr.network.network_address,addr.network.broadcast_address):
+            candidates[dev]=(host.ip,parent,addr)
+    if not candidates:return live
+    try:
+        # Never trust a label or accept the host as a gateway. Recheck even
+        # on cache hits, since a link can be recreated with the same address.
+        links=json.loads(command('ip','-j','-d','-4','addr','show','scope','global'))
+        devices={r['ifname']:r for r in links}
+        if len(devices)!=len(links):return live
+        # A reprovision between reads can add a second LAN or address.
+        # Compare the complete relevant snapshot, including duplicates.
+        delta=Counter((d,a) for d,_,a in records)
+        delta.subtract((r['ifname'],ip.IPv4Interface((a['local'],a['prefixlen'])))
+                       for r in links for a in r['addr_info']
+                       if a['family']=='inet' and a['scope']=='global')
+        # Compare once per snapshot, then inspect only changed addresses
+        # once per affected bridge. Nothing survives into the next poll.
+        changes=[(d,a.network) for (d,a),count in delta.items() if count]
+        unstable=set()
+        if changes:
+            owners={(d,a.network) for _,d,a in candidates.values()}
+            unstable={d for d,net in owners if any(dev==d or n.overlaps(net) for dev,n in changes)}
+        aliases={}
+        for dev,(address,parent,addr) in candidates.items():
+            link=devices.get(dev,{})
+            owner=devices.get(parent,{})
+            if parent in unstable or owner.get('linkinfo',{}).get('info_kind')!='bridge':
+                continue
+            flags=link.get('flags',[])
+            data=link.get('addr_info',[])
+            if (not isinstance(flags,list) or not isinstance(data,list) or len(data)!=1
+                    or data[0].get('family')!='inet' or data[0].get('scope')!='global'
+                    or data[0].get('local')!=str(address) or data[0].get('prefixlen')!=32
+                    or 'peer' in data[0] or 'master' in link or 'link_netnsid' in link
+                    or 'POINTOPOINT' in flags or 'UP' not in flags):
+                continue
+            kind=link.get('linkinfo',{}).get('info_kind')
+            if ((kind=='dummy' and 'NOARP' in flags and 'link' not in link)
+                    or (kind=='macvlan' and link.get('link')==parent)):
+                aliases[dev]=parent
+        # Keep every host visible to the client-IP and duplicate checks.
+        # Only the LAN address may ever become a DNAT destination.
+        return [[aliases.get(d,d),a] for d,a in live]
+    except (OSError,ValueError,TypeError,KeyError,AttributeError,RuntimeError,sp.SubprocessError):
+        return live
+
+
 def available(*,manager=None):
     args=(str(manager or D/'current/manage'),'lan-records')
     try:
@@ -279,7 +405,7 @@ def available(*,manager=None):
         # Older ip tools may lack batch mode. Discard all partial output and
         # require a fresh, successful read of both routes and addresses.
         listing=command(*args)
-    return [line.split() for line in listing.splitlines() if line.strip()]
+    return service_hosts([line.split() for line in listing.splitlines() if line.strip()])
 
 def validate(rows):
     require(isinstance(rows,list) and 1<=len(rows)<=16,'Select one to sixteen networks')
@@ -310,7 +436,8 @@ def location_error(row,addr,source,inventory):
     for other,raw,item in inventory:
         if other!=dev:
             if addr.network.overlaps(item.network):
-                return 'The LAN overlaps another interface'
+                label=other if re.fullmatch(r'[A-Za-z0-9_.-]{1,15}',other) else 'unknown'
+                return f'The LAN overlaps another interface ({label} /{item.network.prefixlen})'
         elif raw==row['addr']:
             if found:return 'Duplicate gateway address'
             found=True
@@ -333,6 +460,10 @@ def validate_locations(rows,parsed,live):
         if error:raise ValueError(f"{error} · {row['dev']}")
 
 def plan(args):
+    expected=None
+    if args and args[0].startswith(CONFIRMED_LINKS):
+        expected=args[0][len(CONFIRMED_LINKS):]
+        args=args[1:]
     addresses=(D/'address').read_text().split()
     require(len(addresses)==1,'No unique management address')
     shared=bool(args and args[0]=='--shared-listener')
@@ -358,6 +489,9 @@ def plan(args):
         r['src']=str(n)
         rows.append(r)
     validate_locations(rows,validate(rows),present)
+    if expected is not None:
+        require(expected==','.join(r['dev']+':'+r['zone'] for r in rows),
+                'A selected network changed interface or zone. Reopen AdGuard Home.')
     return rows
 
 def actions(row,proto,port,parsed=None):
@@ -1094,7 +1228,7 @@ def ipv6_policy(row,entries,address,port):
         if 'DROP' in rule or 'REJECT' in rule:
             addr=ip.IPv6Interface(address)
             scope=(dev,addr.network,addr.ip,addr.ip,port)
-            if all(safe_dns_deny(rule,proto,scope) for proto in PROTOS):continue
+            if all(dns_deny_effect(rule,proto,scope) for proto in PROTOS):continue
         require('-j' in rule and rule[rule.index('-j')+1:][:1] in (['LOG'],['NFLOG']),
                 'Unsupported IPv6 policy')
     raise ValueError('Missing IPv6 DNS permission')

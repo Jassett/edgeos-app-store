@@ -80,13 +80,16 @@ class Native(unittest.TestCase):
             (base/'extra-lans').write_text(rows[1]['addr'])
             (base/'lan.json').write_bytes(raw)
             (base/'tsdns.json').write_text('unchanged')
+            state=facts()
+            state.addresses[rows[1]['addr']]=['br2']
+            state.zones['br2']=rows[1]['zone']
             for failure,message in [(None,'Local DNS networks updated'),
                                     (sp.CalledProcessError(1,['manage']),'Status and diagnostics'),
                                     (ValueError('Selection changed'),'Selection changed')]:
                 with self.subTest(message=message),contextlib.redirect_stdout(io.StringIO()) as out, \
                         patch('builtins.input',side_effect=['1','1']),patch.object(ucg,'execute',side_effect=failure) as cmd:
                     run=Mock()
-                    result=router.maintenance(run,facts(),'10.24.0.1',False)
+                    result=router.maintenance(run,state,'10.24.0.1',False)
                     self.assertEqual(result,'again')
                     with patch.object(router.w,'continue_menu',return_value=True):
                         self.assertTrue(router.w.return_to_catalog(result))
@@ -127,13 +130,198 @@ class Native(unittest.TestCase):
                 paused=Path(d)/'lan-paused.json'
                 paused.write_text(json.dumps(rows))
                 before,run=facts(),Mock()
-                with patch('builtins.input',side_effect=['','1']):
+                with patch('builtins.input',side_effect=['','','','1']):
                     router.reenable(before,run)
                     preview.assert_called_once_with([],'lan-preview',expected)
                     apply.assert_not_called()
                     router.reenable(before,run)
                     apply.assert_called_once_with(expected,before,run)
                 self.assertEqual(json.loads(paused.read_text()),rows)
+
+    def test_paused_picker_precedes_preview_and_keeps_per_device_limits(self):
+        primary=dict(addr='10.24.0.1/23',src='10.24.1.14/32',dev='br0',zone='UBIOS_LAN_LOCAL_USER')
+        guest='172.30.0.17/28'
+        with tempfile.TemporaryDirectory() as d,patch.object(router,'D',Path(d)), \
+                patch.object(router.w.selector,'network_picker') as picker, \
+                patch.object(ucg,'execute') as preview,patch.object(router,'apply_dns') as apply, \
+                patch.object(router.w,'show_dhcp'),patch.object(router.w,'actions',return_value=True):
+            root=Path(d)
+            (root/'address').write_text(primary['addr'])
+            (root/'extra-lans').write_text(guest)
+            saved=root/'lan-paused.json'
+            raw=json.dumps([primary])
+            saved.write_text(raw)
+            before,run=facts(),Mock()
+            picker.return_value=None
+            router.reenable(before,run)
+            self.assertEqual(picker.call_args.args[0],['10.24.1.14/32 · br0 · LAN','172.30.0.16/28 · br4 · GUEST'])
+            self.assertEqual(picker.call_args.kwargs['initial'],[0])
+            preview.assert_not_called()
+            apply.assert_not_called()
+            picker.return_value=[1]
+            scopes=[guest+'=172.30.0.16/28']
+            router.reenable(before,run)
+            preview.assert_called_once_with([],'lan-preview',scopes)
+            apply.assert_called_once_with(scopes,before,run)
+            self.assertEqual(saved.read_text(),raw)
+
+    def test_verified_resume_commits_only_after_local_checks(self):
+        primary=dict(addr='10.24.0.1/23',src='10.24.1.14/32',dev='br0',zone='UBIOS_LAN_LOCAL_USER')
+        guest=dict(addr='172.30.0.17/28',src='172.30.0.16/28',dev='br4',zone='UBIOS_GUEST_LOCAL_USER')
+        for outcome in ('keep','cancel','edited'):
+            with self.subTest(outcome=outcome),tempfile.TemporaryDirectory() as d, \
+                    patch.object(router,'D',Path(d)),patch.object(router.w,'actions',return_value=True), \
+                    patch.object(router.w,'dns_picker',return_value=[1]),patch.object(router.w,'show_dhcp') as dhcp, \
+                    patch.object(router,'probe'),patch.object(router.w,'check_domain') as upstream:
+                root=Path(d)
+                (root/'address').write_text(primary['addr'])
+                (root/'extra-lans').write_text(guest['addr'])
+                (root/'current').mkdir()
+                (root/'ports.conf').write_text('1053 13000 13443')
+                for path in ('manage','lan.py'):shutil.copyfile(ucg.GATEWAY/path,root/'current'/path)
+                (root/'lan-paused.json').write_text(json.dumps([primary]))
+                old=hashlib.sha256((root/'lan-paused.json').read_bytes()).hexdigest()
+                active=json.dumps([primary if outcome=='edited' else guest]).encode()
+                new=hashlib.sha256(active).hexdigest()
+                events=[]
+                def action(ssh,cmd,args):
+                    events.append((cmd,args))
+                    if cmd=='lan-on':(root/'lan.json').write_bytes(active)
+                with patch.object(ucg,'execute',side_effect=action):
+                    if outcome=='keep':router.reenable(facts(),lambda _:facts())
+                    elif outcome=='cancel':
+                        upstream.side_effect=TimeoutError
+                        with self.assertRaises(TimeoutError):router.reenable(facts(),lambda _:facts())
+                    else:
+                        with self.assertRaisesRegex(ValueError,'settings changed'):
+                            router.reenable(facts(),lambda _:facts())
+                    self.assertEqual(events[2],('lan-on',['--resume-from='+old,
+                        '--confirmed-links=br4:UBIOS_GUEST_LOCAL_USER',guest['addr']+'='+guest['src']]))
+                    if outcome=='edited':
+                        self.assertEqual(len(events),3)
+                        upstream.assert_not_called()
+                    else:
+                        self.assertEqual(events[-1],('lan-finish',[outcome,old,new]))
+                    self.assertEqual(dhcp.call_count,int(outcome=='keep'))
+
+    def test_editor_rejects_a_changed_active_network_before_confirmation(self):
+        rows=[dict(addr='10.24.0.1/23',src='10.24.0.0/23',dev='br0',zone='UBIOS_LAN_LOCAL_USER'),
+              dict(addr='172.30.0.17/28',src='172.30.0.16/28',dev='br4',zone='UBIOS_GUEST_LOCAL_USER')]
+        with tempfile.TemporaryDirectory() as folder,patch.object(router,'D',Path(folder)), \
+                patch.object(router.w,'dns_picker') as picker,patch.object(ucg,'execute') as execute:
+            root=Path(folder)
+            (root/'lan.json').write_text(json.dumps(rows))
+            (root/'address').write_text(rows[0]['addr'])
+            (root/'extra-lans').write_text(rows[1]['addr'])
+            state=facts()
+            state.zones['br4']='UBIOS_CUSTOM4_LOCAL_USER'
+            with self.assertRaisesRegex(ValueError,'changed'):router.edit_dns(facts=state)
+            state.addresses.pop(rows[1]['addr'])
+            with self.assertRaisesRegex(ValueError,'unavailable'):router.edit_dns(facts=state)
+            picker.assert_not_called()
+            execute.assert_not_called()
+            self.assertEqual(json.loads((root/'lan.json').read_text()),rows)
+
+    def test_paused_picker_never_adds_a_hidden_network_or_discards_an_invalid_selection(self):
+        primary=dict(addr='10.24.0.1/23',src='10.24.1.14/32',dev='br0',zone='UBIOS_LAN_LOCAL_USER')
+        with tempfile.TemporaryDirectory() as d,patch.object(router,'D',Path(d)), \
+                patch.object(router.w.selector,'network_picker',return_value=None) as picker, \
+                patch.object(ucg,'execute') as cmd:
+            root=Path(d)
+            (root/'address').write_text(primary['addr'])
+            (root/'extra-lans').write_text('172.30.0.17/28')
+            (root/'allowed-dns').write_text('10.24.1.14/32\n172.30.0.19/32')
+            saved=root/'lan-paused.json'
+            saved.write_text(json.dumps([primary]))
+            before=facts()
+            before.addresses['10.24.0.81/28']=['br9']
+            router.reenable(before,Mock())
+            self.assertEqual(picker.call_args.args[0],['172.30.0.19/32 · br4 · GUEST'])
+            self.assertEqual(picker.call_args.kwargs['initial'],[])
+            saved.write_text(json.dumps([dict(primary,src='10.24.0.0/23')]))
+            with self.assertRaises(ValueError):router.reenable(facts(),Mock())
+            picker.assert_called_once()
+            cmd.assert_not_called()
+
+    def test_unused_cli_listeners_cannot_prevent_resuming_one_saved_client(self):
+        primary=dict(addr='10.24.0.1/23',src='10.24.1.14/32',dev='br0',zone='UBIOS_LAN_LOCAL_USER')
+        guest=dict(addr='172.30.0.17/28',src='172.30.0.19/32',dev='br4',zone='UBIOS_GUEST_LOCAL_USER')
+        cases=[(primary,[]),(primary,[guest['src'],'172.30.0.20/32']),
+               (guest,[primary['src'],'10.24.1.15/32'])]
+        for selected,extra in cases:
+            with self.subTest(extra=extra),tempfile.TemporaryDirectory() as d,patch.object(router,'D',Path(d)), \
+                    patch.object(router.w.selector,'network_picker') as picker,patch.object(ucg,'execute') as preview, \
+                    patch.object(router.w,'actions',return_value=True),patch.object(router.w,'show_dhcp'), \
+                    patch.object(router,'apply_dns') as apply:
+                root=Path(d)
+                (root/'address').write_text(primary['addr'])
+                (root/'extra-lans').write_text(guest['addr'])
+                (root/'allowed-dns').write_text('\n'.join([selected['src'],*extra]))
+                saved=root/'lan-paused.json'
+                saved.write_text(json.dumps([selected]))
+                expected=[selected['addr']+'='+selected['src']]
+                before,run=facts(),Mock()
+                router.reenable(before,run)
+                picker.assert_not_called()
+                preview.assert_called_once_with([],'lan-preview',expected)
+                apply.assert_called_once_with(expected,before,run)
+                self.assertEqual(json.loads(saved.read_text()),[selected])
+                (root/'allowed-dns').write_text('10.24.1.77/32')
+                with self.assertRaisesRegex(ValueError,'outside the configured DNS limits'):
+                    router.reenable(before,run)
+                self.assertEqual(apply.call_count,1)
+
+    def test_paused_shared_listener_still_requires_the_management_address(self):
+        row=dict(addr='10.24.0.1/23',src='10.24.0.0/23',dev='br0',
+                 zone='UBIOS_LAN_LOCAL_USER',target='10.24.0.1')
+        with tempfile.TemporaryDirectory() as d,patch.object(router,'D',Path(d)), \
+                patch.object(router.w.selector,'network_picker',return_value=[1]), \
+                patch.object(ucg,'execute') as cmd:
+            (Path(d)/'address').write_text(row['addr'])
+            (Path(d)/'extra-lans').write_text('172.30.0.17/28')
+            (Path(d)/'lan-paused.json').write_text(json.dumps([row]))
+            with self.assertRaisesRegex(ValueError,'management network'):router.reenable(facts(),Mock())
+            cmd.assert_not_called()
+
+    def test_external_change_during_confirmation_leaves_filtering_paused(self):
+        row=dict(addr='10.24.0.1/23',src='10.24.1.14/32',dev='br0',zone='UBIOS_LAN_LOCAL_USER')
+        with tempfile.TemporaryDirectory() as d,patch.object(router,'D',Path(d)), \
+                patch.object(router,'apply_dns') as apply,patch.object(ucg,'execute') as cmd:
+            root=Path(d)
+            (root/'address').write_text(row['addr'])
+            saved=root/'lan-paused.json'
+            replacement=json.dumps([dict(row,src='10.24.1.15/32')])
+            def confirm(*args,**kwargs):
+                saved.write_text(replacement)
+                return True
+            for present in (False,True):
+                if present:saved.write_text(json.dumps([row]))
+                with patch.object(router.w,'actions',side_effect=confirm), \
+                        self.assertRaisesRegex(ValueError,'selection changed'):
+                    router.reenable(facts(),Mock())
+                self.assertEqual(saved.read_text(),replacement)
+            self.assertEqual([x.args[1] for x in cmd.call_args_list],['lan-preview','lan-preview'])
+            apply.assert_not_called()
+
+    def test_resume_rejects_empty_redirected_or_missing_scope_inventories(self):
+        row=dict(addr='10.24.0.1/23',src='10.24.0.0/23',dev='br0',zone='UBIOS_LAN_LOCAL_USER')
+        with tempfile.TemporaryDirectory() as d,patch.object(router,'D',Path(d)), \
+                patch.object(ucg,'execute') as cmd:
+            root=Path(d)
+            (root/'address').write_text(row['addr'])
+            (root/'lan-paused.json').write_text(json.dumps([row]))
+            limits=root/'allowed-dns'
+            limits.write_text('')
+            with self.assertRaisesRegex(ValueError,'Empty DNS'):router.reenable(facts(),Mock())
+            limits.unlink()
+            limits.symlink_to(root/'other')
+            with self.assertRaisesRegex(ValueError,'Invalid DNS'):router.reenable(facts(),Mock())
+            limits.unlink()
+            current=facts()
+            current.addresses.clear()
+            current.zones.clear()
+            with self.assertRaisesRegex(ValueError,'network changed'):router.reenable(current,Mock())
+            cmd.assert_not_called()
 
     def test_invalid_saved_selection_never_falls_back_to_all(self):
         with tempfile.TemporaryDirectory() as d,patch.object(router,'D',Path(d)),patch.object(ucg,'execute') as cmd:

@@ -523,6 +523,17 @@ class IPv6Policy(unittest.TestCase):
             with self.subTest(condition=condition):self.assertEqual(self.cli('auto'),[])
         self.assertFalse(self.fw.changes)
 
+    def test_inverted_ipv6_destination_only_qualifies_with_an_unchanged_source_block(self):
+        rules=self.fw.rules['filter'][LAN]
+        guard='! -d ff00::/8 -m set --match-set UBIOS_guard src'
+        rules.insert(0,(guard+' -j DROP').split())
+        self.assertEqual(self.cli('auto'),[record()])
+        for invalid in (guard.replace('ff00::/8','224.0.0.0/4'),guard.replace(' src',' dst'),
+                        guard+' -p udp --dport 53',guard+' -p tcp --dport 1053'):
+            rules[0]=(invalid+' -j DROP').split()
+            with self.subTest(rule=invalid):self.assertEqual(self.cli('auto'),[])
+        self.assertFalse(self.fw.changes)
+
     def test_typed_ipv6_quarantine_always_requires_verified_metadata(self):
         guard='-m set --match-set managed_clients src -m conntrack --ctstate NEW -j DROP'
         self.fw.rules['filter'][LAN].insert(0,guard.split())
