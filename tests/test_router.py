@@ -846,6 +846,44 @@ class ScreenOutput(unittest.TestCase):
         self.assertIn(('UniFi','Cloud checks passed','green'),summary)
         self.assertIn(('Review','HTTPS certificate expires in less than 30 days','gold'),summary)
 
+    def test_interrupted_check_does_not_blame_unchecked_apps_or_cloud(self):
+        header=('UniFi Gateway 1.8.16 · arm64 · AdGuard Home v0.107.70 · Tailscale 1.98.0'
+                ' · NetBird 0.60.0 · Local stopliga 0.1.1 · Local movistar 0.1.0')
+        units={'adguard':'AdGuard','tailscale':'Tailscale','app-stopliga':'StopLiga',
+               'app-netbird':'NetBird','app-movistar':'Movistar'}
+        for service,label in units.items():
+            unit='ucgf-'+service+'.service'
+            for error,reason in (
+                    (f'Startup check prevented {unit} from starting. Check the version and unit log.','Startup check failed'),
+                    (f'Check failed (both) · {unit} inactive. Check journalctl.','Service inactive')):
+                with self.subTest(service=service,reason=reason):
+                    lines=[header]+[f'ucgf-{name}.service active / enabled' for name in units]+[error]
+                    summary=router.w.status_summary('\n'.join(lines),failed=True)
+                    self.assertEqual(summary,[(label,reason,'error'),('Checks','Incomplete. Open Details.','error')])
+                    self.assertIn(error,self.render(lines))
+
+    def test_concurrent_failed_probes_keep_the_specific_causes(self):
+        lines=['UniFi Gateway 1.8.16 · arm64 · AdGuard Home v0.107.70 · Tailscale 1.98.0',
+               'ucgf-adguard.service active / enabled','ucgf-tailscale.service active / enabled',
+               'Check failed (both) · Tailscale unavailable · AdGuard DNS blocking failed over UDP'
+               ' · ucgf-tailscale.service inactive · ucgf-app-stopliga.service inactive. Check journalctl.']
+        summary=router.w.status_summary('\n'.join(lines),failed=True)
+        self.assertIn(('AdGuard','Check DNS protection and dns-healthcheck.test','error'),summary)
+        self.assertIn(('Tailscale','Service inactive','error'),summary)
+        self.assertIn(('StopLiga','Service inactive','error'),summary)
+        self.assertEqual(len(summary),4)
+        single=router.w.status_summary('Check failed (both) · Tailscale Starting. Check journalctl.',failed=True)
+        self.assertIn(('Tailscale','Check connection','gold'),single)
+
+    def test_evidence_after_a_service_check_survives_a_later_failure(self):
+        lines=['· Tailscale · Running','· AdGuard Home · DNS blocking verified over UDP and TCP · private dashboard HTTP 401',
+               'ucgf-dns.service active / enabled','· DNS rules verified on all selected networks',
+               'StopLiga · No active blocks · policy off · 10:11:12','UCG_LINK=yes yes unknown unknown']
+        summary=router.w.status_summary('\n'.join(lines),failed=True)
+        for label in ('AdGuard','Tailscale','StopLiga','UniFi'):
+            self.assertTrue(any(name==label and tone=='green' for name,_,tone in summary))
+        self.assertIn(('Checks','Incomplete. Open Details.','error'),summary)
+
     def test_status_uses_the_latest_tailscale_observation(self):
         from gateway import ts_options as ts
         from test_options import prefs

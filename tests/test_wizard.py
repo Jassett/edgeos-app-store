@@ -320,9 +320,19 @@ class DNSPolicy(unittest.TestCase):
         self.assertEqual(allow[2][allow[2].index('--ctorigdstport')+1],'53')
         self.assertIn('172.21.9.33/32',allow[2])
         self.assertIn('172.21.9.33:1054',redirect[2])
-        with patch.object(dns,'exists',return_value=False),patch.object(dns,'ipt') as ipt:
+        # A real empty table still lists the policy of each built-in chain.
+        with patch.object(dns,'ipt',return_value='-P PREROUTING ACCEPT\n-P OUTPUT ACCEPT\n-P POSTROUTING ACCEPT\n') as ipt:
             dns.ensure(redirect)
+            self.assertEqual(ipt.call_args_list[0],call('nat','-S'))
             self.assertEqual(ipt.call_args.args[:3],('nat','-A','PREROUTING'))
+
+    def test_unreadable_firewall_inventory_never_authorizes_a_new_rule(self):
+        _,redirect=dns.actions(self.entry,'udp',1054)
+        for output in ('',' \t\n'):
+            with self.subTest(output=output),patch.object(dns,'ipt',return_value=output) as ipt:
+                with self.assertRaisesRegex(ValueError,'Empty firewall listing'):
+                    dns.ensure(redirect)
+                ipt.assert_called_once_with('nat','-S')
 
     def test_default_block_before_dns(self):
         deny='-m set --match-set UBIOS_blocked_clients_abc src -j DROP'.split()

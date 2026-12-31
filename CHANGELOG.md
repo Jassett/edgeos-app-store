@@ -11,7 +11,7 @@
 - Detect a missing StopLiga policy record before reporting routing as off. Reduce memory use when replacing large destination lists.
 - Show NetBird as reconnecting while its signal channel is coming up. Keep the sign-in check independent of the status display.
 - Support a separate Technitium beta that refreshes affected UDP sessions after a DNS rule is repaired.
-- Show which checks failed when the AdGuard dashboard is unavailable, the Tailscale response is incomplete or a remote operation is interrupted.
+- Name the service that interrupted a check. Keep unrelated apps and Site Manager out of the warning. Distinguish an unavailable dashboard, an incomplete Tailscale response and an interrupted remote operation.
 
 ## [1.8.16](https://github.com/jcastro/unifi-app-store/releases/tag/v1.8.16) · 2026-12-31
 

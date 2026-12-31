@@ -1177,7 +1177,7 @@ def ts_summary(info, *, proposal=False, unconfirmed=False):
 def status_line(line):
     """Only colour recognised states. Never infer success from an unknown message."""
     tone='plain'
-    if re.fullmatch(r'ucgf-\S+ failed / \S+',line):
+    if line.startswith(('Check failed (','Startup check prevented ')) or re.fullmatch(r'ucgf-\S+ failed / \S+',line):
         tone='error'
     elif ('unconfirmed' in line or line.startswith(('Warning · ', '· Check ', '· Last recovery failed', '· This alert predates ',
             '· HTTPS certificate expires ',
@@ -1266,6 +1266,19 @@ def earlier_alert(report,components):
                 '. Reopen Status in 5 min. If unchanged, see Details.')
 
 
+def failed_services(lines):
+    """Read final service failures, which can differ from the initial inventory."""
+    failures={}
+    for line in lines:
+        if line.startswith('Check failed ('):
+            for key in re.findall(r' · ucgf-([a-z0-9_-]+)\.service inactive(?= · |\.|$)',line):
+                failures[key]='Service inactive'
+        elif line.startswith('Startup check prevented '):
+            hit=re.match(r'Startup check prevented ucgf-([a-z0-9_-]+)\.service from starting\.',line)
+            if hit:failures[hit[1]]='Startup check failed'
+    return failures
+
+
 def status_summary(output, *, failed=False):
     """Summarize only explicit evidence in the installed manager's report."""
     lines=output.splitlines()
@@ -1280,30 +1293,32 @@ def status_summary(output, *, failed=False):
     for line in lines:
         hit=re.fullmatch(r'ucgf-(\S+)\.service (\S+) / (\S+)',line)
         if hit:services[hit[1]]=(hit[2],hit[3])
-    versions=after('UniFi Gateway ')
-    panel_error=''
+    # show() prints the installed versions and unit inventory before check().
+    # When a check stops early, neither is evidence of unrelated app failures.
+    versions='' if failed else after('UniFi Gateway ')
+    listed={} if failed else services
+    aborted=failed_services(lines) if failed else {}
     if failed:
         if 'ERROR: HTTPS certificate expired' in report:
-            panel_error='HTTPS dashboard certificate expired'
+            aborted['adguard']='HTTPS dashboard certificate expired'
         elif report.intersection(('ERROR: HTTPS dashboard failed to start','HTTPS dashboard failed to start')):
-            panel_error='HTTPS dashboard failed to start'
-        if panel_error:
-            add('AdGuard',panel_error,'error')
-            # The panel can stop Status before any app or cloud checks.
-            # Keep actual observations without inferring faults from the installed list.
-            versions=''
+            aborted['adguard']='HTTPS dashboard failed to start'
+        for key,reason in aborted.items():
+            app=key.removeprefix('app-')
+            label={'adguard':'AdGuard','movistar':'Movistar'}.get(app,REGISTRY.labels.get(app))
+            if label:add(label,reason,'error')
         add('Checks','Incomplete. Open Details.','error')
-    if 'adguard' in services or 'AdGuard Home v' in versions or after('· AdGuard Home · '):
+    if any(' · AdGuard DNS blocking failed over ' in line for line in lines):
+        add('AdGuard','Check DNS protection and dns-healthcheck.test','error')
+    elif any(' · AdGuard dashboard HTTP ' in line for line in lines):
+        add('AdGuard','Check dashboard access','error')
+    elif 'adguard' not in aborted and ('adguard' in listed or 'AdGuard Home v' in versions or after('· AdGuard Home · ')):
         dns=services.get('dns')
         rules=('· DNS rules verified on all selected networks' in report or
                '· DNS redirection verified for TCP and UDP' in report)
         ready='· AdGuard Home · DNS blocking verified over UDP and TCP · private dashboard HTTP 401' in report
-        if any(' · AdGuard DNS blocking failed over ' in line for line in lines):
-            add('AdGuard','Check DNS protection and dns-healthcheck.test','error')
-        elif any(' · AdGuard dashboard HTTP ' in line for line in lines):
-            add('AdGuard','Check dashboard access','error')
-        elif not ready or services.get('adguard',('active',))[0]!='active':
-            if not panel_error:add('AdGuard','Check DNS and dashboard','error')
+        if not ready or services.get('adguard',('active',))[0]!='active':
+            add('AdGuard','Check DNS and dashboard','error')
         elif rules and dns==('active','enabled'):
             if '· IPv6 DNS · Check the route back to LAN clients.' in report:
                 add('AdGuard','IPv4 active · Check IPv6 routes','gold')
@@ -1317,7 +1332,10 @@ def status_summary(output, *, failed=False):
             add('AdGuard','On · LAN filtering off','gold')
         else:add('AdGuard','LAN filtering unconfirmed','gold')
     node=after('· Tailscale · ')
-    if node or 'tailscale' in services or 'Tailscale ' in versions:
+    ts_error=failed and any(line.startswith('Check failed (') and ' · Tailscale ' in line for line in lines)
+    if ts_error and 'tailscale' not in aborted:
+        add('Tailscale','Check connection','gold')
+    elif 'tailscale' not in aborted and (node or 'tailscale' in listed or 'Tailscale ' in versions):
         _,info,unconfirmed=reported_tailscale(lines)
         if node and info:node=info['state']
         states={'Running':'Connected','NeedsLogin':'Not linked','NeedsMachineAuth':'Awaiting approval',
@@ -1327,7 +1345,7 @@ def status_summary(output, *, failed=False):
         else:add('Tailscale',states.get(node,'Check connection'),'green' if node=='Running' else 'gold')
         if node and info and not info['protected']:add('Tailscale','Review external settings','gold')
     policy=after('StopLiga · ')
-    if policy or 'Local stopliga ' in versions or 'app-stopliga' in services:
+    if policy or 'Local stopliga ' in versions or 'app-stopliga' in listed:
         known=re.fullmatch(r'(No active blocks|No matching destinations) · policy off · [0-9:]{8}',policy)
         active=re.fullmatch(r'(\d+ destinations?) · VPN policy active · [0-9:]{8}',policy)
         if services.get('app-stopliga',('active',))[0]!='active':
@@ -1337,7 +1355,7 @@ def status_summary(output, *, failed=False):
         elif policy in ('Not configured','Waiting for first check'):add('StopLiga',policy,'muted')
         else:add('StopLiga','Check VPN policy','gold')
     nb=after('NetBird · ')
-    if nb or 'NetBird ' in versions or 'app-netbird' in services:
+    if nb or 'NetBird ' in versions or 'app-netbird' in listed:
         if services.get('app-netbird',('active',))[0]!='active':add('NetBird','Check service','error')
         elif nb in ('Paused','Not linked'):add('NetBird',nb,'muted')
         elif nb=='Connected':add('NetBird',nb,'green')
