@@ -519,6 +519,49 @@ class Native(unittest.TestCase):
                     router.w.maintenance([], go, facts(), '10.24.0.1')
                 go.assert_not_called()
 
+    def test_repair_keeps_automatic_check_history_separate_from_live_connectivity(self):
+        w=router.w
+        enabled='· Offline recovery · enabled\n'
+        failed='· Last recovery failed. Check the recovery service journal.\n'
+        for output,expected in ((enabled+failed,'may predate Repair'),(enabled+'· Check recovery · Tailscale HTTPS','may predate Repair'),
+                                ('· Check offline recovery · use Repair\n'+failed,'ucgf-recovery.timer'),
+                                ('','No status data'),(enabled+'· Offline recovery · services checked','')):
+            with self.subTest(output=output),w.navigation(),contextlib.redirect_stdout(io.StringIO()) as out, \
+                    patch.object(w,'maintenance_choice',return_value=('Repair','repair','REPAIR')), \
+                    patch.object(w,'actions',return_value=True),patch.object(sp,'run',return_value=sp.CompletedProcess([],0,output.encode())):
+                w._position.get().action='repair'
+                def run(cmd):
+                    if cmd=='status':return w.wizard_status([])
+                    if cmd=='doctor':return facts()
+                    self.assertEqual(cmd,'repair')
+                w.maintenance([],run,facts(),'10.24.0.1')
+                text=' '.join(out.getvalue().split())
+                self.assertIn('TCP 8883',text)
+                self.assertNotIn('repaired',text.lower())
+                if expected:self.assertGreater(text.index(expected),text.index('TCP 8883'))
+                else:self.assertNotIn('may predate',text)
+                if failed in output:self.assertIn('Last recovery failed',text)
+
+    def test_repair_failures_do_not_repeat_repair_or_hide_connection_errors(self):
+        w=router.w
+        for step in ('repair','status'):
+            for error in (sp.CalledProcessError(1,['private-fixture']),sp.TimeoutExpired(['private-fixture'],3),
+                          OSError('private-fixture'),sp.CalledProcessError(255,['ssh']),KeyboardInterrupt(),EOFError()):
+                called=[]
+                def run(cmd):
+                    called.append(cmd)
+                    if cmd==step:raise error
+                with self.subTest(step=step,error=type(error)),contextlib.redirect_stdout(io.StringIO()) as out, \
+                        patch.object(w,'maintenance_choice',return_value=('Repair','repair','REPAIR')), \
+                        patch.object(w,'actions',return_value=True):
+                    if isinstance(error,(KeyboardInterrupt,EOFError)) or getattr(error,'returncode',0)==255:
+                        with self.assertRaises(type(error)):w.maintenance(['ssh'],run,facts(),'10.24.0.1')
+                    else:
+                        w.maintenance(['ssh'],run,facts(),'10.24.0.1')
+                        self.assertIn('Repair not confirmed' if step=='repair' else 'Could not verify services',out.getvalue())
+                        self.assertNotIn('private-fixture',out.getvalue())
+                    self.assertEqual(called,['repair'] if step=='repair' else ['repair','status'])
+
     def test_automatic_link_validation(self):
         url='https://release-assets.githubusercontent.com/asset?exp=1&sig=a%2Bb'
         line=command.command(url,'a'*64)

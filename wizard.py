@@ -1166,11 +1166,14 @@ def status_summary(output, *, failed=False):
     elif '· Automatic updates off · store and all apps' in report:add('Updates','Manual','muted')
     elif after('· Updates every 24 hours · '):add('Updates','Check schedule','gold')
     last=after('· Check recovery · ')
+    names={'startup timer':'startup timer','Tailscale':'Tailscale','AdGuard':'AdGuard','DNS':'DNS',
+           'HTTPS':'HTTPS dashboard','updates':'updates','stopliga':'StopLiga','netbird':'NetBird','movistar':'Movistar'}
+    components=last.split()
+    if components[:2]==['startup','timer']:components[:2]=['startup timer']
     if after('· Check offline recovery'):
-        add('Recovery','Run Repair','gold')
-    elif last in ('Tailscale','AdGuard','DNS','HTTPS','updates','startup timer','stopliga','netbird','movistar'):
-        component={'stopliga':'StopLiga','netbird':'NetBird','movistar':'Movistar'}.get(last,last)
-        add('Recovery','Last check · Review '+component,'gold')
+        add('Recovery','Service or timer unconfirmed · Run Repair','gold')
+    elif components and len(set(components))==len(components) and all(key in names for key in components):
+        add('Recovery','Last check · Review '+', '.join(names[key] for key in components),'gold')
     elif after('· Last recovery failed'):
         add('Recovery','Last check failed · See Details','gold')
     elif last:
@@ -1256,6 +1259,18 @@ def status_browser(output, *, failed=False):
                 return
 
 
+def repair_notice(output):
+    """Repair verifies live services separately from the scheduled recovery check."""
+    lines=output.splitlines()
+    if not output.strip():
+        return 'No status data after Repair. Open Status and diagnostics to verify services.'
+    if any(line.startswith('· Check offline recovery') for line in lines):
+        return 'Automatic recovery is still unconfirmed. Check ucgf-recovery.service and ucgf-recovery.timer.'
+    if ('· Offline recovery · enabled' in lines and
+            any(line.startswith(('· Last recovery failed','· Check recovery · ')) for line in lines)):
+        return 'The last automatic check may predate Repair. Reopen Status and diagnostics after the next five-minute check.'
+
+
 def wizard_status(ssh, *, preparing=False):
     print(ink('  Checking installed services…','accent'),flush=True)
     position=_position.get()
@@ -1284,7 +1299,11 @@ def wizard_status(ssh, *, preparing=False):
                 used=0
             print(line)
             used+=count
-    ucg.execute(ssh,'status',status_view=render)
+    def show(output):
+        render(output)
+        if not preparing and position and position.action=='repair':
+            return repair_notice(output)
+    return ucg.execute(ssh,'status',status_view=show)
 
 
 MACHINES='https://login.tailscale.com/admin/machines'
@@ -3530,6 +3549,22 @@ def maintenance(ssh,run,facts,host,offline=False,dns_setup=None,*,terminal=None)
         if not actions('Roll back' if act=='rollback' else word.title(),safe_default=act!='update',danger=act=='uninstall'):
             resume_menu()
             return
+    if act=='repair':
+        checking=False
+        try:
+            run('repair')
+            checking=True
+            notice=run('status')
+        except (OSError,sp.SubprocessError) as exc:
+            if isinstance(exc,sp.CalledProcessError) and exc.returncode==255:raise
+            if checking:
+                return note('Could not verify services after Repair. Open Status and diagnostics.',tone='error')
+            if facts.saved_only:
+                return note('Restore not confirmed. Reopen the menu to check the saved installation.',tone='error')
+            return note('Repair not confirmed. Open Status and diagnostics before retrying.',tone='error')
+        ensure_link(facts,run('doctor'))
+        if notice:note(notice,tone='gold')
+        return
     if act=='update' and facts.legacy_filter:
         try:
             run('update','--retire-legacy-filter')

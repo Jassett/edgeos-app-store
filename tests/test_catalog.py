@@ -809,8 +809,14 @@ print('COMPLETE')
                 ([enabled,failed],'Last check failed · See Details','gold'),
                 ([enabled,failed,'· Check recovery · Tailscale'],'Last check · Review Tailscale','gold'),
                 ([enabled,'· Check recovery · stopliga'],'Last check · Review StopLiga','gold'),
-                ([enabled,warning],'Check services · See Details','gold'),
-                ([repair,ready],'Run Repair','gold'),([repair,failed],'Run Repair','gold')):
+                ([enabled,warning],'Last check · Review AdGuard, DNS','gold'),
+                ([enabled,failed,'· Check recovery · Tailscale HTTPS'],
+                 'Last check · Review Tailscale, HTTPS dashboard','gold'),
+                ([enabled,'· Check recovery · startup timer updates'],'Last check · Review startup timer, updates','gold'),
+                ([enabled,'· Check recovery · DNS unknown'],'Check services · See Details','gold'),
+                ([enabled,failed,'· Check recovery · private-value'],'Last check failed · See Details','gold'),
+                ([repair,ready],'Service or timer unconfirmed · Run Repair','gold'),
+                ([repair,failed],'Service or timer unconfirmed · Run Repair','gold')):
             with self.subTest(lines=lines):
                 summary=w.status_summary('\n'.join(lines+dns))
                 self.assertEqual([row for row in summary if row[0]=='Recovery'],[('Recovery',state,tone)])
