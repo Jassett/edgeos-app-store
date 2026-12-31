@@ -23,6 +23,81 @@ NODE=dict(w.initial_node(),state='Running',incoming=True,exit_node=True,
           control_url=ts.OFFICIAL,subnets=[LAN,DEST])
 
 
+class ServiceAliases(unittest.TestCase):
+    """The same service IP must not hide a real LAN or become a router."""
+    host='192.168.10.77'
+    names='br0 192.168.10.1/24\n'
+    policy='-A UBIOS_INPUT_USER_HOOK -i br0 -j UBIOS_LAN_LOCAL_USER\n'
+
+    @staticmethod
+    def link(dev,kind,host,prefix,**fields):
+        record=dict(family='inet',local=host,prefixlen=prefix,scope='global')
+        return dict(ifname=dev,linkinfo={'info_kind':kind},addr_info=[record],**fields)
+
+    def setUp(self):
+        self.owner=self.link('br0','bridge','192.168.10.1',24)
+        self.aux=self.link('svc0','dummy',self.host,32,flags=['UP','NOARP'])
+        self.names+='svc0 '+self.host+'/32\n'
+
+    def trial(self,listing,snapshot,*,ok=True,subnet=LAN,policy=None):
+        from gateway import lan
+        with patch.object(ts,'run',side_effect=[listing,policy or self.policy]), \
+                patch.object(lan,'command',side_effect=[snapshot]),patch.object(ts,'ts') as changed, \
+                patch.object(ts,'load_routes',return_value=None):
+            if ok:ts.validate_node(dict(NODE,protected=True,subnets=[subnet]))
+            else:
+                with self.assertRaises(ValueError):
+                    ts.validate_node(dict(NODE,protected=True,subnets=[subnet]))
+            changed.assert_not_called()
+
+    def test_device_guard_recovery_accepts_only_verified_auxiliary_hosts(self):
+        mac=dict(self.aux,linkinfo={'info_kind':'macvlan'},link='br0',flags=['UP'])
+        for alias in (self.aux,mac):
+            for subnet in (LAN,'192.168.10.128/25','192.168.10.2/32'):
+                for records in (self.names,''.join(reversed(self.names.splitlines(True)))):
+                    with self.subTest(alias=alias['linkinfo'],subnet=subnet,records=records):
+                        self.trial(records,json.dumps([alias,self.owner]),subnet=subnet)
+            self.trial(self.names,json.dumps([self.owner,alias]),ok=False,subnet=self.host+'/32')
+        self.trial(self.names.replace('svc0','br0'),AssertionError('no extra read'))
+        self.trial(self.names.replace('svc0','br0'),AssertionError('no extra read'),ok=False,subnet=self.host+'/32')
+
+    def test_unverified_or_ambiguous_hosts_cannot_clear_a_warning(self):
+        for other in (dict(self.aux,master='br0'),dict(self.aux,link='br0'),dict(self.aux,flags=['UP']),
+                      dict(self.aux,flags=['NOARP']),dict(self.aux,link_netnsid=7),
+                      dict(self.aux,linkinfo={'info_kind':'veth'}),dict(self.aux,addr_info=[]),
+                      dict(self.aux,addr_info=[dict(self.aux['addr_info'][0],peer='192.168.10.78')])):
+            self.trial(self.names,json.dumps([self.owner,other]),ok=False)
+        for snapshot in ('bad json','[]',RuntimeError('ip unavailable'),json.dumps([self.owner,self.aux,
+                         self.link('tlprt0','wireguard','192.168.10.97',28)])):
+            self.trial(self.names,snapshot,ok=False)
+        for extra in ('br1 192.168.10.249/25\n','br0 192.168.30.1/24\n',
+                      'br0 192.168.10.77/32\n','svc0 192.168.10.78/32\n'):
+            self.trial(self.names+extra,json.dumps([self.owner,self.aux]),ok=False)
+        for invalid in ('192.168.10.0','192.168.10.1','192.168.10.255'):
+            self.trial(self.names.replace('svc0','br0').replace(self.host,invalid),'[]',ok=False)
+        for rules in (self.policy*2,self.policy.replace('_LAN','_WAN'),self.policy.replace('br0','br+')):
+            self.trial(self.names,json.dumps([self.owner,self.aux]),ok=False,policy=rules)
+
+    def test_retains_real_next_hop_and_prevents_using_a_local_host_as_one(self):
+        from gateway import lan
+        for service in ('svc0','br0'):
+            records=self.names.replace('svc0',service)
+            with patch.object(ts,'run',side_effect=[records,self.policy]), \
+                    patch.object(lan,'command',return_value=json.dumps([self.owner,self.aux])):
+                live,zones=ts.read_lans()
+            self.assertEqual(ts.route_choices([ROW],live,zones),PATHS)
+            self.assertEqual(ts.route_choices([dict(ROW,gateway=self.host)],live,zones),{})
+            self.assertEqual(ts.route_choices([dict(ROW,dst=self.host)],live,zones),{})
+            self.assertEqual(ts.route_choices([ROW],live+[('br2','192.168.10.100/25')],zones),{})
+
+    def test_no_assumption_on_route_change_or_loss_of_owner(self):
+        from gateway import lan
+        results=[json.dumps([self.owner,self.aux]),json.dumps([self.owner]),json.dumps([self.owner,self.aux])]
+        with patch.object(ts,'run',side_effect=[self.names,self.policy]*3),patch.object(lan,'command',side_effect=results):
+            for expected in (PATHS,{},PATHS):
+                self.assertEqual(ts.route_choices([ROW],*ts.read_lans()),expected)
+
+
 class RouteTable(unittest.TestCase):
     def choices(self,*rows,addresses=ADDR,zones=ZONES):
         return ts.route_choices(list(rows),addresses,zones)

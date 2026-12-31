@@ -796,6 +796,26 @@ print('COMPLETE')
                     self.assertEqual('No updates available' in out.getvalue(),response==valid)
                     apply.assert_not_called()
 
+    def test_recovery_distinguishes_timer_and_last_check_from_live_dns(self):
+        enabled='· Offline recovery · enabled'
+        repair='· Check offline recovery · use Repair'
+        failed='· Last recovery failed. Check the recovery service journal.'
+        warning='· Check recovery · AdGuard DNS'
+        ready='· Offline recovery · services checked'
+        dns=['· AdGuard Home · DNS blocking verified over UDP and TCP · private dashboard HTTP 401',
+             '· DNS rules verified on all selected networks','ucgf-dns.service active / enabled']
+        for lines,state,tone in (
+                ([enabled],'Automatic','green'),([enabled,ready],'Automatic','green'),
+                ([enabled,failed],'Last check failed · See Details','gold'),
+                ([enabled,failed,'· Check recovery · Tailscale'],'Last check · Review Tailscale','gold'),
+                ([enabled,'· Check recovery · stopliga'],'Last check · Review StopLiga','gold'),
+                ([enabled,warning],'Check services · See Details','gold'),
+                ([repair,ready],'Run Repair','gold'),([repair,failed],'Run Repair','gold')):
+            with self.subTest(lines=lines):
+                summary=w.status_summary('\n'.join(lines+dns))
+                self.assertEqual([row for row in summary if row[0]=='Recovery'],[('Recovery',state,tone)])
+                self.assertIn(('AdGuard','Filtering DNS','green'),summary)
+
     def test_status_uses_confirmed_states_and_keeps_warnings(self):
         dns='· AdGuard Home · DNS blocking verified over UDP and TCP · private dashboard HTTP 401'
         rules='· DNS rules verified on all selected networks'

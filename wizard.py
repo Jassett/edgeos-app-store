@@ -1038,7 +1038,7 @@ def status_line(line):
     tone='plain'
     if re.fullmatch(r'ucgf-\S+ failed / \S+',line):
         tone='error'
-    elif ('unconfirmed' in line or line.startswith(('Warning · ', '· Check ', '· HTTPS certificate expires ',
+    elif ('unconfirmed' in line or line.startswith(('Warning · ', '· Check ', '· Last recovery failed', '· HTTPS certificate expires ',
             '· Tailscale · NeedsLogin', '· Tailscale · Stopped')) or
             re.fullmatch(r'ucgf-\S+ inactive / \S+',line)):
         tone='gold'
@@ -1165,8 +1165,16 @@ def status_summary(output, *, failed=False):
     if '· Updates every 24 hours · active' in report:add('Updates','Every 24 hours','green')
     elif '· Automatic updates off · store and all apps' in report:add('Updates','Manual','muted')
     elif after('· Updates every 24 hours · '):add('Updates','Check schedule','gold')
-    if after('· Last recovery failed') or after('· Check offline recovery'):
+    last=after('· Check recovery · ')
+    if after('· Check offline recovery'):
         add('Recovery','Run Repair','gold')
+    elif last in ('Tailscale','AdGuard','DNS','HTTPS','updates','startup timer','stopliga','netbird','movistar'):
+        component={'stopliga':'StopLiga','netbird':'NetBird','movistar':'Movistar'}.get(last,last)
+        add('Recovery','Last check · Review '+component,'gold')
+    elif after('· Last recovery failed'):
+        add('Recovery','Last check failed · See Details','gold')
+    elif last:
+        add('Recovery','Check services · See Details','gold')
     elif '· Offline recovery · enabled' in report:add('Recovery','Automatic','green')
     link=after('UCG_LINK=')
     if re.fullmatch(r'yes yes (?:[0-9a-f]{64}|unknown) (?:[0-9a-f]{64}|unknown)',link):

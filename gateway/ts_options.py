@@ -99,10 +99,28 @@ def direct_route(row):
 def prefix_key(net):
     return int(net.network_address),net.prefixlen
 
+def subnet_inventory(addresses):
+    """Keep every local IP reserved, even when it isn't another subnet."""
+    items=[(dev,ip.IPv4Interface(raw)) for dev,raw in addresses]
+    hosts={addr.ip for _,addr in items if addr.network.prefixlen==32}
+    if not hosts:return items,hosts
+    from collections import Counter
+    counts=Counter(a.ip for _,a in items)
+    parents={}
+    for dev,addr in items:
+        if addr.network.prefixlen<=30:
+            parents[dev]=addr.network if dev not in parents else None
+    def auxiliary(dev,addr):
+        parent=parents.get(dev)
+        return (addr.network.prefixlen==32 and parent is not None and counts[addr.ip]==1
+                and addr.ip in parent and addr.ip not in (parent.network_address,parent.broadcast_address))
+    return [(dev,a) for dev,a in items if not auxiliary(dev,a)],hosts
+
+
 def route_choices(rows,addresses,zones):
     """Offer explicit, unique IPv4 paths through one trusted on-link router."""
     require(isinstance(rows,list) and len(rows)<=16384,'Cannot verify the route table.')
-    lans=[(dev,ip.IPv4Interface(addr)) for dev,addr in addresses]
+    lans,local=subnet_inventory(addresses)
     options={}
     seen=[]
     for row in rows:
@@ -125,7 +143,7 @@ def route_choices(rows,addresses,zones):
         match=[a for d,a in lans if d==dev]
         if len(match)!=1:continue
         addr=match[0]
-        if (hop not in addr.network or hop in (addr.network.network_address,addr.network.broadcast_address,addr.ip)
+        if (hop in local or hop not in addr.network or hop in (addr.network.network_address,addr.network.broadcast_address,addr.ip)
             or not any(addr.network.subnet_of(n) for n in PRIVATE)
             or sum(addr.network.overlaps(a.network) for _,a in lans)!=1):continue
         options[net]=f'{hop}@{dev}'
@@ -143,7 +161,7 @@ def route_choices(rows,addresses,zones):
     return result
 
 def read_lans():
-    records=run(str(C/'manage'),'lan-records').splitlines()
+    records=run(str(C/'manage'),'lan-records','--sharing').splitlines()
     addresses=[v.split() for v in records if v.strip()]
     zones={}
     for line in run('iptables','-w','3','-S','UBIOS_INPUT_USER_HOOK').splitlines():
@@ -154,6 +172,17 @@ def read_lans():
             if j>=4 and r[j-2:j]==['-m','comment']:r=r[:j-2]+r[j+2:]
         if len(r)==6 and r[2]=='-i' and r[-2]=='-j' and re.fullmatch(r'[A-Za-z0-9_.-]{1,15}',r[3]):
             zones[r[3]]=r[-1] if r[3] not in zones else None
+    # The passive LAN inventory is bundled even on Tailscale-only gateways.
+    # Require the same live kernel evidence for standalone /32s as DNS does.
+    if any(raw.endswith('/32') for _,raw in addresses):
+        if __name__=='__main__':
+            ui=str(Path(__file__).resolve().parent/'ui')
+            if ui not in sys.path:sys.path.insert(0,ui)
+        try:
+            from gateway.lan import service_hosts
+        except ImportError:
+            raise ValueError('Cannot verify local service addresses. Check the store installation.') from None
+        addresses=service_hosts(addresses)
     return addresses,zones
 
 def available(paths):
@@ -310,8 +339,11 @@ def watch_routes():
 def connected(nets):
     if not nets:return
     addresses,zones=read_lans()
-    inventory=[(dev,ip.IPv4Interface(addr).network) for dev,addr in addresses]
+    lans,local=subnet_inventory(addresses)
+    inventory=[(dev,addr.network) for dev,addr in lans]
     for n in nets:
+        require(n.prefixlen!=32 or n.network_address not in local,
+                'A local router address cannot be advertised as a client.')
         matches=[(d,network) for d,network in inventory if n.subnet_of(network)]
         require(len(matches)==1 and sum(d==matches[0][0] or network.overlaps(matches[0][1])
                                         for d,network in inventory)==1,

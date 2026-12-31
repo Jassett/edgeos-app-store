@@ -125,6 +125,78 @@ class Snapshot(unittest.TestCase):
 
 
 class Recovery(unittest.TestCase):
+    def test_subnet_inventory_validates_the_bundled_parser_without_reading_adguard_settings(self):
+        import hashlib
+        hook=r'''D=$3
+if [[ $OSTYPE == darwin* ]]; then sha256sum(){ shasum -a 256 "$@"; }; fi
+ip(){
+    case "$*" in
+        '-4 -o route show table all') echo 'default dev eth0' ;;
+        '-o -4 addr show scope global')
+            echo '3: br0 inet 10.77.0.1/24'
+            if [[ $HOSTS == yes ]]; then echo '4: service0 inet 10.77.0.4/32'; fi ;;
+        *) return 1 ;;
+    esac
+}
+HOSTS=$4
+'''
+        script=(ucg.GATEWAY/'manage').read_text().replace('D=/data/ucg-fiber\n',hook)
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            (root/'owner').write_text('# ucg-fiber-tools v1\n')
+            (root/'ports.conf').write_text('invalid\n')
+            current=root/'current'
+            (current/'ui/gateway').mkdir(parents=True)
+            (current/'components').write_text('both\n')
+            paths=('ui/gateway/__init__.py','ui/gateway/lan.py')
+            for name in paths:(current/name).write_text(name)
+            checks=''.join(hashlib.sha256(n.encode()).hexdigest()+'  '+n+'\n' for n in paths)
+            (current/'SHA256SUMS').write_text(checks)
+            def inventory(hosts='yes'):
+                return sp.run(['bash','-s','--','lan-records','--sharing',tmp,hosts],
+                              text=True,capture_output=True,input=script)
+            ok=inventory()
+            self.assertEqual(ok.returncode,0,ok.stderr)
+            self.assertEqual(ok.stdout,'br0 10.77.0.1/24\nservice0 10.77.0.4/32\n')
+            for file in paths:
+                (current/file).write_text('changed')
+                self.assertNotEqual(inventory().returncode,0)
+                self.assertEqual(inventory('no').stdout,'br0 10.77.0.1/24\n')
+                (current/file).write_text(file)
+
+    def test_recovery_report_keeps_failures_without_claiming_an_older_success(self):
+        self.check_script(r'''
+systemctl(){
+    case "$1" in
+        is-failed) [[ $failed == yes ]] ;;
+        is-active|is-enabled) [[ $enabled == yes ]] ;;
+        *) exit 91 ;;
+    esac
+}
+enabled=yes
+failed=yes
+printf '· Offline recovery · services checked\n' > "$REC_STATUS"
+out=$(recovery_status)
+[[ $out == *'Last recovery failed'* && $out != *'services checked'* ]]
+for names in 'Tailscale' 'AdGuard DNS HTTPS' 'startup timer updates' 'stopliga'; do
+    printf '· Check recovery · %s\n' "$names" > "$REC_STATUS"
+    out=$(recovery_status)
+    [[ $out == *'Last recovery failed'* && $out == *"Check recovery · $names" ]]
+done
+printf '· Check recovery · https://private.test\n' > "$REC_STATUS"
+out=$(recovery_status)
+[[ $out != *private* ]]
+printf '· Offline recovery · services checked\n' > "$REC_STATUS"
+failed=no
+out=$(recovery_status)
+[[ $out == *'services checked'* && $out != *'Last recovery failed'* ]]
+mv "$REC_STATUS" "$D/other"
+ln -s "$D/other" "$REC_STATUS"
+enabled=no
+out=$(recovery_status)
+[[ $out == *'use Repair'* && $out != *'services checked'* ]]
+''')
+
     def test_batch_inventory_one_ip_call_excludes_aliases_tunnels_and_all_uplinks(self):
         source=(ucg.GATEWAY/'manage').read_text()
         fake_ip=r'''

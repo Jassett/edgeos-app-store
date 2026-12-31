@@ -160,6 +160,26 @@ check_ports() {
         [[ " $used" != *" $n "* ]] || die "Port $n is now in use. Run diagnostics again."
     done
 }
+verify_files() {
+    local file checks
+    [[ -f $C/SHA256SUMS && ! -L $C/SHA256SUMS ]] || die 'Missing local checksums'
+    for file in "$@"; do
+        [[ -f $C/$file && ! -L $C/$file ]] || die "Missing local file · $file"
+    done
+    # Select only this service's known paths. Reject missing or duplicate pins
+    # before hashing every requested file in a single sha256sum invocation.
+    checks=$(awk -v files="$*" '
+        BEGIN { n=split(files,names," "); for(i=1;i<=n;i++) wanted[names[i]]=1 }
+        $2 in wanted {
+            if (NF!=2 || seen[$2]++ || length($1)!=64 || $1 !~ /^[0-9a-f]+$/) exit 1
+            printf "%s  %s\n", $1, $2
+            count++
+        }
+        END { if (count!=n) exit 1 }
+    ' "$C/SHA256SUMS") || die "Missing or invalid checksum · $*"
+    (cd "$C" && sha256sum --quiet -c - <<< "$checks") || die "Local file changed · $*"
+}
+
 lan_records() {
     # One parser for both iproute2 batch mode and the portable inventory.
     # One-line routes include every next hop. Address rows start with an index.
@@ -188,11 +208,21 @@ lan_records() {
 # This read-only operation runs on every DNS watch cycle and on Tailscale
 # LAN validation. Stop here before Bash parses the installation routines.
 if [[ ${1:-} == lan-records ]]; then
-    if marked; then
-        load_apps "$C"
-        if has_ag; then read_ports "$D/ports.conf"; fi
+    if [[ ${2:-} == --sharing ]]; then
+        # Subnet validation does not depend on another app's configuration.
+        # Check the passive parser only if the caller might need to load it.
+        records=$(lan_records) || die 'Cannot read LAN addresses'
+        if [[ $records == */32* ]]; then
+            verify_files ui/gateway/__init__.py ui/gateway/lan.py
+        fi
+        printf '%s\n' "$records"
+    else
+        if marked; then
+            load_apps "$C"
+            if has_ag; then read_ports "$D/ports.conf"; fi
+        fi
+        lan_records "${2:-}"
     fi
-    lan_records "${2:-}"
     exit 0
 fi
 
@@ -677,15 +707,30 @@ connectivity() {
     printf 'UCG_LINK=%s %s %s %s\n' "$cloud" "$web" "$routes" "$dns"
 }
 
-show() {
-    marked || die 'Not installed'
-    cat "$C/versions"
+recovery_status() {
+    local last=''
     if systemctl is-enabled --quiet "$REC.service" && systemctl is-active --quiet "$REC.timer"; then
         log 'Offline recovery · enabled'
     else log 'Check offline recovery · use Repair'; fi
+    if [[ -f $REC_STATUS && ! -L $REC_STATUS ]]; then
+        IFS= read -r -n 160 last < "$REC_STATUS" || last=''
+    fi
     if systemctl is-failed --quiet "$REC.service"; then
         log 'Last recovery failed. Check the recovery service journal.'
-    elif [[ -f $REC_STATUS ]]; then cat "$REC_STATUS"; fi
+    elif [[ $last == '· Offline recovery · services checked' ]]; then
+        printf '%s\n' "$last"
+    fi
+    # A previous success is not evidence that a failed unit recovered.
+    # Preserve the last recorded component names even when the unit failed.
+    if [[ $last =~ ^·\ Check\ recovery\ ·(\ (startup\ timer|AdGuard|Tailscale|DNS|HTTPS|updates|[a-z][a-z0-9_-]*))+$ ]]; then
+        printf '%s\n' "$last"
+    fi
+}
+
+show() {
+    marked || die 'Not installed'
+    cat "$C/versions"
+    recovery_status
     if has_ag; then
     if [[ -f $D/panel.conf ]]; then panel_status; fi
     log "DNS $DNS_PORT · internal HTTP $HTTP_PORT"
@@ -1387,26 +1432,6 @@ enable_recovery() {
 }
 
 # Check only the relevant payload so a damaged app cannot disable its peers.
-verify_files() {
-    local file checks
-    [[ -f $C/SHA256SUMS && ! -L $C/SHA256SUMS ]] || die 'Missing local checksums'
-    for file in "$@"; do
-        [[ -f $C/$file && ! -L $C/$file ]] || die "Missing local file · $file"
-    done
-    # Select only this service's known paths. Reject missing or duplicate pins
-    # before hashing every requested file in a single sha256sum invocation.
-    checks=$(awk -v files="$*" '
-        BEGIN { n=split(files,names," "); for(i=1;i<=n;i++) wanted[names[i]]=1 }
-        $2 in wanted {
-            if (NF!=2 || seen[$2]++ || length($1)!=64 || $1 !~ /^[0-9a-f]+$/) exit 1
-            printf "%s  %s\n", $1, $2
-            count++
-        }
-        END { if (count!=n) exit 1 }
-    ' "$C/SHA256SUMS") || die "Missing or invalid checksum · $*"
-    (cd "$C" && sha256sum --quiet -c - <<< "$checks") || die "Local file changed · $*"
-}
-
 boot_base() {
     marked && [[ -f $D/enabled && ! -L $D/enabled && -L $C ]] || die 'No active installation'
     local release
