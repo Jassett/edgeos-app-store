@@ -509,7 +509,10 @@ doctor() {
     if [[ $exists == 1 && -f $D/tsdns.json ]]; then printf 'UCG_LEGACY_FILTER=1\n'; fi
     if [[ -d $D/site-dns ]]; then printf 'UCG_CUSTOM=1\n'; fi
     printf 'UCG_PEER=%s\n' "${SSH_CONNECTION%% *}"
-    if [[ -s $D/panel.conf && -f $C/ui/panel_access.py ]]; then printf 'UCG_PANEL_ACCESS=1\n'; fi
+    if [[ -s $D/panel.conf && -f $C/ui/panel_access.py ]]; then
+        if [[ -e $D/pending || -L $D/pending ]]; then echo UCG_PANEL_ACCESS=read-only
+        else echo UCG_PANEL_ACCESS=1; fi
+    fi
     connectivity
     if marked; then log 'Existing installation. Use status, update or repair.'; fi
     used=$(busy)

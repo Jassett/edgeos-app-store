@@ -752,7 +752,11 @@ def change_panel(ssh,facts):
     if not apply:
         note('Canceled without changes.')
         return
-    ucg.execute(ssh,'panel-set',(hashlib.sha256(raw).hexdigest(),policy))
+    try:
+        ucg.execute(ssh,'panel-set',(hashlib.sha256(raw).hexdigest(),policy))
+    except (OSError,sp.SubprocessError) as exc:
+        if isinstance(exc,sp.CalledProcessError) and exc.returncode==255:raise
+        return note('Dashboard change not confirmed. If an update was interrupted, choose Maintenance → Repair.',tone='error')
     note('Dashboard access updated.',tone='green')
 
 
@@ -2788,9 +2792,10 @@ def ipv6_menu(ssh):
 
 def adguard_actions(facts,can_activate):
     items=[]
+    if facts.panel_access or facts.panel_read_only:
+        items.append(('Dashboard URL and sign-in','dashboard',''))
     if facts.panel_access:
-        items.extend([('Dashboard URL and sign-in','dashboard',''),
-                      ('Change dashboard access','panel-access','')])
+        items.append(('Change dashboard access','panel-access',''))
     if not facts.custom:
         if getattr(facts,'edit_dns',False):
             items.append(('Change DNS networks','edit-dns',''))

@@ -448,6 +448,7 @@ class Facts:
     sharing_view: Callable[[],Facts] | None = field(default=None,repr=False,compare=False)
     # Dashboard-only inventory. Never publish tunnels as LANs or DNS sources.
     teleport: tuple = ()
+    panel_read_only: bool = False
 
     @property
     def automatic(self):
@@ -524,6 +525,7 @@ class Facts:
                    unified_updates=values("UNIFIED_UPDATES")==["1"],
                    model=values("MODEL")[0] if len(values("MODEL"))==1 else "",
                    teleport=tuple(values('PANEL_TELEPORT')),
+                   panel_read_only=values('PANEL_ACCESS')==['read-only'],
                    ipv6_dns=values("IPV6_DNS")==["1"],
                    netbird_mode=one("NETBIRD","unlinked"),
                    technitium_beta={('0',):'available', ('1',):'installed'}.get(tuple(values('TECHNITIUM_BETA')), ''),

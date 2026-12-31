@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess as sp
 import tempfile
 import unittest
 from unittest.mock import patch, Mock
@@ -374,6 +375,58 @@ class Access(unittest.TestCase):
                   patch("builtins.input",side_effect=["1","1,E2","1"]),patch.object(ucg,"execute") as execute:
                 w.maintenance(ssh,Mock(),self.f,str(A.ip),offline)
                 execute.assert_called_once_with(ssh,"panel-set",(hashlib.sha256(RAW).hexdigest(),NEW))
+
+    def test_pending_dashboard_is_readable_and_repair_stays_available(self):
+        manager=(ucg.GATEWAY/'manage').read_text()
+        script=manager[manager.index('doctor() {'):manager.index('panel_networks() {')]+r"""
+D=$1 C=$1/current APPS=both ARCH=arm64 MODEL_ID=UCGFIBER UOS=6.0.19 NETWORK=11.1.61
+marked(){ :; }
+load_apps(){ :; }
+preflight(){ :; }
+menu_features(){ echo 'manager unified remove app'; }
+app_modes(){ :; }
+connectivity(){ :; }
+log(){ :; }
+busy(){ :; }
+panel_networks(){ :; }
+has_ag(){ :; }
+ip(){ :; }
+doctor
+"""
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td)
+            (root/'current/ui').mkdir(parents=True)
+            for name in ('enabled','current/ui/panel_access.py','current/ui/install.sh','current/updates.py'):
+                (root/name).touch()
+            (root/'panel.conf').write_bytes(RAW)
+            for state in ('clear','pending','broken-link'):
+                if state=='pending':(root/'pending').mkdir()
+                if state=='broken-link':
+                    (root/'pending').rmdir()
+                    (root/'pending').symlink_to('missing')
+                f=Facts.parse(sp.check_output(['bash','-ec',script,'test',td],text=True,env={'PATH':'/usr/bin:/bin'}))
+                items=[code for _,code,_ in w.app_actions('adguard',f,False)]
+                self.assertIn('dashboard',items)
+                self.assertEqual('panel-access' in items,state=='clear')
+                for offline in (False,True):
+                    tools=w.store_actions(f,offline)
+                    self.assertIn('repair',[item[1] for item in tools[':maintenance'][1]])
+
+    def test_dashboard_write_failure_returns_without_retry_or_false_success(self):
+        for error in (sp.CalledProcessError(1,['private-fixture']),sp.TimeoutExpired(['private-fixture'],3),
+                      OSError('private-fixture'),sp.CalledProcessError(255,['ssh']),EOFError(),KeyboardInterrupt()):
+            with self.subTest(error=type(error)),contextlib.redirect_stdout(io.StringIO()) as out, \
+                    patch.object(w,'read_panel_file',return_value=RAW),patch('builtins.input',return_value='1'), \
+                    patch.object(w,'actions',return_value=True),patch.object(ucg,'execute',side_effect=error) as send:
+                if isinstance(error,(KeyboardInterrupt,EOFError)) or getattr(error,'returncode',0)==255:
+                    with self.assertRaises(type(error)):w.change_panel(['ssh'],self.f)
+                else:
+                    w.change_panel(['ssh'],self.f)
+                    self.assertIn('Dashboard change not confirmed.',out.getvalue())
+                    self.assertIn('Maintenance → Repair.',out.getvalue())
+                send.assert_called_once()
+                self.assertNotIn('private-fixture',out.getvalue())
+                self.assertNotIn('Dashboard access updated.',out.getvalue())
 
     def test_no_panel_action_for_tailscale_or_previous_version(self):
         for f in (Facts.parse(REPORT.replace("PANEL_ACCESS=1","PANEL_ACCESS=0")),
