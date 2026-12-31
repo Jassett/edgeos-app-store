@@ -396,6 +396,7 @@ python3(){
         script,separator,_=source.partition('\ncase "${1:-}" in\n    trial|exercise|')
         self.assertTrue(separator)
         script=script.replace('/run/ucgf-ipv6.lock','"$D/test.lock"')
+        script=script.replace('/run/ucgf-ipv6-tried','"$D/test.attempt"')
         script+=r'''
 D=$1
 C=$D/current
@@ -643,7 +644,7 @@ flock(){ echo unexpected-lock >&2; exit 84; }
                 self.assertIn('IP 172.24.1.1/24 does not match exactly one available LAN',result)
                 self.assertNotIn('unexpected-lock',result)
         # A pause with no IPv6 listeners needs no restart or rebind.
-        self.check_script(setup+'ipv6_sync disable')
+        self.check_script(setup+'touch "$D/test.attempt"\nipv6_sync disable\ntest ! -e "$D/test.attempt"')
 
     def test_initial_ipv6_skip_reports_verified_ipv4_after_missing_listener(self):
         setup=r"""

@@ -141,6 +141,7 @@ if [[ $outcome == finish ]];then ipv6_finish;else ipv6_resume;fi
 
     def test_dns_off_keeps_only_the_last_active_selection(self):
         source=(ucg.GATEWAY/'manage').read_text()
+        source=source.replace('/run/ucgf-ipv6-tried','"$D/attempt"')
         script=source.split('\ncase "${1:-}" in\n    trial|exercise|',1)[0]+r"""
 D=$1
 owned(){ return 0; }
@@ -180,6 +181,7 @@ addition_paths adguard
     def test_edit_preserves_old_state_on_failure(self):
         import hashlib
         source=(ucg.GATEWAY/'manage').read_text()
+        source=source.replace('/run/ucgf-ipv6-tried','"$D/attempt"')
         script=source.split('\ncase "${1:-}" in\n    trial|exercise|',1)[0]
         self.assertNotIn('    edit-dns) lock;',script)
         script+=r"""
@@ -226,6 +228,7 @@ edit_dns "$3" test
                 base=Path(d)
                 if remote:(base/'tsdns.json').write_text('remote configuration')
                 f=base/'lan.json'
+                (base/'attempt').write_text('old attempt')
                 f.write_text('old')
                 if mode in ('unavailable','fail-race'):(base/'lan6.json').write_text('saved')
                 (base/'enabled').touch()
@@ -235,6 +238,7 @@ edit_dns "$3" test
                               capture_output=True,text=True,timeout=10)
                 self.assertEqual(result.returncode==0,mode=='ok',result.stderr)
                 self.assertEqual(f.read_text(),'new' if mode=='ok' else 'old')
+                self.assertEqual((base/'attempt').exists(),mode!='ok')
                 if remote:self.assertEqual((base/'tsdns.json').read_text(),'remote configuration')
                 else:self.assertFalse((base/'tsdns.json').exists())
                 if mode.startswith('fail'):
