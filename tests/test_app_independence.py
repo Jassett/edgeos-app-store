@@ -91,31 +91,40 @@ class AppBoundaries(unittest.TestCase):
         script=source+r"""
 D=$1
 C=$D
-allowed=$2
+export ready=$2 elapsed=0
 state(){ echo NoState; }
-sleep(){ :; }
+sleep(){ (( ++elapsed <= 14 )) || exit 91; }
 ts(){ echo "unexpected write"; exit 91; }
-python3(){
-    case $3 in
-        offline-ready) echo checked; [[ $allowed = yes ]] ;;
-        start-routes) echo withdrew ;;
-        *) exit 92 ;;
-    esac
-}
 ts_policy
+"""
+        helper=r"""
+import os,sys,time
+if sys.argv[1:] == ['start-routes']:
+    print('withdrew')
+    sys.exit(0)
+assert sys.argv[1:] == ['offline-ready']
+elapsed=int(os.environ['elapsed'])
+ready=int(os.environ['ready'])
+print('checked',elapsed,flush=True)
+if elapsed==14 and ready==99:
+    time.sleep(8)
+sys.exit(0 if elapsed>=ready else 1)
 """
         with tempfile.TemporaryDirectory() as tmp:
             directory=Path(tmp)/'ts'
             directory.mkdir()
+            (Path(tmp)/'ts_options.py').write_text(helper)
             for routed in (False,True):
                 if routed:(directory/'routed.json').touch()
-                for valid in ('yes','no'):
-                    result=sp.run(['bash','-s','--',tmp,valid],input=script,text=True,
+                for ready in (3,11,14,15,99):
+                    if routed and ready==99:continue
+                    result=sp.run(['bash','-s','--',tmp,str(ready)],input=script,text=True,
                                   capture_output=True,timeout=5)
-                    self.assertEqual(result.returncode,0 if valid=='yes' else 1,result.stderr)
-                    self.assertIn('checked',result.stdout)
+                    self.assertEqual(result.returncode,0 if ready<=14 else 1,result.stderr)
+                    checks=[int(s.split()[1]) for s in result.stdout.splitlines() if s.startswith('checked ')]
+                    self.assertEqual(checks,[t for t in (3,11,14) if t<=ready])
                     self.assertNotIn('unexpected write',result.stdout)
-                    self.assertEqual('withdrew' in result.stdout,routed and valid=='yes')
+                    self.assertEqual('withdrew' in result.stdout,routed and ready<=14)
 
     def test_boot_policy_leaves_dns_alone(self):
         source=ucg.manager_source().decode().split('\ncase "${1:-}" in\n    trial|exercise|',1)[0]

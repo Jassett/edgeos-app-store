@@ -618,7 +618,11 @@ ts_policy() {
             NoState)
                 # With no WAN, a linked daemon can wait here indefinitely.
                 # Keep it alive only if the existing profile is already safe.
-                if [[ $attempt != 4 && $attempt != 12 ]] ||
+                if [[ $attempt == 15 ]]; then
+                    # Spend the last sleep on one read-only probe. Bound the
+                    # whole process group, including any blocked local CLI.
+                    { timeout -s KILL 0.8s python3 -IBS "$C/ts_options.py" offline-ready; } 2>/dev/null || break
+                elif [[ $attempt != 4 && $attempt != 12 ]] ||
                    ! python3 -IBS "$C/ts_options.py" offline-ready 2>/dev/null; then
                     sleep 1; continue
                 fi
