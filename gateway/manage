@@ -682,6 +682,8 @@ check() {
             if has_ts; then log "Tailscale · $backend"; fi
             if has_nb && [[ $C == "$D/current" ]]; then python3 -IB "$C/local/netbird.py" health || return 1; fi
             if has_ag && [[ $C == "$D/current" && ( -f $D/scope || -f $D/lan.json ) ]]; then wait_rules || return 1; fi
+            # A second status read can lose proof that this node was running.
+            if [[ ${2:-} == capture-ts ]]; then ts_before=$backend; fi
             return 0
         fi
         # A retry may skip a redundant restart only on an immediate success.
@@ -2029,6 +2031,16 @@ check_panel_evidence() {
         die 'Cannot verify saved dashboard access. Check the approved LANs in UniFi, then run Repair.'
 }
 
+panel_ts_baseline() {
+    # Only an exact, stable pre-update state can be checked again after a power loss.
+    if has_ts; then
+        [[ $1 =~ ^(Running|NeedsLogin|NeedsMachineAuth|Stopped)$ ||
+           ( $1 == inactive && $2 == tailscale ) ]]
+    else
+        [[ $1 == - ]]
+    fi
+}
+
 resume_panel_update() {
     local mode=update old=$1 rel=$D/$2 restart=$3 full_selection=$APPS
     local snapshot='' updated vendor='' ts_before baseline prior6='' panel_plan panel_header
@@ -2039,8 +2051,8 @@ resume_panel_update() {
     read -r link web routes dns ts_before family panel_plan ignored < "$rel/.panel-update"
     [[ $link =~ ^UCG_LINK=(yes|unknown)$ && $web =~ ^(yes|unknown)$ &&
        $routes =~ ^[0-9a-f]{64}$ && $dns =~ ^[0-9a-f]{64}$ &&
-       $ts_before =~ ^(-|Running|NeedsLogin|NeedsMachineAuth|Stopped)$ &&
-       $family =~ ^(single|dual)$ && $panel_plan =~ ^(-|retry-panel)$ ]] ||
+       $family =~ ^(single|dual)$ && $panel_plan =~ ^(-|retry-panel)$ ]] &&
+       panel_ts_baseline "$ts_before" "$restart" ||
         die 'Invalid baseline for the interrupted dashboard update.'
     baseline="$link $web $routes $dns"
     panel_header="$baseline $ts_before $family $panel_plan"
@@ -2583,14 +2595,14 @@ deploy() {
             if has_ag && [[ $restart != @all && $restart != both && "+$restart+" != *+adguard+* ]] &&
                panel_zone_retry; then panel_plan=retry-panel; fi
             if [[ $restart == @none ]]; then
-                check "$panel_plan"
+                check "$panel_plan" capture-ts
                 log 'No app restart needed.'
             elif [[ $restart != @all ]]; then
                 log "Only these apps need a restart · $restart"
             fi
         fi
         baseline=$(connectivity)
-        if has_ts; then ts_before=$(state || true); fi
+        if has_ts && [[ -z $ts_before ]]; then ts_before=$(state || true); fi
         if has_ag; then save_ag=yes; fi
         select_restarts "$restart"
         if [[ $restart != @all && $restart != @none ]]; then
@@ -2657,6 +2669,19 @@ deploy() {
             python3 -EsB "$rel/ui/panel_access.py" validate
             local family=single
             if [[ -n $prior6 ]]; then family=dual; fi
+            # Staging can outlast a transient startup. Never write a record
+            # that Repair would reject or mistake for a missing installation.
+            if has_ts && ! panel_ts_baseline "$ts_before" "$restart"; then
+                ts_before=$(state || true)
+                local activity
+                if [[ -z $ts_before && $restart == tailscale ]] &&
+                   activity=$(systemctl show -p ActiveState --value "$TS") &&
+                   [[ $activity == inactive || $activity == failed ]]; then
+                    ts_before=inactive
+                fi
+                panel_ts_baseline "$ts_before" "$restart" ||
+                    die 'Cannot confirm Tailscale status. Check the service and retry the update.'
+            fi
             panel_header="$baseline ${ts_before:--} $family ${panel_plan:--}"
         fi
         snapshot=$(mktemp -d "$D/snapshot.XXXXXXXX")

@@ -619,6 +619,7 @@ systemctl(){
         'show -p InvocationID'*) echo "${INVOCATION-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}" ;;
         'show -p Result'*) echo success ;;
         'show -p LoadState'*) echo loaded ;;
+        'show -p ActiveState --value ucgf-tailscale.service') echo "${ACTIVITY-active}" ;;
         'is-active --quiet ucgf-tailscale.service') [[ ! -f $D/offline ]] ;;
         'is-active --quiet ucgf-app-stopliga.service') [[ ! -f $D/stopped ]] ;;
         'is-active --quiet '*) return 0 ;;
@@ -770,8 +771,8 @@ python3(){
 }
 """)
 
-    def interrupted_dashboard(self, plan='tailscale', *, teleport=False, previous='1.8.14'):
-        return self.dashboard_fixture(plan,teleport=teleport,previous=previous)+r"""
+    def interrupted_dashboard(self, plan='tailscale', *, teleport=False, previous='1.8.14', setup=''):
+        return self.dashboard_fixture(plan,teleport=teleport,previous=previous)+setup+r"""
 # Interrupt without running the live error handler, after selecting the new release.
 set +e
 ( set -e; refresh_dns_watcher(){ trap - EXIT; exit 97; }; deploy update )
@@ -818,6 +819,88 @@ recover
 [[ $(cat "$D/agh/AdGuardHome.yaml") == rewritten ]] || exit 1
 [[ $(readlink "$C") != rel.old && ! -e $D/pending && ! -e $C/.panel-update ]] || exit 1
 [[ $(cat "$D/previous-restarts") == "rel.old $(readlink "$C") $PLAN" ]] || exit 1
+""",real_check=True)
+
+    def test_dashboard_handoff_rechecks_transient_tailscale_state_before_switching(self):
+        for unstable in ('Starting','NoState',''):
+            with self.subTest(unstable=unstable):
+                setup='FIRST='+unstable+'\n'+r"""
+state(){
+    if [[ ! -e $D/queried ]]; then
+        touch "$D/queried"
+        echo "$FIRST"
+    else
+        echo Running
+    fi
+}
+wait_connected(){ echo connected >>events; }
+"""
+                self.run_manager(self.interrupted_dashboard(setup=setup)+r"""
+recover
+[[ ! -e $D/pending && ! -e $C/.panel-update ]] || exit 1
+grep -qx connected events || exit 1
+""",real_check=True)
+
+    def test_dashboard_handoff_keeps_the_old_release_if_tailscale_stays_ambiguous(self):
+        for unstable in ('Starting','NoState',''):
+            with self.subTest(unstable=unstable):
+                self.run_manager(self.dashboard_fixture()+'FIRST='+unstable+'\n'+r"""
+: >events
+state(){ if [[ $(readlink "$C") == rel.old ]]; then echo "$FIRST"; else echo Running; fi; }
+set +e
+( set -e; deploy update ) >message 2>&1
+rc=$?
+set -e
+[[ $rc != 0 && ! -e $D/pending && ! -e $D/previous && $(readlink "$C") == rel.old ]] || exit 1
+grep -q 'Tailscale status' message || { cat message >&2; exit 1; }
+if grep -E '^(start|stop|restart|disable|enable) ' events; then exit 1; fi
+""",real_check=True)
+
+    def test_menu_only_update_retains_the_running_check_across_an_interruption(self):
+        setup=r"""
+state(){
+    if [[ ! -e $D/first ]]; then
+        touch "$D/first"; echo Running
+    elif [[ $(readlink "$C") == rel.old ]]; then
+        touch "$D/redundant"; return 1
+    else
+        echo NeedsLogin
+    fi
+}
+"""
+        self.run_manager(self.interrupted_dashboard('@none',setup=setup)+r"""
+set +e
+( set -e; recover ) >message 2>&1
+rc=$?
+set -e
+[[ $rc != 0 && ! -e $D/redundant && -s $D/pending/restarts && -s $C/.panel-update ]] || exit 1
+grep -q 'Tailscale did not reconnect' message || { cat message >&2; exit 1; }
+state(){ echo Running; }
+recover
+[[ ! -e $D/pending && ! -e $C/.panel-update ]] || exit 1
+""",real_check=True)
+
+    def test_dashboard_handoff_can_restore_an_inactive_tailscale_service(self):
+        for activity in ('inactive','failed'):
+            with self.subTest(activity=activity):
+                setup='ACTIVITY='+activity+'\n'+r"""
+state(){ [[ $(readlink "$C") != rel.old ]] || return 1; echo Running; }
+"""
+                self.run_manager(self.interrupted_dashboard(setup=setup)+r"""
+recover
+[[ ! -e $D/pending && ! -e $C/.panel-update ]] || exit 1
+""",real_check=True)
+
+    def test_dashboard_handoff_without_tailscale_never_queries_it(self):
+        setup=r"""
+echo adguard >components
+echo adguard >"$C/components"
+load_apps "$C"
+state(){ touch "$D/unexpected"; return 1; }
+"""
+        self.run_manager(self.interrupted_dashboard('@none',setup=setup)+r"""
+recover
+[[ ! -e $D/unexpected && ! -e $D/pending && ! -e $C/.panel-update ]] || exit 1
 """,real_check=True)
 
     def test_repair_rechecks_the_exact_saved_teleport_selection(self):
