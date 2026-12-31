@@ -658,7 +658,7 @@ def execute(ssh, action, args=(), data=None, *, status_view=None, capture_errors
             raise ValueError('Unexpected primary network.')
         return result
     if action=='ts-info':
-        return ts_info(sp.check_output(transport(ssh,cmd),timeout=30))
+        return ts_info(sp.check_output(transport(ssh,cmd),stderr=sp.PIPE,timeout=30))
     if action=='status' and status_view is not None:
         # Only the read-only status command is buffered. Login and error streams stay live.
         proc=sp.run(transport(ssh,cmd),input=data,stdout=sp.PIPE,

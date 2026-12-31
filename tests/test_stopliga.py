@@ -7,6 +7,7 @@ import io
 import itertools
 import json
 from pathlib import Path
+import subprocess as sp
 import tempfile
 import unittest
 from unittest.mock import patch, Mock
@@ -901,6 +902,33 @@ class Policy(unittest.TestCase):
 
 
 class Menu(unittest.TestCase):
+    def test_short_key_returns_to_setup_without_contacting_unifi(self):
+        with patch('getpass.getpass',return_value='bad'),redirect_stdout(io.StringIO()) as out, \
+                patch.object(wizard,'stopliga_call') as command:
+            result=wizard.menu_step(wizard.configure,'stopliga',Mock(gateway_python=True),'',ssh=[])
+            self.assertEqual(result,'again')
+            self.assertIn('valid local UniFi API key',out.getvalue())
+            self.assertIn('No settings changed.',out.getvalue())
+            command.assert_not_called()
+
+    def test_reconnect_and_stale_device_settings_return_without_a_write(self):
+        saved=dict(settings=SETUP,revision='a'*64,route=None)
+        options=dict(pin=PIN,site='default',vpns={'vpn1':dict(available=False,name='Offline')})
+        for action,secret,second,expected in [
+                ('stopliga-key','bad',None,'valid local UniFi API key'),
+                ('stopliga-key',KEY,dict(site='other',pin=PIN),'Different site'),
+                ('stopliga-edit','',options,'Connect a VPN client')]:
+            replies=[sp.CompletedProcess([],0,json.dumps(row).encode(),b'') for row in (saved,second) if row]
+            with self.subTest(action=action,expected=expected),redirect_stdout(io.StringIO()) as out, \
+                    patch.object(wizard,'maintenance_choice',return_value=('StopLiga',action,'')), \
+                    patch.object(sp,'run',side_effect=replies) as cmd,patch('getpass.getpass',return_value=secret), \
+                    patch.object(wizard,'actions') as confirm:
+                wizard.maintenance([],None,Mock(gateway_python=True),'')
+                self.assertIn(expected,out.getvalue())
+                self.assertNotIn(KEY,out.getvalue())
+                self.assertEqual(cmd.call_count,len(replies))
+                confirm.assert_not_called()
+
     def test_empty_reconnect_returns_to_stopliga_without_contacting_controller(self):
         for reply in ('','  ','\x1b'):
             with self.subTest(reply=reply),wizard.navigation(),redirect_stdout(io.StringIO()) as out, \

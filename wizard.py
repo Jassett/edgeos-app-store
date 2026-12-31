@@ -1910,7 +1910,9 @@ def stopliga_key():
             raw=getpass.getpass('  Local API key (hidden) > ').strip()
             return None if raw in ('','\x1b') else key_value(raw)
         except getpass.GetPassWarning:
-            raise ValueError('Use a private terminal with hidden input for the API key.') from None
+            raise AppMenuError('Use a private terminal with hidden input for the API key.') from None
+        except ValueError:
+            raise AppMenuError('Enter a valid local UniFi API key.') from None
 
 
 class AppMenuError(ValueError):
@@ -1933,16 +1935,31 @@ def stopliga_call(ssh, action, request=None):
         cmd = [ucg.REMOTE, 'stopliga-'+action]
     result = sp.run(ucg.transport(ssh,cmd),input=json.dumps(request or {}).encode(),
                     capture_output=True,timeout=125)
+    if result.returncode==255:result.check_returncode()
     if result.returncode:
         reason = result.stderr.decode(errors='replace').strip()
-        if reason.startswith('StopLiga · ') and reason.isprintable() and len(reason)<200:
+        if action not in ('info','status') and reason.startswith('StopLiga · ') and reason.isprintable() and len(reason)<200:
             raise AppMenuError(reason)
         fallback = ('Could not read StopLiga status. Open Status and diagnostics.'
                     if action in ('info','status') else 'Could not complete StopLiga setup. Check Network and the key.')
         raise app_command_error(result.stderr, fallback)
-    if action in ('inspect','info','options','devices','preview'):
-        return json.loads(result.stdout)
-    return result.stdout.decode().strip()
+    try:
+        if action in ('inspect','info','options','devices','preview'):
+            data=json.loads(result.stdout)
+            if not isinstance(data,dict):raise ValueError()
+            if action=='info':
+                from gateway.stopliga import validate,identifier
+                if not re.fullmatch('[a-f0-9]{64}',data['revision']):raise ValueError()
+                if data['settings'] is not None:data['settings']=validate(data['settings'])
+                if data['route'] is not None:identifier(data['route'])
+            if action in ('inspect','options') and not re.fullmatch('[a-f0-9]{64}',data['pin']):
+                raise ValueError()
+            return data
+        line=result.stdout.decode().strip()
+        if action=='status' and (not line.startswith('StopLiga · ') or not line.isprintable()):raise ValueError()
+        return line
+    except (ValueError,TypeError,KeyError,RecursionError):
+        raise AppMenuError('Could not read the StopLiga response. Open Status and diagnostics.') from None
 
 
 @dataclass
@@ -1993,7 +2010,7 @@ class StopLigaStep:
                 return None
         vpns = {k:v['name'] for k,v in data['vpns'].items() if v['available']}
         if not vpns:
-            raise ValueError('Connect a VPN client in UniFi Network and try again.')
+            raise AppMenuError('Connect a VPN client in UniFi Network and try again.')
         names=list(vpns)
         if len(vpns)==1:
             vpn=names[0]
@@ -2027,14 +2044,14 @@ class StopLigaStep:
                 for mac in clients:devices.setdefault(mac,'Previously selected')
                 keys=sorted(devices,key=lambda m:(devices[m].casefold(),m))
                 if not keys:
-                    raise ValueError('No clients found. Connect a device and try again.')
+                    raise AppMenuError('No clients found. Connect a device and try again.')
                 selected=selector.network_picker([devices[m]+' · '+m for m in keys],ink,
                        initial=[keys.index(m) for m in clients],noun='device',limit=64)
                 if selected is None:return None
                 clients=[keys[i] for i in selected]
         values=validate(dict(vpn=vpn,site=data['site'],pin=data['pin'],existing=existing,isp=isp,clients=clients))
         if isp and isp not in counts:
-            raise ValueError('Selected provider unavailable. Choose a provider from the current list.')
+            raise AppMenuError('Selected provider unavailable. Choose a provider from the current list.')
         return cls(values,vpns[vpn],counts[isp] if isp else preview['count'],key)
 
     def apply(self,ssh,revision):
@@ -2089,7 +2106,7 @@ def stopliga_menu(act,ssh,facts,host):
         if key is None:return resume_menu()
         data=stopliga_call(ssh,'inspect',{'key':key,'reconnect':True})
         if data['site']!=old['site']:
-            raise ValueError('Different site. Current settings kept.')
+            raise AppMenuError('Different site. Current settings kept.')
         if old['pin']!=data['pin']:
             note('The local certificate changed. Check its fingerprint before reconnecting.',tone='gold')
             detail('SHA-256',data['pin'])
@@ -2112,16 +2129,26 @@ def netbird_call(ssh, action, request=None):
     """Use stdin for the setup key, including when managing a gateway over SSH."""
     result=sp.run(ucg.transport(ssh,[ucg.REMOTE,'netbird-'+action]),
                   input=json.dumps(request or {}).encode(),capture_output=True,timeout=130)
+    if result.returncode==255:result.check_returncode()
     if result.returncode:
         reason=result.stderr.decode(errors='replace').strip()
-        if reason.startswith('NetBird · ') and reason.isprintable() and len(reason)<200:
+        if action!='info' and reason.startswith('NetBird · ') and reason.isprintable() and len(reason)<200:
             raise AppMenuError(reason)
         raise app_command_error(result.stderr,'Check NetBird in Status and diagnostics before retrying.')
     try:
+        from gateway.netbird import management_url
         data=json.loads(result.stdout)
-        if isinstance(data,dict) and {'status','state','routing','revision','server'}<=data.keys():
-            return data
-    except ValueError:
+        states={'ready':('Connected','Check sign-in or approval','Reconnecting','Unavailable'),
+                'paused':('Paused',),'linking':('Setup interrupted',),'unlinked':('Not linked',)}
+        if data['status'] not in states[data['state']] or type(data['routing']) is not bool:raise ValueError()
+        if data['state']=='unlinked':
+            if data['server']!='' or data['revision']!='' or data['routing']:raise ValueError()
+        elif not re.fullmatch('[a-f0-9]{32}',data['revision']) or management_url(data['server'])!=data['server']:
+            raise ValueError()
+        count=data.get('peers')
+        if count is not None and (type(count) is not int or count<0):raise ValueError()
+        return data
+    except (ValueError,TypeError,KeyError,RecursionError):
         pass
     raise AppMenuError('Could not read the NetBird response. Check its status.')
 
@@ -2317,7 +2344,8 @@ def configure(apps,facts,host,*,registry=REGISTRY,first_heading=False,ssh=None,s
         if key in registry.local:
             step=LocalStep.collect(registry.local[key],apps,facts,registry)
         elif key in NETWORK_APPS or key=='adguard':
-            step=STEPS[key].collect(apps,facts,host,registry,ssh=ssh,sample=sample)
+            try:step=STEPS[key].collect(apps,facts,host,registry,ssh=ssh,sample=sample)
+            except AppMenuError as exc:raise SetupBlocked(str(exc)) from None
         else:
             step=STEPS[key].collect(apps,facts,host,registry)
         if step is None:
@@ -3264,6 +3292,8 @@ def maintenance(ssh,run,facts,host,offline=False,dns_setup=None,*,terminal=None)
             return netbird_menu(act,ssh,facts,host)
         except (ValueError,sp.TimeoutExpired) as exc:
             return note(str(exc) if isinstance(exc,ValueError) else 'Check NetBird before trying again.',tone='gold')
+        except OSError:
+            return note('Could not read NetBird. Open Status and diagnostics.',tone='gold')
     if act.startswith('stopliga-'):
         try:
             return stopliga_menu(act,ssh,facts,host)
@@ -3271,6 +3301,8 @@ def maintenance(ssh,run,facts,host,offline=False,dns_setup=None,*,terminal=None)
             return note(str(exc),tone='gold')
         except sp.TimeoutExpired:
             return note('StopLiga took too long. Check its status before trying again.',tone='gold')
+        except (ValueError,TypeError,KeyError,AttributeError,OSError,RecursionError):
+            return note('Could not verify StopLiga settings. Reopen StopLiga.',tone='gold')
     if act=='movistar-upgrade':
         note('Use the latest installer. Choose Updates → Update and keep selected apps and data.')
         note('Your saved plan stays off until you apply it in the Movistar menu.')
@@ -3286,12 +3318,19 @@ def maintenance(ssh,run,facts,host,offline=False,dns_setup=None,*,terminal=None)
             return
         try:
             saved=json.loads(sp.check_output(cmd('movistar-info'),stderr=sp.PIPE,timeout=30))
+            if saved['mode'] not in ('active','saved','empty','invalid') or not isinstance(saved['revision'],str) or not saved['revision']:
+                raise ValueError()
+            old=validate(saved['settings']) if saved['settings'] is not None else None
+            if bool(old)!=(saved['mode'] in ('active','saved')):raise ValueError()
+            if saved['mode']=='invalid' and act!='movistar-clear':raise ValueError()
         except sp.CalledProcessError as exc:
             if exc.returncode==255:raise
             message=app_command_error(exc.stderr,'Could not read Movistar settings. Open Status and diagnostics.')
             return note(str(message),tone='gold')
         except sp.TimeoutExpired:
             return note('Reading Movistar settings took too long. Try again shortly.',tone='gold')
+        except (ValueError,KeyError,TypeError,OSError,RecursionError):
+            return note('Could not read Movistar settings. Open Status and diagnostics.',tone='gold')
         if act=='movistar-clear':
             heading('Remove Movistar configuration?',danger=True)
             note('Stop TV and phone. Remove their VLANs, routes, firewall rules and saved settings.')
@@ -3302,7 +3341,6 @@ def maintenance(ssh,run,facts,host,offline=False,dns_setup=None,*,terminal=None)
                     note('Removal incomplete. Check Movistar status before retrying.',tone='error')
                 else:note('Configuration removed. You can set up Movistar again.',tone='green')
             return
-        old=validate(saved['settings']) if saved['settings'] else None
         if act=='movistar-info':
             if old:MovistarStep(old).show()
             else:note('No saved configuration.')
@@ -3333,7 +3371,10 @@ def maintenance(ssh,run,facts,host,offline=False,dns_setup=None,*,terminal=None)
         note('Sign in with your saved credentials.')
         return
     if act=='ts-info':
-        settings=run('ts-info')
+        try:settings=run('ts-info')
+        except (ValueError,TypeError,KeyError,OSError,sp.SubprocessError,RecursionError) as exc:
+            if isinstance(exc,sp.CalledProcessError) and exc.returncode==255:raise
+            return note('Could not read Tailscale status. Open Status and diagnostics.',tone='gold')
         ts_summary(settings)
         approval_help(settings)
         return

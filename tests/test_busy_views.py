@@ -2,6 +2,7 @@
 from contextlib import redirect_stdout
 import fcntl
 import io
+import json
 from pathlib import Path
 import shutil
 import subprocess as sp
@@ -102,3 +103,53 @@ class BusyViews(unittest.TestCase):
             w.maintenance([],None,None,'')
             cmd.assert_called_once()
             self.assertIn('busy',out.getvalue())
+
+    def test_incomplete_app_reports_return_without_confirming_or_printing_private_data(self):
+        private='PRIVATE_TEST_VALUE'
+        extra={
+            'stopliga-clear':dict(settings={'clients':[private]},revision='a'*64,route=None),
+            'netbird-role':dict(state='ready',server='https://example.org/?key='+private,
+                                routing=False,status='Connected',revision='a'*32),
+            'movistar-clear':dict(settings=None,mode='active',revision=private),
+            'ts-info':dict(hostname=private),
+        }
+        for action,data in extra.items():
+            for body in (b'',b'null',b'{}',b'{',json.dumps(data).encode()):
+                with self.subTest(action=action,body=body),redirect_stdout(io.StringIO()) as out, \
+                        patch.object(w,'maintenance_choice',return_value=('View',action,'')), \
+                        patch.object(sp,'run',return_value=sp.CompletedProcess([],0,body,b'')) as cmd, \
+                        patch.object(w,'actions') as confirm,patch.object(w,'stopliga_key') as key:
+                    w.maintenance([],lambda op:ucg.execute([],op),None,'')
+                    self.assertIn('Could not read',out.getvalue())
+                    self.assertNotIn(private,out.getvalue())
+                    cmd.assert_called_once()
+                    confirm.assert_not_called()
+                    key.assert_not_called()
+
+    def test_disconnected_or_interrupted_app_read_is_not_replayed(self):
+        for action in ('stopliga-info','netbird-info','movistar-info','ts-info'):
+            for interrupted in (True,False):
+                def read(cmd,**kwargs):
+                    if interrupted:raise KeyboardInterrupt
+                    result=sp.CompletedProcess(cmd,255,b'',b'private response')
+                    if kwargs.get('check'):result.check_returncode()
+                    return result
+                with self.subTest(action=action,interrupted=interrupted),redirect_stdout(io.StringIO()) as out, \
+                        patch.object(w,'maintenance_choice',return_value=('View',action,'')), \
+                        patch.object(sp,'run',side_effect=read) as cmd:
+                    ssh=['ssh','gateway']
+                    with self.assertRaises(KeyboardInterrupt if interrupted else sp.CalledProcessError) as err:
+                        w.maintenance(ssh,lambda op:ucg.execute(ssh,op),None,'')
+                    if not interrupted:self.assertEqual(err.exception.returncode,255)
+                    self.assertNotIn('private response',out.getvalue())
+                    cmd.assert_called_once()
+
+    def test_app_prefix_alone_does_not_make_an_error_safe_to_display(self):
+        for app in ('NetBird','StopLiga'):
+            failure=sp.CompletedProcess([],1,b'',(app+' · private response').encode())
+            with self.subTest(app=app),redirect_stdout(io.StringIO()) as out, \
+                    patch.object(w,'maintenance_choice',return_value=('View',app.lower()+'-info','')), \
+                    patch.object(sp,'run',return_value=failure) as cmd:
+                w.maintenance([],None,None,'')
+                self.assertNotIn('private response',out.getvalue())
+                cmd.assert_called_once()
