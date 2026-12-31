@@ -97,6 +97,44 @@ class ServiceAliases(unittest.TestCase):
             for expected in (PATHS,{},PATHS):
                 self.assertEqual(ts.route_choices([ROW],*ts.read_lans()),expected)
 
+    def test_picker_does_not_offer_local_next_hops_or_ambiguous_networks(self):
+        # The doctor's ordinary LAN view intentionally omits host addresses.
+        # Tailscale still needs them to check direct LANs and next hops.
+        other='192.168.51.0/24'
+        table=json.dumps([ROW,dict(ROW,dst=other,gateway=self.host)])
+        for label,listing,links,allowed in (
+            ('same',self.names.replace('svc0','br0'),None,True),
+            ('dummy',self.names,[self.owner,self.aux],True),
+            ('duplicate',self.names+'br0 '+self.host+'/32\n',None,False),
+            ('bridge',self.names,[self.owner,dict(self.aux,linkinfo={'info_kind':'bridge'})],False),
+            ('unavailable',self.names,ValueError('bad metadata'),False)):
+            data=('UCG_ARCH=arm64\nUCG_OS=5.2.17\nUCG_NETWORK=10.6.111\nUCG_BUSY=\nUCG_EXISTS=1\n'
+                  'UCG_ZONE=br0 UBIOS_LAN_LOCAL_USER\nUCG_TS_ROUTED=1\n'+
+                  ''.join('UCG_LAN='+row+'\n' for row in listing.splitlines()))
+            transport=['ssh','fixture']
+            def read(cmd,**kwargs):
+                self.assertEqual(cmd[:-1],transport)
+                if cmd[-1]=='ip -4 -j route show table all':return table
+                self.assertEqual(cmd[-1],'ip -j -d -4 addr show scope global')
+                if isinstance(links,Exception):raise links
+                self.assertIsNotNone(links)
+                return json.dumps(links)
+            with self.subTest(label=label),contextlib.redirect_stdout(io.StringIO()), \
+                    patch.object(ucg.sp,'run',return_value=Mock(returncode=0,stdout=data.encode())), \
+                    patch.object(ucg.sp,'check_output',side_effect=read) as live:
+                facts=ucg.execute(transport,'doctor')
+                live.assert_not_called()
+                with patch.object(w.selector,'keyboard',return_value=contextlib.nullcontext(1)), \
+                        patch.object(w.selector,'viewport',return_value=(138,40)), \
+                        patch.object(w.selector,'read_command',return_value='q'), \
+                        contextlib.redirect_stdout(io.StringIO()) as out:
+                    w.sharing_options(facts,w.initial_node(),installing=True)
+                self.assertEqual('Share '+LAN in out.getvalue(),allowed)
+                self.assertEqual('Share '+DEST in out.getvalue(),allowed)
+                self.assertNotIn('Share '+other,out.getvalue())
+                self.assertEqual(live.call_count,1+int(links is not None))
+                self.assertEqual(w.eligible_lans(facts),[ucg.lan('192.168.10.1/24')])
+
     def test_only_standalone_hosts_need_link_metadata(self):
         from gateway import lan
         inline=self.names.replace('svc0','br0')
@@ -287,6 +325,50 @@ class AutoSharing(unittest.TestCase):
 
 
 class Wizard(unittest.TestCase):
+    def test_text_sharing_is_independent_of_the_management_lan(self):
+        extra='192.168.11.1/24'
+        facts=ucg.Facts('arm64',{'192.168.10.1/24':['br0'],extra:['br1'],'10.0.0.1/8':['br2']},set(),True,
+                        zones={d:'UBIOS_LAN_LOCAL_USER' for d in ('br0','br1','br2')})
+        # A conflicting host prevents advertising the primary, but not another LAN.
+        records=[('br0','192.168.10.1/24'),('br0','192.168.10.1/32'),('br1',extra),('br2','10.0.0.1/8')]
+        facts.sharing_view=lambda:ucg.sharing_view([],facts,records)
+        node=dict(NODE,subnets=[LAN])
+        with patch.object(w.selector,'reserved_rows',0),patch.object(w,'node_name',return_value='gateway'), \
+                patch.object(w,'yn',side_effect=[True,True,False]), \
+                patch.object(ucg.sp,'check_output',return_value='[]'), \
+                patch('builtins.input',side_effect=['','1']) as choices, \
+                patch.object(w,'confirm_sharing',side_effect=lambda wanted,*a:wanted), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            result=w.ts_proposal(facts,'192.168.10.1',node,False)
+        self.assertEqual(choices.call_count,2)
+        self.assertIn('Some saved networks are unavailable',out.getvalue())
+        self.assertNotIn('AdGuard',out.getvalue())
+        self.assertNotIn('10.0.0.0/8',out.getvalue())
+        self.assertEqual(result['subnets'],['192.168.11.0/24'])
+
+    def test_text_no_sharing_does_not_read_route_or_link_state(self):
+        facts=ucg.Facts('arm64',{},set(),True,sharing_view=Mock(side_effect=AssertionError))
+        with patch.object(w.selector,'reserved_rows',0),patch.object(w,'node_name',return_value='gateway'), \
+                patch.object(w,'yn',side_effect=[True,False,False]), \
+                patch.object(w,'confirm_sharing',side_effect=lambda wanted,*a:wanted), \
+                contextlib.redirect_stdout(io.StringIO()):
+            result=w.ts_proposal(facts,'192.168.10.1',dict(NODE,routed=PATHS),False)
+        facts.sharing_view.assert_not_called()
+        self.assertNotIn('routed',result)
+        self.assertEqual(result['subnets'],[])
+
+    def test_incomplete_records_only_withhold_unconfirmed_sharing_options(self):
+        data=('UCG_ARCH=arm64\nUCG_OS=5.2.17\nUCG_NETWORK=10.6.111\nUCG_BUSY=\nUCG_EXISTS=1\n'
+              'UCG_ZONE=br0 UBIOS_LAN_LOCAL_USER\nUCG_TS_ROUTED=1\nUCG_LAN=br0 192.168.10.1/24\n'
+              'UCG_LAN=br0 192.168.10.20/32\nUCG_LAN=br1 invalid record\n')
+        with patch.object(ucg.sp,'run',return_value=Mock(returncode=0,stdout=data.encode())), \
+                contextlib.redirect_stdout(io.StringIO()):
+            facts=ucg.execute([],'doctor')
+            view=facts.sharing_view()
+        self.assertFalse(w.eligible_lans(view))
+        self.assertIsNone(view.routed_choices)
+        self.assertEqual(w.eligible_lans(facts),[ucg.lan('192.168.10.1/24')])
+
     def options(self,keys,info=None):
         facts=ucg.Facts('arm64',{'192.168.10.1/24':['br0']},set(),False,zones=ZONES,
                         routed_choices=lambda:dict(PATHS))

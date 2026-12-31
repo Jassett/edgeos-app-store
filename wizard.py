@@ -1367,6 +1367,7 @@ def routed_selection(settings,paths):
 
 def sharing_options(facts, info, *, installing=False):
     """Edit a proposal locally. No node or account changes before confirmation."""
+    if facts.sharing_view:facts=facts.sharing_view()
     paths=routed_options(facts,info)
     routes = set(info['subnets']) | set(info.get('routed',{}))
     labels = {}
@@ -1564,19 +1565,28 @@ def ts_proposal(facts,host,info,new):
     incoming=yn('Allow incoming Tailscale connections?',info['incoming'])
     selected=[]
     exit_node=False
-    paths=routed_options(facts,info)
+    paths={}
     previous=set(info['subnets'])|set(info.get('routed',{}))
     if incoming:
         if yn('Share networks with Tailscale?',bool(previous)):
-            nets=networks(facts,host)
-            describe(facts,nets)
-            nets=list(nets)
+            sharing=facts.sharing_view() if facts.sharing_view else facts
+            paths=routed_options(sharing,info)
+            # Subnet sharing does not require the AdGuard management LAN.
+            nets=sorted((a for a in eligible_lans(sharing)
+                         if a.network.prefixlen>=16 and str(a.network) not in paths),
+                        key=lambda a:(str(a.ip)!=str(host),int(a.ip)))
+            describe(sharing,nets)
             for net,via in sorted(paths.items()):
                 nets.append(ip.IPv4Interface(net))
                 print(f"  {len(nets)}  {net} via {via.split('@')[0]}")
             current=[str(i+1) for i,a in enumerate(nets) if str(a.network) in previous]
-            default=','.join(current) if len(current)==len(previous) else ''
-            selected=ask_valid('Network numbers separated by commas or 0 for none',default or '0',
+            default=','.join(current) or '0'
+            if len(current)!=len(previous):
+                note('Some saved networks are unavailable. Choose a new selection or press Ctrl+C to cancel.',tone='gold')
+                default=''
+            elif not nets:
+                note('No eligible private LANs detected.',tone='gold')
+            selected=ask_valid('Network numbers separated by commas or 0 for none',default,
                                lambda raw:share_selection(raw,nets))
         exit_node=yn('Offer the gateway as an exit node?',info['exit_node'])
     wanted=dict(info,hostname=name,subnets=selected,exit_node=exit_node,incoming=incoming)

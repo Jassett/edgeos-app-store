@@ -562,14 +562,38 @@ def transport(ssh,cmd):
     if not ssh:raise ValueError('Connection not configured')
     return [*ssh,shlex.join(cmd)]
 
-def routed_choices(ssh,facts):
+def sharing_view(ssh,facts,records):
+    """Keep ambiguous host records out of the picker without changing other apps."""
+    from dataclasses import replace
+    from gateway.ts_options import standalone_hosts,subnet_inventory
+    try:
+        if standalone_hosts(records):
+            from gateway.lan import service_hosts
+            def read(*args):
+                return sp.check_output(transport(ssh,list(args)),stderr=sp.DEVNULL,timeout=8)
+            records=service_hosts(records,read=read)
+        lans,_=subnet_inventory(records)
+    except (ValueError,RecursionError):
+        # A partial address record must not become a positive routing decision.
+        return replace(facts,zones={},sharing_view=None,routed_choices=None)
+    unresolved=[(d,a.network) for d,a in lans if a.network.prefixlen>30]
+    zones=facts.zones.copy()
+    for dev,addr in lans:
+        if addr.network.prefixlen<=30 and any(other==dev or net.overlaps(addr.network) for other,net in unresolved):
+            zones.pop(dev,None)
+    return replace(facts,zones=zones,sharing_view=None,
+                   routed_choices=lambda:routed_choices(ssh,facts,records))
+
+
+def routed_choices(ssh,facts,records=None):
     """Only request routing data when opening Tailscale setup."""
     from gateway.ts_options import route_choices
     try:
         table=sp.check_output(transport(ssh,['ip','-4','-j','route','show','table','all']),
                               stderr=sp.DEVNULL,timeout=8)
-        return route_choices(json.loads(table),[(d,a) for a,devs in facts.addresses.items()
-                                                for d in devs],facts.zones)
+        if records is None:
+            records=[(d,a) for a,devs in facts.addresses.items() for d in devs]
+        return route_choices(json.loads(table),records,facts.zones)
     except (ValueError,OSError,sp.SubprocessError,KeyError,TypeError,RecursionError):
         return {}
 
@@ -706,6 +730,9 @@ def execute(ssh, action, args=(), data=None, *, status_view=None, capture_errors
         facts = Facts.parse(output)
         if 'UCG_TS_ROUTED=1' in output.splitlines():
             facts.routed_choices=lambda:routed_choices(ssh,facts)
+            records=[line[8:].split(' ',1) for line in output.splitlines() if line.startswith('UCG_LAN=')]
+            if any(raw.endswith(('/31','/32')) for _,raw in records):
+                facts.sharing_view=lambda:sharing_view(ssh,facts,records)
         report('compatibility','Gateway ·',facts.compatibility)
         if facts.link:
             report('site',"Site Manager · TCP 8883 connection", "detected" if facts.link[0]=='yes' else "unconfirmed",

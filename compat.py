@@ -444,6 +444,8 @@ class Facts:
     zerotier_beta: str = ''  # Older managers can only run a temporary store preview.
 
     routed_choices: Callable[[],dict[str,str]] | None = field(default=None,repr=False,compare=False)
+    # Prepare a separate Tailscale view only when the sharing picker opens.
+    sharing_view: Callable[[],Facts] | None = field(default=None,repr=False,compare=False)
     # Dashboard-only inventory. Never publish tunnels as LANs or DNS sources.
     teleport: tuple = ()
 

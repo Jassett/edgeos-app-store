@@ -332,7 +332,7 @@ def parse_row(row):
             'Source outside the LAN or too broad')
     return a,n
 
-def service_hosts(live):
+def service_hosts(live, *, read=None):
     """Recognize an auxiliary address only with matching kernel link metadata."""
     # Do not incur another process in the ordinary case. A /32 already on
     # a LAN interface is checked directly by location_error.
@@ -356,7 +356,7 @@ def service_hosts(live):
     try:
         # Never trust a label or accept the host as a gateway. Recheck even
         # on cache hits, since a link can be recreated with the same address.
-        links=json.loads(command('ip','-j','-d','-4','addr','show','scope','global'))
+        links=json.loads((read or command)('ip','-j','-d','-4','addr','show','scope','global'))
         devices={r['ifname']:r for r in links}
         if len(devices)!=len(links):return live
         # A reprovision between reads can add a second LAN or address.

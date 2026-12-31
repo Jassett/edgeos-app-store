@@ -160,6 +160,10 @@ def route_choices(rows,addresses,zones):
             result[str(net)]=path
     return result
 
+def standalone_hosts(addresses):
+    hosts={dev for dev,raw in addresses if raw.endswith('/32')}
+    return hosts.difference(dev for dev,raw in addresses if not raw.endswith('/32')) if hosts else hosts
+
 def read_lans():
     records=run(str(C/'manage'),'lan-records','--sharing').splitlines()
     addresses=[v.split() for v in records if v.strip()]
@@ -176,8 +180,7 @@ def read_lans():
     # Require the same live kernel evidence for standalone /32s as DNS does.
     # Aliases on the same interface already go through subnet_inventory.
     # Load the extra parser only for hosts on otherwise unnumbered devices.
-    hosts={dev for dev,raw in addresses if raw.endswith('/32')}
-    if hosts and hosts.difference(dev for dev,raw in addresses if not raw.endswith('/32')):
+    if standalone_hosts(addresses):
         if __name__=='__main__':
             ui=str(Path(__file__).resolve().parent/'ui')
             if ui not in sys.path:sys.path.insert(0,ui)
