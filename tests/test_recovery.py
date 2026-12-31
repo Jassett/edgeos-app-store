@@ -64,7 +64,7 @@ else finish_dns_resume cancel "$3" "$4"; fi
                 first=mode.startswith('first-')
                 mode=mode.removeprefix('first-')
                 if not first:(root/'lan-paused.json').write_bytes(b'old')
-                p=sp.run(['bash','-c',script,'test',d,mode,'none' if first else digest(b'old'),digest(b'pending')],
+                p=sp.run(['bash','-s','--',d,mode,'none' if first else digest(b'old'),digest(b'pending')],input=script,
                          capture_output=True,text=True,timeout=10)
                 self.assertEqual(p.returncode==0,mode in ('success','cancel'),p.stderr)
                 self.assertEqual('UCG_DNS_REVISION='+digest(b'pending') in p.stdout,
@@ -106,7 +106,7 @@ addition_paths adguard
             (Path(d)/'lan-paused.json').write_text('obsolete')
             remote=Path(d)/'tsdns.json'
             remote.write_text('remote configuration')
-            result=sp.run(['bash','-c',script,'local',d],capture_output=True,text=True,timeout=10)
+            result=sp.run(['bash','-s','--',d],input=script,capture_output=True,text=True,timeout=10)
             self.assertEqual(result.returncode,0,result.stderr)
             self.assertEqual((Path(d)/'lan-paused.json').read_text(),'selection')
             self.assertEqual(remote.read_text(),'remote configuration')
@@ -165,7 +165,7 @@ edit_dns "$3" test
                 (base/'enabled').touch()
                 (base/'owner').write_text('# ucg-fiber-tools v1\n')
                 digest=hashlib.sha256(f.read_bytes()).hexdigest() if mode!='stale' else 'mismatch'
-                result=sp.run(['bash','-c',script,'local',d,mode,digest],
+                result=sp.run(['bash','-s','--',d,mode,digest],input=script,
                               capture_output=True,text=True,timeout=10)
                 self.assertEqual(result.returncode==0,mode=='ok',result.stderr)
                 self.assertEqual(f.read_text(),'new' if mode=='ok' else 'old')
@@ -314,7 +314,8 @@ fi
         if not real_check:
             setup+='\ncheck(){ fixture_check "$@"; }\n'
         with tempfile.TemporaryDirectory() as tmp:
-            r=sp.run(['bash','-c',source+setup+body],cwd=tmp,text=True,capture_output=True,
+            # A combined manager and recovery scenario can exceed the Linux per-argument limit.
+            r=sp.run(['bash','-s','--'],input=source+setup+body,cwd=tmp,text=True,capture_output=True,
                      env={'PY':sys.executable,'PATH':'/usr/bin:/bin'},timeout=15)
             self.assertEqual(r.returncode==0,expect_ok,r.stdout+r.stderr)
             return (Path(tmp)/'events').read_text().splitlines()

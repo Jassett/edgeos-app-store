@@ -273,7 +273,7 @@ show
                 for name in ('versions','lan.json','commands'):(root/name).touch()
                 if mode!='off':
                     (root/('ipv6-deferred' if mode=='deferred' else 'lan6.json')).write_text('saved')
-                p=sp.run(['bash','-c',script,'test',work,mode],capture_output=True,text=True,timeout=5)
+                p=sp.run(['bash','-s','--',work,mode],input=script,capture_output=True,text=True,timeout=5)
                 self.assertEqual(p.returncode,0,p.stderr)
                 self.assertNotIn('private output',p.stdout+p.stderr)
                 self.assertIn(('AdGuard',*expected),w.status_summary(p.stdout))

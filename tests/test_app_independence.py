@@ -110,7 +110,7 @@ ts_policy
             for routed in (False,True):
                 if routed:(directory/'routed.json').touch()
                 for valid in ('yes','no'):
-                    result=sp.run(['bash','-c',script,'test',tmp,valid],text=True,
+                    result=sp.run(['bash','-s','--',tmp,valid],input=script,text=True,
                                   capture_output=True,timeout=5)
                     self.assertEqual(result.returncode,0 if valid=='yes' else 1,result.stderr)
                     self.assertIn('checked',result.stdout)
@@ -121,7 +121,7 @@ ts_policy
         source=ucg.manager_source().decode().split('\ncase "${1:-}" in\n    trial|exercise|',1)[0]
         script=source+'\nfixture=$1\nstate(){ echo "$fixture"; }\nts(){ echo "$@"; }\nts_policy\n'
         for status in ('Running','NeedsLogin','Stopped','NeedsMachineAuth'):
-            result=sp.run(['bash','-c',script,'test',status],text=True,capture_output=True,timeout=5)
+            result=sp.run(['bash','-s','--',status],input=script,text=True,capture_output=True,timeout=5)
             self.assertEqual(result.returncode,0,result.stderr)
             self.assertIn('--accept-routes=false',result.stdout)
             self.assertIn('--netfilter-mode=off',result.stdout)
@@ -191,11 +191,11 @@ class PreviousManager(unittest.TestCase):
             for name in ('tsdns.json','ucgf-tsdns.service'):
                 f=Path(tmp)/name
                 f.write_text('keep')
-                result=sp.run(['bash','-c',check,'test',tmp],capture_output=True,timeout=5)
+                result=sp.run(['bash','-s','--',tmp],input=check.encode(),capture_output=True,timeout=5)
                 self.assertNotEqual(result.returncode,0)
                 self.assertEqual(f.read_text(),'keep')
                 f.unlink()
-            sp.run(['bash','-c',check,'test',tmp],check=True,timeout=5)
+            sp.run(['bash','-s','--',tmp],input=check.encode(),check=True,timeout=5)
 
     def test_confirmed_legacy_cleanup_does_not_run_the_old_node_policy(self):
         source=ucg.manager_source().decode().split('\ncase "${1:-}" in\n    trial|exercise|',1)[0]
@@ -235,7 +235,7 @@ else:sys.exit(1)
                 config=d/'tsdns.json'
                 if mode=='symlink':config.symlink_to(d/'lan.json')
                 else:config.write_text('configured')
-                result=sp.run(['bash','-c',check,'test',tmp],capture_output=True,timeout=10,text=True)
+                result=sp.run(['bash','-s','--',tmp],input=check,capture_output=True,timeout=10,text=True)
                 ok=mode in ('ok','interrupted')
                 self.assertEqual(result.returncode==0,ok,result.stderr)
                 self.assertEqual((d/'lan.json').read_text(),'local')
@@ -372,7 +372,7 @@ update_scope "$D/pending"
 [[ $APPS == adguard ]]
 """
         with tempfile.TemporaryDirectory() as d:
-            sp.run(['bash','-c',body,'test',d],check=True,capture_output=True,timeout=5)
+            sp.run(['bash','-s','--',d],input=body.encode(),check=True,capture_output=True,timeout=5)
 
     def test_dashboard_retry_only_for_a_verified_access_fix(self):
         source=ucg.manager_source().decode()
@@ -431,7 +431,7 @@ systemctl(){ (( ++tries > limit )); }
 panel_ready
 """
         for limit,success in ((0,True),(3,True),(999,False)):
-            result=sp.run(['bash','-c','limit='+str(limit)+'\n'+body],capture_output=True,timeout=4)
+            result=sp.run(['bash','-s','--'],input=('limit='+str(limit)+'\n'+body).encode(),capture_output=True,timeout=4)
             self.assertEqual(result.returncode==0,success,result.stderr)
 
 

@@ -261,7 +261,7 @@ mv(){
 sha256sum(){ command shasum -a 256 -c SHA256SUMS >/dev/null; }
 """
         body+='\nif [[ $MODE == remove-* ]]; then load_apps "$C"; remove_app "${MODE#remove-}" both; elif [[ $MODE == cleanup ]]; then load_apps "$C"; uninstall purge; elif [[ $MODE == repair ]]; then undo_addition; else load_apps "$PWD"; add_application; fi\n'
-        return sp.run(['bash','-c',body,'test',str(self.root),mode],env={'PY':sys.executable},
+        return sp.run(['bash','-s','--',str(self.root),mode],input=body,env={'PY':sys.executable},
                       cwd=self.incoming,capture_output=True,text=True,timeout=20)
 
     def test_remove_adguard_only(self):

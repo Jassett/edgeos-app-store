@@ -48,7 +48,7 @@ systemd-run(){
 run(){ refresh_dns_watcher @none rel.old update; }
 """
         with tempfile.TemporaryDirectory() as d:
-            result = sp.run(['bash','-c',functions+setup+script,'local',d],
+            result = sp.run(['bash','-s','--',d],input=functions+setup+script,
                             text=True,capture_output=True,timeout=10)
         self.assertEqual(result.returncode,0,result.stderr)
         return result.stdout.splitlines()
