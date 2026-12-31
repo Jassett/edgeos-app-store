@@ -120,7 +120,14 @@ curl(){
     esac
 }
 '''+source[source.index('tmp=$(mktemp'):].replace('/data','"$LAB"').replace('</dev/tty','</dev/null')
-            result=sp.run(['bash','-c',script,'installer',*args],cwd=lab,text=True,capture_output=True,
+            command=['bash','-c',script,'installer',*args]
+            if interrupt:
+                # A background test runner may inherit SIG_IGN. Model the
+                # foreground terminal before Bash installs its own INT trap.
+                reset=('import os,signal,sys; signal.signal(signal.SIGINT,signal.SIG_DFL); '
+                       'os.execvp(sys.argv[1],sys.argv[1:])')
+                command=[sys.executable,'-IBS','-c',reset,*command]
+            result=sp.run(command,cwd=lab,text=True,capture_output=True,
                           env=dict(LAB=str(lab),PY=sys.executable,INTERRUPT='yes' if interrupt else 'no'),timeout=8)
             self.urls=(lab/'urls').read_text().splitlines()
             self.waits=(lab/'sleeps').read_text().splitlines() if (lab/'sleeps').exists() else []
