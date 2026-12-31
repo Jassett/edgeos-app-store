@@ -347,6 +347,40 @@ class IPv6Policy(unittest.TestCase):
         self.cli('clear')
         self.assertFalse(self.fw.targets or self.fw.guards)
 
+    def test_local_delivery_loss_and_address_moves_do_not_pass_warm_checks(self):
+        self.start_multiple()
+        def local(dst,dev):
+            return dict(type='local',dst=dst,dev=dev,table='local',protocol='kernel')
+        routes=self.fw.routes+[local(ADDRESS,'br0')]
+        self.fw.routes=routes+[local(GLOBAL+'/128','br5')]
+        for devices in ([],['br8'],['br5','br8']):
+            with self.subTest(devices=devices):
+                lan.watch_ipv6(self.rows,PORT)
+                previous=lan.watch_ipv6(self.rows,PORT)
+                self.fw.routes=routes+[local(GLOBAL,dev) for dev in devices]
+                self.assertEqual(self.cli('auto'),[record()])
+                row=self.cli('info')['networks'][1]
+                self.assertEqual((row['reason'],row['waiting']),('ambiguous' if devices else 'missing',True))
+                with self.assertRaisesRegex(ValueError,'address changed'):self.cli('verify')
+                with self.assertRaisesRegex(lan.IPv6Partial,'br5'):lan.watch_ipv6(self.rows,PORT,previous)
+                self.assertEqual(len(self.fw.targets),2)
+                self.assertTrue(all('br0' in r for r in self.fw.targets))
+                self.assertEqual(len(self.fw.guards),16)
+                self.fw.routes=routes+[local(GLOBAL,'br5')]
+                lan.watch_ipv6(self.rows,PORT)
+                self.cli('verify')
+                self.assertEqual(len(self.fw.targets),4)
+
+    def test_local_route_check_preserves_explicit_and_legacy_reporting(self):
+        self.fw.routes=[dict(type='local',dst='::/0',dev='lo',table=42,protocol='static')]
+        self.assertEqual(self.cli('auto'),[record()])
+        loopback=dict(type='local',dst='::1',dev='lo',protocol='kernel')
+        for route in [dict(type='local',dst=ADDRESS,dev='lo',protocol=2),
+                      dict(type='local',dst=ADDRESS,dev='br0',table='local',protocol='static'),
+                      dict(type='local',dst=ADDRESS+'/128',dev='lo',table=255,protocol='static')]:
+            self.fw.routes=[loopback,route]
+            self.assertEqual(self.cli('auto'),[record()])
+
     def test_loss_of_carrier_with_address_retained_only_pauses_affected_lan(self):
         self.start_multiple()
         link=self.fw.links[-1]

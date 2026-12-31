@@ -1024,7 +1024,12 @@ def ipv6_links():
         require(isinstance(link.get('addr_info'),list) and isinstance(link.get('ifname'),str),
                 'Invalid IPv6 interface')
     wan=set()
+    local={}
     for route in routes:
+        if (route.get('type')=='local' and route.get('dev') and route.get('dst')
+                and (route.get('table') in ('local',255,'255') or route.get('protocol') in ('kernel',2,'2'))):
+            host=route['dst'].removesuffix('/128')
+            if ':' in host and '/' not in host:local.setdefault(host,set()).add(route['dev'])
         if route.get('dst') not in ('default','::/0') or route.get('type','unicast')!='unicast':
             continue
         hops=route.get('nexthops',route.get('multipath',[route]))
@@ -1032,6 +1037,10 @@ def ipv6_links():
         for hop in hops:
             require(hop.get('dev'),'Unknown IPv6 default route')
             wan.add(hop['dev'])
+    # Use local host routes when reported. This second read also catches
+    # an address removed or moved after the interface list was read.
+    if local:
+        for link in links:link['_local_routes']=local
     return links,wan
 
 
@@ -1068,6 +1077,10 @@ def ipv6_address(dev,links,wan,*,networks=None):
     if len(candidates)!=1:
         return '', 'ambiguous' if candidates else 'missing'
     addr=candidates[0]
+    if '_local_routes' in link:
+        owners=link['_local_routes'].get(str(addr.ip))
+        if not owners:return '', 'missing'
+        if owners not in ({dev},{'lo'}):return '', 'ambiguous'
     for link in links:
         if link['ifname']==dev:
             continue
