@@ -1221,7 +1221,9 @@ def status_summary(output, *, failed=False):
         elif not ready or services.get('adguard',('active',))[0]!='active':
             add('AdGuard','Check DNS and dashboard','error')
         elif rules and dns==('active','enabled'):
-            if '· IPv6 filtering unconfirmed. Check AdGuard Home → IPv6 DNS.' in report:
+            if '· IPv6 DNS · Check the route back to LAN clients.' in report:
+                add('AdGuard','IPv4 active · Check IPv6 routes','gold')
+            elif '· IPv6 filtering unconfirmed. Check AdGuard Home → IPv6 DNS.' in report:
                 add('AdGuard','IPv4 active · Check IPv6 DNS','gold')
             elif '· IPv6 DNS filtering verified over UDP and TCP' in report:
                 add('AdGuard','Filtering DNS · IPv4 + IPv6','green')
@@ -2627,6 +2629,7 @@ def ipv6_info(ssh):
     if type(report['orphaned']) is not bool or not isinstance(rows,list) or len(rows)>32:raise ValueError()
     for row in rows:
         if (type(row['enabled']) is not bool or type(row.get('waiting',False)) is not bool
+                or type(row.get('check_route',False)) is not bool
                 or not isinstance(row['reason'],str)
                 or row['reason'] not in (*IPV6_REASONS,'ready')
                 or not re.fullmatch('[A-Za-z0-9_.-]{1,15}',row['dev'])):raise ValueError()
@@ -2649,6 +2652,8 @@ def ipv6_lines(rows,verified,*,compact=0):
         if waiting:
             status='Waiting' if reason=='ready' else short[reason] if compact else 'Waiting · '+short[reason]
             tone='gold'
+        elif row.get('check_route'):
+            status,tone='Check IPv6 routes','gold'
         elif reason!='ready':
             status=IPV6_REASONS[reason]
             tone='gold' if row['enabled'] else 'muted'
@@ -2677,6 +2682,8 @@ def ipv6_summary(ssh):
         return note(f'IPv6 DNS · {waiting} {noun} waiting. {warning}Selection saved. The router checks again automatically.',tone='gold')
     active=[row for row in rows if row['enabled'] and row['reason']=='ready']
     if verified=='yes' and active and len(active)==sum(row['enabled'] for row in rows):
+        if any(row.get('check_route') for row in active):
+            return note('IPv6 DNS · Check the route back to LAN clients. Test DNS from a device on each selected network.',tone='gold')
         detail('IPv6 DNS',f'Active on {len(active)} of {len(rows)} networks on this router.','green')
         if len(active)<=min(3,max(1,selector.viewport()[1]-20)):
             for row in active:
@@ -2704,6 +2711,7 @@ def ipv6_menu(ssh):
         change=not waiting and (any((row['reason']=='ready')!=row['enabled'] for row in rows) or verified=='no')
         if waiting:state='Waiting for IPv6'
         elif verified=='no' or any(row['enabled'] and row['reason']!='ready' for row in rows):state='IPv6 unconfirmed'
+        elif any(row.get('check_route') for row in rows):state='Check IPv6 routes'
         elif not ready:state='IPv4 only'
         elif change:state='IPv6 available'
         else:state='Active on router'

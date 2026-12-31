@@ -381,6 +381,33 @@ class IPv6Policy(unittest.TestCase):
             self.fw.routes=[loopback,route]
             self.assertEqual(self.cli('auto'),[record()])
 
+    def test_missing_return_route_only_warns_in_diagnostics(self):
+        self.start_multiple()
+        self.fw.routes.extend([dict(type='local',dst=addr,dev=dev,protocol='kernel')
+                              for addr,dev in [(ADDRESS,'br0'),(GLOBAL,'br5')]])
+        self.fw.routes.append(dict(dst='fd42:16::/64',dev='br0'))
+        previous=lan.watch_ipv6(self.rows,PORT)
+        self.fw.changes.clear()
+        report=self.cli('info')['networks']
+        self.assertNotIn('check_route',report[0])
+        self.assertTrue(report[1]['check_route'])
+        self.assertEqual(report[1]['reason'],'ready')
+        self.assertEqual(self.cli('auto'),[record(),record(GLOBAL,'br5')])
+        self.cli('verify')
+        with redirect_stdout(io.StringIO()) as buff:lan.main('ipv6-verify','report')
+        self.assertEqual(buff.getvalue(),'check-route\n')
+        lan.watch_ipv6(self.rows,PORT,previous)
+        self.assertFalse(self.fw.changes)
+        self.assertEqual(len(self.fw.targets),4)
+        for route in [dict(dst='2a02:111:222::/48',dev='br5'),
+                      dict(dst='2a02:111:222::4',table=411,dev='br5'),
+                      dict(dst='2a02:111:222::/64',nhid=11),
+                      dict(dst='2a02:111:222::/64',nexthops=[dict(dev='br5')])]:
+            self.fw.routes.append(route)
+            self.assertNotIn('check_route',self.cli('info')['networks'][1])
+            self.cli('verify','report')
+            self.fw.routes.pop()
+
     def test_loss_of_carrier_with_address_retained_only_pauses_affected_lan(self):
         self.start_multiple()
         link=self.fw.links[-1]

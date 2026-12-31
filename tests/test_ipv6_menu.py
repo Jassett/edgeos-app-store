@@ -236,6 +236,27 @@ class IPv6Menu(unittest.TestCase):
         self.assertIn('Check UniFi IPv6 DNS.',self.text())
         self.execute.assert_not_called()
 
+    def test_route_warning_does_not_offer_to_reapply_a_working_profile(self):
+        self.command.return_value=report(dict(network(enabled=True),check_route=True),state='yes')
+        w.ipv6_menu([])
+        self.assertIn('Check IPv6 routes',self.text())
+        self.assertNotIn('Active on router',self.text())
+        self.buttons.assert_called_once_with('Test locally','Back',safe_default=True)
+        w.ipv6_summary([])
+        self.assertIn('Check the route back to LAN clients.',self.text())
+        self.execute.assert_not_called()
+
+    def test_route_hint_cannot_hide_a_failed_filter_check(self):
+        self.command.return_value=report(dict(network(enabled=True),check_route=True),
+                                         network(1,"stale",True),state='no',orphaned=True)
+        w.ipv6_menu([])
+        self.assertIn('IPv6 unconfirmed',self.text())
+        self.assertIn('Check IPv6 routes',self.text())
+        self.assertIn('Network changed. Review the selection',self.text())
+        w.ipv6_summary([])
+        self.assertIn('IPv6 filtering unconfirmed',self.text())
+        self.execute.assert_not_called()
+
     def test_status_checks_only_saved_ipv6_and_never_treats_a_failure_as_success(self):
         source=(ucg.GATEWAY/'manage').read_text()
         functions,unused=source.split('\ncase "${1:-}" in\n    trial|exercise|',1)
@@ -259,13 +280,14 @@ check(){
 multi_dns(){
     echo "$*" >>"$D/commands"
     echo 'private output' >&2
-    [[ $mode == healthy ]]
+    if [[ $mode == routes ]];then echo check-route;else [[ $mode == healthy ]];fi
 }
 updates_needed(){ return 1; }
 connectivity(){ :; }
 show
 """
         for mode,expected in [('off',('Filtering DNS','green')),('healthy',('Filtering DNS · IPv4 + IPv6','green')),
+                              ('routes',('IPv4 active · Check IPv6 routes','gold')),
                               ('deferred',('IPv4 active · Check IPv6 DNS','gold')),
                               ('failed',('IPv4 active · Check IPv6 DNS','gold'))]:
             with self.subTest(mode=mode),tempfile.TemporaryDirectory() as work:
@@ -277,7 +299,7 @@ show
                 self.assertEqual(p.returncode,0,p.stderr)
                 self.assertNotIn('private output',p.stdout+p.stderr)
                 self.assertIn(('AdGuard',*expected),w.status_summary(p.stdout))
-                self.assertEqual((root/'commands').read_text(),'ipv6-verify\n' if mode in ('healthy','failed') else '')
+                self.assertEqual((root/'commands').read_text(),'ipv6-verify report\n' if mode in ('healthy','routes','failed') else '')
 
     def test_waiting_plain_terminal_keeps_the_number_and_back_on_one_line(self):
         # Exercise the actual numbered prompt on consoles without arrow keys.

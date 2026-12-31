@@ -8,7 +8,9 @@ UniFi keeps port 53. The manager redirects selected clients to AdGuard and tests
 
 IPv4 checks cover the whole selection. A failed IPv4 check can return all selected LANs to UniFi DNS. IPv6 checks each network separately, so a missing IPv6 prefix can leave other LANs filtering. If UniFi removes the private port protections and the manager cannot restore them, it restarts AdGuard with IPv6 listeners disabled.
 
-After a restart, IPv4 can run on its own until all saved IPv6 networks pass their checks. Recovery checks the same bridges every five minutes and can adopt a new delegated prefix. It makes one automatic activation attempt per prefix per boot. Open **AdGuard Home → IPv6 DNS** to check progress or retry. **Waiting** keeps your selection.
+After a restart, IPv4 can run on its own until all saved IPv6 networks pass their checks. Recovery checks the same bridges every five minutes and can adopt a new delegated prefix. If a checked address disappears during activation, the store can try once more when it returns.
+
+Open **AdGuard Home → IPv6 DNS** to check progress or retry. **Waiting** keeps your selection. **Check IPv6 routes** means the gateway could not confirm a route back to your clients. Test DNS from a device on each affected network.
 
 If UniFi removes a gateway address, restore it before restarting AdGuard or changing DNS networks. Even an unselected LAN can have a configured listener. To stop filtering a network, deselect it in the DNS network picker.
 
@@ -48,6 +50,7 @@ Choose **Maintenance → Repair after a reboot or update → Repair**. Recovery 
 | Download failed | Check gateway DNS and HTTPS access to GitHub. Stop on a checksum mismatch. |
 | Adding an app failed | Run Repair and verify the original app. Keep any `failed-add.*` folders private. |
 | Dashboard unavailable | Check its IP, port, certificate and [allowed clients](maintenance.md#change-dashboard-access). |
+| Interrupted dashboard update | Run Repair before editing access. If the saved networks no longer match, restore the previous LAN configuration and retry. New VLANs stay excluded. |
 | Filtering still paused | Check upstream DNS and the `dns-healthcheck.test` rule. Review **AdGuard Home → Enable DNS for configured networks** before enabling. |
 
 ## Roll back or uninstall

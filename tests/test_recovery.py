@@ -73,6 +73,47 @@ else finish_dns_resume cancel "$3" "$4"; fi
                     self.assertEqual((root/name).read_bytes() if (root/name).exists() else None,data)
                 self.assertEqual((root/'events').read_text().splitlines(),events)
 
+    def test_ipv6_can_retry_one_missing_address_but_never_loops(self):
+        source=(ucg.GATEWAY/'manage').read_text().split('\ncase "${1:-}" in\n    trial|exercise|',1)[0]
+        source=source.replace('/run/ucgf-ipv6-tried','"$D/attempt"').replace('/run/ucgf-ipv6.lock','"$D/lock"')
+        script=source+r"""
+D=$1 outcome=$2 proposed=$3 checked=no
+if [[ $OSTYPE == darwin* ]];then sha256sum(){ shasum -a 256 "$@"; };fi
+check_addresses(){ :; }
+sleep(){ :; }
+flock(){ :; }
+dns_incomplete(){ return 1; }
+wait_rules(){ :; }
+systemctl(){
+    if [[ $1 == stop ]];then
+        echo "$outcome" >>"$D/events"
+        exit 91
+    fi
+}
+multi_dns(){
+    case "$1 ${2:-}" in
+        'ipv6-resume plan')
+            if [[ $outcome == down || $outcome == changed && $checked == yes ]];then return 0;fi
+            echo "$proposed" ;;
+        'ipv6-resume missing') if [[ $outcome == missing ]];then echo yes;fi ;;
+        'ipv6-settings check') checked=yes ;;
+        'ipv6-resume cleanup'|'verify ') : ;;
+        *) exit 92 ;;
+    esac
+}
+ipv6_resume
+"""
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            for name in ('lan.json','ipv6-deferred'):(root/name).write_text('saved')
+            for outcome,plan,attempt in [('missing','first',True),('down','first',False),
+                    ('changed','first',False),('missing','first',True),('missing','first',False),
+                    ('policy','second',True),('policy','second',False)]:
+                result=sp.run(['bash','-s','--',d,outcome,plan],input=script,
+                              capture_output=True,text=True,timeout=5)
+                self.assertEqual(result.returncode,1 if attempt else 0,result.stderr)
+            self.assertEqual((root/'events').read_text().splitlines(),['missing','missing','policy'])
+
     def test_dns_off_keeps_only_the_last_active_selection(self):
         source=(ucg.GATEWAY/'manage').read_text()
         script=source.split('\ncase "${1:-}" in\n    trial|exercise|',1)[0]+r"""

@@ -151,6 +151,21 @@ class DNSRecovery(unittest.TestCase):
         self.assertIsNone(self.plan())
         self.assertEqual(self.fw.changes,[])
 
+    def test_retry_only_when_an_address_is_absent_after_rollback(self):
+        self.defer()
+        self.fw.sockets.clear()
+        before=self.deferred.read_bytes()
+        for links,routes,missing in [([bridge()],[],True),([],[],True),
+                ([bridge(address())],[],False),
+                ([bridge(address(GLOBAL,dynamic=True))],[],False),
+                ([bridge(address())],[dict(dst='default',dev='br0')],False)]:
+            self.fw.links=links
+            self.fw.routes=routes
+            with redirect_stdout(io.StringIO()) as buff:lan.main('ipv6-resume','missing')
+            self.assertEqual(buff.getvalue(),'yes\n' if missing else '')
+            self.assertEqual(before,self.deferred.read_bytes())
+        self.assertFalse(self.fw.changes)
+
     def test_deferred_cleanup_works_after_dns_off_and_runs_only_once(self):
         self.defer()
         self.scope.unlink()

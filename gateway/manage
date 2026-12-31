@@ -759,8 +759,13 @@ show() {
     check
     # The general rule check covers IPv4. Report saved IPv6 separately.
     if has_ag && [[ -f $D/lan.json && ( -e $D/lan6.json || -e $D/ipv6-deferred ) ]]; then
-        if [[ -s $D/lan6.json && ! -L $D/lan6.json ]] && multi_dns ipv6-verify >/dev/null 2>&1; then
-            log 'IPv6 DNS filtering verified over UDP and TCP'
+        local ipv6_note
+        if [[ -s $D/lan6.json && ! -L $D/lan6.json ]] && ipv6_note=$(multi_dns ipv6-verify report 2>/dev/null); then
+            if [[ $ipv6_note == check-route ]]; then
+                log 'IPv6 DNS · Check the route back to LAN clients.'
+            else
+                log 'IPv6 DNS filtering verified over UDP and TCP'
+            fi
         else
             log 'IPv6 filtering unconfirmed. Check AdGuard Home → IPv6 DNS.'
         fi
@@ -886,6 +891,15 @@ ipv6_abort() {
         systemctl start "$LAN"
         wait_rules
     fi
+    # A prefix can vanish after the last check while AdGuard is restarting.
+    # Retry only a confirmed disappearance after rollback to IPv4. Keep
+    # the one-attempt limit on configuration, service and policy failures.
+    if [[ $mode == resume && ${DNS_RESTART:-no} == yes && -s $D/ipv6-deferred && ! -e $D/lan6.json ]] &&
+       [[ $(multi_dns ipv6-resume missing) == yes ]]; then
+        local failed
+        failed=$(</run/ucgf-ipv6-tried)
+        echo "retry $failed" >/run/ucgf-ipv6-tried
+    fi
     if [[ $mode == initial ]]; then
         check_local_dns
         log 'IPv4 is active. IPv6 could not be verified and stays with UniFi.'
@@ -965,6 +979,17 @@ ipv6_sync() {
         }
     else
         check_addresses "$D"
+    fi
+    # A delegated address can disappear during the settings and bind checks.
+    # Keep the working listeners and let the next timer retry the same plan.
+    if [[ $mode == resume ]]; then
+        local current
+        current=$(multi_dns ipv6-resume plan)
+        if [[ $plan != "$current" ]]; then
+            trap - EXIT INT TERM HUP
+            log 'IPv6 changed during recovery. Keeping the current listeners.'
+            return 0
+        fi
     fi
     # The independent startup condition must reject an incomplete profile
     # after a power loss, but allow this transaction to start the candidate.
@@ -1059,7 +1084,7 @@ ipv6_startup() {
 }
 ipv6_resume() {
     # Never expand a previous selection. A short-lived or unavailable prefix
-    # stays on native DNS. Limit retries to one per prefix and boot.
+    # stays on native DNS. A lost address may earn one extra attempt.
     local plan next stamp previous=''
     [[ -s $D/lan.json && ( -s $D/ipv6-deferred || -s $D/lan6.json ) && ! -e $D/pending ]] || return 0
     ! dns_incomplete || return 0
@@ -1075,14 +1100,25 @@ ipv6_resume() {
     [[ $plan == "$next" ]] || return 0
     multi_dns verify
     # An unavailable listener is temporary. Do not spend this prefix's
-    # single automatic attempt until AdGuard can bind every address.
+    # automatic attempt until AdGuard can bind every address.
     ( check_addresses "$D" ) || return 0
     echo "$stamp" >/run/ucgf-ipv6-tried
-    trap 'ipv6_abort resume' EXIT
+    # Only the first rollback can grant a retry. The ordinary digest is
+    # already in place if the retry fails or the manager is interrupted.
+    if [[ $previous == "retry $stamp" ]]; then
+        trap 'ipv6_abort retry' EXIT
+    else
+        trap 'ipv6_abort resume' EXIT
+    fi
     trap 'exit 1' INT TERM HUP
     log 'IPv6 addressing restored. Checking the previously selected networks.'
     ipv6_sync resume "$plan"
-    rm -f /run/ucgf-ipv6-tried
+    if [[ ${DNS_RESTART:-no} != yes && $previous == "retry $stamp" ]]; then
+        # The last preflight skipped the restart. Preserve the retry.
+        echo "$previous" >/run/ucgf-ipv6-tried
+    else
+        rm -f /run/ucgf-ipv6-tried
+    fi
 }
 
 check_dns_revision() {

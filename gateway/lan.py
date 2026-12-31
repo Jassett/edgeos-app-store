@@ -1009,7 +1009,7 @@ def ipv6_documents(addresses,routing):
     return links,routes
 
 
-def ipv6_links():
+def ipv6_links(*,diagnostics=None):
     try:
         # Keep both complete inventories, including policy routes and ECMP.
         addresses,routing=command('ip','-j','-6','-batch','-',
@@ -1041,7 +1041,23 @@ def ipv6_links():
     # an address removed or moved after the interface list was read.
     if local:
         for link in links:link['_local_routes']=local
+        if diagnostics is not None:diagnostics.extend(routes)
     return links,wan
+
+
+def ipv6_route_warning(address,routes):
+    # A specific return route might use policy routing, a wider prefix, a
+    # single client or a nexthop group. Its absence is a hint, never a veto.
+    if not routes:return False
+    network=ip.IPv6Interface(address).network
+    for route in routes:
+        if route.get('type','unicast')!='unicast':continue
+        dst=route.get('dst')
+        if dst in ('default','::/0'):continue
+        try:
+            if ip.IPv6Network(dst,strict=False).overlaps(network):return False
+        except (ValueError,TypeError):return False
+    return True
 
 
 def ipv6_address(dev,links,wan,*,networks=None):
@@ -1429,8 +1445,9 @@ def ipv6_inventory(rows,records,port,*,reselect=False,preview=False):
     parsed=validate(rows) if rows else []
     selected={r['dev']:r['address'] for r in records}
     report={'networks':[],'orphaned':False}
+    diagnostics=[] if records and not reselect and not preview else None
     try:
-        topology=ipv6_links() if parsed else None
+        topology=ipv6_links(diagnostics=diagnostics) if parsed else None
     except V6_FAILURES:
         topology=None
     shared=None
@@ -1487,6 +1504,8 @@ def ipv6_inventory(rows,records,port,*,reselect=False,preview=False):
             report['orphaned']=True
         report['networks'].append(dict(dev=dev,network=str(addr.network),
                 address=current if reselect else expected or current,reason=reason,enabled=bool(expected)))
+        if expected and reason=='ready' and ipv6_route_warning(current,diagnostics):
+            report['networks'][-1]['check_route']=True
         if waiting and not reselect:report['networks'][-1]['waiting']=True
     for dev,address in selected.items():
         report['orphaned']=True
@@ -1512,7 +1531,7 @@ def ipv6_start(records,port):
     ipv6_guards(drops,ipv6_filter(ip6t('filter','-S')),True,rollback=True)
 
 
-def ipv6_check(rows,records,port,*,apply,previous=None,live=None,cold=False):
+def ipv6_check(rows,records,port,*,apply,previous=None,live=None,cold=False,report=False):
     """Verify the complete transaction, but isolate per-LAN faults while watching."""
     # Protect the listener even while the DNS probe, native resolver, zone or
     # WAN check fails. Never let a full firewall reload leave port 1053 open.
@@ -1528,7 +1547,8 @@ def ipv6_check(rows,records,port,*,apply,previous=None,live=None,cold=False):
         original=ipv6_filter(filtering)
         entries=ipv6_guards(drops,original,apply)
     bydev={r['dev']:r for r in rows}
-    topology=ipv6_links()
+    diagnostics=[] if report else None
+    topology=ipv6_links(diagnostics=diagnostics)
     sockets=ipv6_sockets()
     # Reuse only parsing of the same rows within this fresh kernel snapshot.
     # Every selected bridge still checks all other interfaces for overlap.
@@ -1580,6 +1600,8 @@ def ipv6_check(rows,records,port,*,apply,previous=None,live=None,cold=False):
             failed[dev]=str(error)
     if not apply:
         require(len(existing)==len(targets),'Missing IPv6 DNS redirect')
+        if report and any(ipv6_route_warning(r['address'],diagnostics) for r in records):
+            print('check-route')
         return
     if not failed and len(existing)==len(targets):
         # A previous watcher may have stopped between the last append and
@@ -1650,7 +1672,8 @@ def ipv6_command(action,args):
     if action=='ipv6-auto' and args:
         require(len(args)==1 and args[0] in ('apply','edit'),'Unexpected IPv6 arguments')
         mode,args=args[0],()
-    require(action in ('ipv6-plan','ipv6-info') or not args,'Unexpected IPv6 arguments')
+    diagnostic=action=='ipv6-verify' and args==('report',)
+    require(action in ('ipv6-plan','ipv6-info') or diagnostic or not args,'Unexpected IPv6 arguments')
     try:saved=ipv6_saved() if os.path.lexists(D/'lan6.json') else []
     except ValueError:
         if action!='ipv6-info':raise
@@ -1713,7 +1736,7 @@ def ipv6_command(action,args):
     if action=='ipv6-plan':
         print(json.dumps(ipv6_plan(args,ipv6_inventory(rows,saved,port,reselect=True)),separators=(',',':')))
     elif action=='ipv6-verify':
-        ipv6_check(rows,ipv6_validate(saved),port,apply=False)
+        ipv6_check(rows,ipv6_validate(saved),port,apply=False,report=diagnostic)
     else:
         raise ValueError('Unknown IPv6 action')
 
@@ -2964,7 +2987,7 @@ def ipv6_resume(action):
         write_private(deferred,json.dumps([fingerprint,port,saved,False]).encode())
         sync_dir(D)
         return
-    require(action in ('plan','cleanup'),'Unknown IPv6 recovery action')
+    require(action in ('plan','cleanup','missing'),'Unknown IPv6 recovery action')
     if active:
         if action=='cleanup':return
         saved=ipv6_saved()
@@ -2980,6 +3003,9 @@ def ipv6_resume(action):
         if fingerprint!=previous:return
     links,wan=ipv6_links()
     candidates=[ipv6_address(row['dev'],links,wan) for row in saved]
+    if action=='missing':
+        if any(reason=='missing' for _,reason in candidates):print('yes')
+        return
     if any(reason!='ready' for _,reason in candidates):return
     if active and all(x['address']==a for x,(a,_) in zip(saved,candidates)):return
     # Ignore newly discovered networks. UI selections are the only way to widen scope.
