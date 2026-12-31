@@ -52,7 +52,7 @@ units() {
 Description=AdGuard Home
 After=network.target
 [Service]
-ExecStart=$BASE/bin/AdGuardHome --no-check-update --web-addr $(lan_ip):$WEB_PORT -c $BASE/adguard/AdGuardHome.yaml -w $BASE/adguard
+ExecStart=/bin/sh $BASE/er-apps.sh run-adguard
 Restart=always
 RestartSec=5
 [Install]
@@ -66,9 +66,9 @@ ExecStart=/bin/sh $BASE/er-apps.sh check
 EOF
         cat > /etc/systemd/system/er-dns.timer <<EOF
 [Timer]
-OnActiveSec=30
-OnUnitActiveSec=30
-AccuracySec=5
+OnActiveSec=10
+OnUnitActiveSec=10
+AccuracySec=1
 [Install]
 WantedBy=timers.target
 EOF
@@ -103,10 +103,75 @@ redirect() {
     done
 }
 
-adguard_up() { systemctl -q is-active er-adguard && ss -lnu | grep -q ":$DNS_PORT "; }
+redirected() { iptables -t nat -C PREROUTING -i "$LAN_IF" -d "$(lan_ip)" -p udp --dport 53 -j REDIRECT --to-ports $DNS_PORT 2>/dev/null; }
 
+# resolves PUERTO : hay respuesta real en ese puerto de la IP LAN
+resolves() {
+    for n in cloudflare.com google.com; do
+        # consulta A con perl: el "host" de EdgeOS no permite elegir puerto
+        perl -MIO::Socket::INET -MIO::Select -e '
+            my ($ip, $port, $name) = @ARGV;
+            my $s = IO::Socket::INET->new(PeerAddr => $ip, PeerPort => $port, Proto => "udp") or exit 1;
+            my $id = $$ & 0xffff;
+            $s->send(pack("n6", $id, 0x100, 1, 0, 0, 0) . join("", map { pack("C/a*", $_) } split /\./, $name) . "\0" . pack("n2", 1, 1));
+            IO::Select->new($s)->can_read(2) or exit 1;
+            defined $s->recv(my $r, 512) or exit 1;
+            my ($rid, $flags, $q, $answers) = unpack("n4", $r);
+            exit(defined $answers && $rid == $id && !($flags & 15) && $answers ? 0 : 1);
+        ' "$(lan_ip)" "$1" $n 2>/dev/null && return 0
+    done
+    return 1
+}
+
+adguard_up() { systemctl -q is-active er-adguard && resolves $DNS_PORT; }
+
+# Si AdGuard no resuelve, el DNS vuelve al router. Tras 6 fallos (~1 min)
+# con internet funcionando, reinicia AdGuard por si esta colgado.
 check() {
-    if [ -f $BASE/dns-on ] && adguard_up; then redirect A; else redirect D; fi
+    fails=/run/er-dns.fails
+    if [ ! -f $BASE/dns-on ]; then
+        redirect D; rm -f $fails
+    elif adguard_up; then
+        redirected || logger -t er-apps "DNS: filtrando con AdGuard"
+        redirect A; rm -f $fails
+    else
+        if redirected; then logger -t er-apps "DNS: AdGuard no responde, se usa el DNS del router"; fi
+        redirect D
+        n=$(($(cat $fails 2>/dev/null || echo 0) + 1))
+        if [ $n -ge 6 ] && resolves 53; then
+            logger -t er-apps "DNS: reiniciando AdGuard"
+            systemctl try-restart er-adguard
+            n=0
+        fi
+        echo $n > $fails
+    fi
+}
+
+run_adguard() {
+    set -- --no-check-update -c $BASE/adguard/AdGuardHome.yaml -w $BASE/adguard
+    # antes del asistente, panel solo en la LAN; despues manda lo que elegiste
+    [ -f $BASE/adguard/AdGuardHome.yaml ] || set -- --web-addr "$(lan_ip):$WEB_PORT" "$@"
+    exec $BASE/bin/AdGuardHome "$@"
+}
+
+ok() { if "$@" >/dev/null 2>&1; then echo OK; else echo FALLA; fi; }
+
+diagnose() {
+    status
+    echo
+    if [ -x $BASE/bin/AdGuardHome ]; then
+        echo "AdGuard resuelve (puerto $DNS_PORT): $(ok resolves $DNS_PORT)"
+        echo "DNS del router resuelve (53): $(ok resolves 53)"
+        echo "Clientes redirigidos a AdGuard: $(if redirected; then echo si; else echo no; fi)"
+    fi
+    if [ -x $BASE/bin/tailscale ]; then
+        echo "Tailscale: $($BASE/bin/tailscale status 2>&1 | head -1)"
+    fi
+    echo "Libre en /config: $(df -Pm /config | awk 'NR==2{print $4}') MB"
+    echo "Memoria disponible: $(free -m | awk '/^Mem:/{print $7}') MB"
+    echo
+    echo "Ultimos cambios de DNS:"
+    grep -h 'er-apps' /var/log/messages 2>/dev/null | tail -5 || true
 }
 
 install_adguard() {
@@ -152,10 +217,10 @@ install_tailscale() {
 }
 
 dns_on() {
-    adguard_up || die "AdGuard no escucha en el puerto $DNS_PORT; termina el asistente"
+    adguard_up || die "AdGuard no resuelve en el puerto $DNS_PORT; termina el asistente"
     touch $BASE/dns-on
     redirect A
-    echo "Filtrado activo. Si AdGuard se cae, el DNS vuelve al router en ~30 s."
+    echo "Filtrado activo. Si AdGuard se cae, el DNS vuelve al router en ~15 s."
 }
 
 dns_off() { rm -f $BASE/dns-on; redirect D; echo "Filtrado desactivado."; }
@@ -204,7 +269,7 @@ menu() {
   4) Desactivar filtrado DNS
   5) Quitar AdGuard Home
   6) Quitar Tailscale
-  7) Estado
+  7) Diagnostico
   0) Salir
 EOF
     printf 'Opcion: '; read -r o
@@ -215,7 +280,7 @@ EOF
         4) dns_off ;;
         5) remove_adguard ;;
         6) remove_tailscale ;;
-        7) status ;;
+        7) diagnose ;;
         *) exit 0 ;;
     esac
 }
@@ -229,5 +294,7 @@ case "${1:-menu}" in
     dns-on) dns_on ;;
     dns-off) dns_off ;;
     status) status ;;
+    diagnose) diagnose ;;
+    run-adguard) run_adguard ;;
     *) die "opcion desconocida: $1" ;;
 esac

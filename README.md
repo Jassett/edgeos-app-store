@@ -2,7 +2,7 @@
 
 AdGuard Home y Tailscale en EdgeRouter (EdgeOS 3.x).
 
-> **Estado: en pruebas.** En un EdgeRouter 4 ambos programas instalan y arrancan. Falta probar el filtrado DNS, la conexión de Tailscale, un reinicio y el ER-X-SFP.
+> **Estado: en pruebas.** En un EdgeRouter 4 funcionan la instalación, el filtrado DNS y el respaldo al DNS del router si AdGuard se para o se cuelga. Falta probar un reinicio y el ER-X-SFP.
 
 | Equipo | Arquitectura |
 |---|---|
@@ -21,7 +21,7 @@ sudo sh er-apps.sh
 Después de la primera instalación el menú queda en `sudo sh /config/er-apps/er-apps.sh`.
 
 1. Instala AdGuard Home, abre `http://IP-DEL-ROUTER:3000` y en el asistente usa el puerto DNS **5300**.
-2. Activa el filtrado DNS (opción 3).
+2. Activa el filtrado DNS (opción 3). Si AdGuard deja de resolver, el DNS vuelve al router en unos 15 s; el diagnóstico es la opción 7.
 3. Instala Tailscale y ejecuta el comando `tailscale up` que muestra.
 
 ## Si te quedas sin DNS
