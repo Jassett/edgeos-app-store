@@ -217,7 +217,6 @@ class LiveUpdateTests(unittest.TestCase):
     """Exercise the manager transaction with temporary files and recorded service calls."""
 
     profile_fixture=r'''
-if [[ $OSTYPE == darwin* ]]; then sha256sum(){ shasum -a 256 "$@"; }; fi
 cat > AdGuardHome <<'CHECK'
 #!/bin/bash
 [[ $1 == --check-config && $2 == -c && -s $3 && $(cat "$3") != invalid ]]
@@ -249,6 +248,7 @@ BROKEN=''
 if [[ $BASH_VERSINFO -lt 4 ]]; then set +u; fi
 D=$PWD/data
 C=$D/current
+REC_STATUS=$D/state
 UNITS=$PWD/units
 ARCH=arm64
 mkdir -p "$D/rel.old" "$D/agh" "$D/ts" "$D/apps" "$UNITS" ui local
@@ -300,6 +300,7 @@ fixture_check(){
     echo checked >>events
 }
 if [[ $OSTYPE == darwin* ]]; then
+    sha256sum(){ shasum -a 256 "$@"; }
     mv(){
         if [[ $1 == -T || $1 == -Tf ]]; then
             "$PY" -IBc 'import sys,os;os.replace(*sys.argv[1:])' "$2" "$3"
@@ -544,6 +545,7 @@ panel_ready(){ :; }
 wait_rules(){ :; }
 systemctl(){
     case "$*" in
+        'show -p InvocationID'*) echo "${INVOCATION-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}" ;;
         'show -p Result'*) echo success ;;
         'show -p LoadState'*) echo loaded ;;
         'is-active --quiet ucgf-tailscale.service') [[ ! -f $D/offline ]] ;;
@@ -594,6 +596,145 @@ restore_previous "$D/pending"
 echo recovered >>events
 ''',real_check=True)
         self.assertEqual(events[-1],'recovered')
+
+    def interrupted_partial(self,plan='stopliga',setup=''):
+        # Bash 3.2 can continue after a failed [[ ... ]] under set -e.
+        # Fail these assertions explicitly on every supported test host.
+        boot=(ucg.GATEWAY/'on-boot').read_text()
+        return (self.health_fixture+self.profile_fixture+boot[boot.index('recover() {'):]
+                +'\nPLAN='+plan+'\n'+setup+'\n'+r'''
+check_units(){ :; }
+if [[ ${LEGACY:-no} != yes ]]; then echo 'rollback_checkpoint() (' >> "$C/manage"; fi
+fault=offline
+if [[ $PLAN == tailscale ]]; then
+    fault=missing-probe
+    echo prior > "$D/ts/tailscaled.state"
+fi
+restore_units(){
+    echo "enable $APPS" >>events
+    if [[ $(readlink "$C") != rel.old ]]; then
+        touch "$D/$fault" "$D/stopped"
+    else
+        rm -f "$D/stopped"
+    fi
+}
+set +e
+( set -e; deploy update )
+rc=$?
+set -e
+[[ $rc != 0 && $(readlink "$C") == rel.old && -s $D/pending/previous && ! -e $D/stopped ]] || exit 1
+: > events
+load_apps "$C"
+''')
+
+    def test_timer_does_not_repeat_a_completed_partial_restore(self):
+        for plan in ('stopliga','adguard','tailscale'):
+            with self.subTest(plan=plan):
+                events=self.run_manager(self.interrupted_partial(plan)+r'''
+echo edited > "$D/agh/AdGuardHome.yaml"
+echo edited > "$D/ts/tailscaled.state"
+for attempt in 1 2; do
+    set +e
+    ( set -e; recover )
+    rc=$?
+    set -e
+    [[ $rc != 0 && $(readlink "$C") == rel.old && -s $D/pending/previous ]] || exit 1
+done
+rm "$D/$fault"
+recover
+[[ ! -e $D/pending && ! -e $REC_STATUS.partial ]] || exit 1
+[[ $(cat "$D/agh/AdGuardHome.yaml") == edited && $(cat "$D/ts/tailscaled.state") == edited ]] || exit 1
+echo recovered >>events
+''',real_check=True)
+                self.assertEqual(events[-1],'recovered')
+                self.assertFalse(any(e.startswith(('stop ','clear')) for e in events))
+
+    def test_partial_retry_checks_the_live_service_before_skipping_restart(self):
+        events=self.run_manager(self.interrupted_partial('adguard')+r'''
+rm "$D/offline"
+touch "$D/missing-probe"
+dns_check(){
+    if [[ -f $D/missing-probe ]]; then echo degraded >>events; return 1; fi
+}
+restore_units(){ rm "$D/missing-probe"; }
+recover
+[[ ! -e $D/pending ]] || exit 1
+''',real_check=True)
+        self.assertEqual(events.count('degraded'),1)
+        self.assertEqual(events.count('stop ucgf-adguard.service'),1)
+
+    def test_partial_retry_replays_uncertain_or_unhealthy_restores(self):
+        for change in (
+                'rm "$REC_STATUS.partial"',
+                'echo stale > "$REC_STATUS.partial"',
+                'echo changed > "$D/pending/before.yaml"',
+                'echo "rel.old rel.other stopliga" > "$D/pending/restarts"',
+                'INVOCATION=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+                'INVOCATION=',
+                'touch "$D/stopped"',
+                'ACTION=repair'):
+            with self.subTest(change=change):
+                events=self.run_manager(self.interrupted_partial()+r'''
+[[ -s $REC_STATUS.partial ]] || exit 1
+rm "$D/offline"
+'''+change+r'''
+if [[ ${ACTION:-} == repair ]]; then restore_previous "$D/pending"; else recover; fi
+[[ $(readlink "$C") == rel.old && ! -e $D/pending && ! -e $REC_STATUS.partial ]] || exit 1
+''',real_check=True)
+                self.assertEqual(events.count('stop ucgf-app-stopliga.service'),1)
+
+    def test_legacy_manager_never_needs_to_clean_a_new_checkpoint(self):
+        events=self.run_manager(self.interrupted_partial(setup='LEGACY=yes')+r'''
+[[ ! -e $REC_STATUS.partial ]] || exit 1
+rm "$D/offline"
+recover
+[[ ! -e $D/pending && ! -e $REC_STATUS.partial ]] || exit 1
+''',real_check=True)
+        self.assertEqual(events.count('stop ucgf-app-stopliga.service'),1)
+
+    def test_missing_restart_record_falls_back_to_full_recovery(self):
+        events=self.run_manager(self.interrupted_partial()+r'''
+[[ -s $REC_STATUS.partial ]] || exit 1
+rm "$D/offline" "$D/pending/restarts"
+recover
+[[ ! -e $D/pending && ! -e $REC_STATUS.partial ]] || exit 1
+''',real_check=True)
+        for unit in ('ucgf-app-stopliga','ucgf-adguard','ucgf-tailscale'):
+            self.assertEqual(events.count('stop '+unit+'.service'),1)
+
+    def test_partial_retry_rechecks_evidence_before_committing(self):
+        for change in (
+                'echo updated > "$D/pending/before.yaml"',
+                'echo invalid > "$D/pending/restarts"',
+                'rm "$REC_STATUS.partial"',
+                'INVOCATION=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'):
+            with self.subTest(change=change):
+                events=self.run_manager(self.interrupted_partial()+r'''
+rm "$D/offline"
+restore_units(){
+    echo entered >>events
+    '''+change+r'''
+}
+set +e
+( set -e; recover )
+rc=$?
+set -e
+[[ $rc != 0 && $(readlink "$C") == rel.old && -s $D/pending/previous ]] || exit 1
+echo pending >>events
+''',real_check=True)
+                self.assertEqual(events[-2:],['entered','pending'])
+
+    def test_timer_replays_if_interrupted_after_switching_back(self):
+        # The link and the process are back, but a helper failed to refresh.
+        setup='refresh_panel(){ [[ $(readlink "$C") != rel.old ]]; }'
+        events=self.run_manager(self.interrupted_partial(setup=setup)+r'''
+[[ ! -e $REC_STATUS.partial ]] || exit 1
+refresh_panel(){ :; }
+rm "$D/offline"
+recover
+[[ ! -e $D/pending ]] || exit 1
+''',real_check=True)
+        self.assertEqual(events.count('stop ucgf-app-stopliga.service'),1)
 
     def test_staging_failure_leaves_every_unit_running(self):
         events=self.run_manager('PLAN=stopliga\nFAIL_STAGE=yes\ndeploy update\n',False)

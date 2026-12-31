@@ -647,6 +647,8 @@ check() {
             if has_ag && [[ $C == "$D/current" && ( -f $D/scope || -f $D/lan.json ) ]]; then wait_rules || return 1; fi
             return 0
         fi
+        # A retry may skip a redundant restart only on an immediate success.
+        [[ ${1:-} != restored ]] || return 1
         sleep 1
     done
     echo "Check failed ($APPS)$detail. Check journalctl." >&2
@@ -1802,9 +1804,41 @@ rollback_restarts() {
     fi
 }
 
+# A link to the previous release alone does not prove that the stopped
+# services were restored. Tie a retry to this journal and these live units.
+rollback_journal() (
+    local file
+    local -a evidence=("$D/pending/previous" "$D/pending/restarts" "$D/$1/SHA256SUMS")
+    [[ ! -L $D/$1 && ! -L $D/pending && ! -e $D/pending/vendor && ! -L $D/pending/vendor &&
+       ! -e $D/.next && ! -L $D/.next ]] || return 1
+    for file in "$D/pending/before.yaml" "$D/pending/ts.state"; do
+        if [[ -e $file || -L $file ]]; then evidence+=("$file"); fi
+    done
+    for file in "${evidence[@]}"; do [[ -f $file && ! -L $file ]] || return 1; done
+    sha256sum "${evidence[@]}"
+)
+
+rollback_checkpoint() (
+    local unit id journal
+    [[ $(readlink "$C") == "$2" ]] || return 1
+    journal=$(rollback_journal "$2") || return 1
+    [[ $journal == "$3" ]] || return 1
+    printf '%s\n' "$journal"
+    APPS=$1
+    parse_apps
+    selected_units
+    (( ${#ACTIVE[@]} )) || return 1
+    for unit in "${ACTIVE[@]}"; do
+        systemctl is-active --quiet "$unit" || return 1
+        id=$(systemctl show -p InvocationID --value "$unit") || return 1
+        [[ $id =~ ^[0-9a-f]{32}$ && $id != 00000000000000000000000000000000 ]] || return 1
+        printf '%s %s\n' "$unit" "$id"
+    done
+)
+
 restore_previous() {
     local prev backup=${1:-$D} failed staged='' fallback='' finished
-    local panel_mode=recovery
+    local panel_mode=recovery receipt=$REC_STATUS.partial checkpoint='' journal='' resume=no
     if [[ $backup == "$D" ]]; then panel_mode=rollback; fi
     local restart full_selection prior6='' restore_digest='' profile
     check_switch_slot
@@ -1877,10 +1911,26 @@ restore_previous() {
         if owned "$UNITS/$UPD"; then systemctl --quiet disable --now "$UPD"; fi
         log 'Automatic updates paused for the store and all apps after rollback'
     fi
+    # Only the timer can resume after the restoration steps. Manual Repair
+    # always replays them. Never trust a receipt across a reboot or switch.
+    if [[ $backup == "$D/pending" && $restart != @all && $restart != @none && $restart != "$full_selection" ]] &&
+       grep -Fxq 'rollback_checkpoint() (' "$D/$prev/manage" &&
+       journal=$(rollback_journal "$prev"); then
+        if [[ ${FUNCNAME[1]:-} == recover && $failed == "$prev" &&
+              -f $receipt && ! -L $receipt ]] &&
+           checkpoint=$(rollback_checkpoint "$restart" "$prev" "$journal") && [[ $(<"$receipt") == "$checkpoint" ]] &&
+           ( check restored ) >/dev/null 2>&1; then
+            resume=yes
+        elif [[ -f $receipt && ! -L $receipt ]]; then
+            rm -f -- "$receipt" || log 'Could not discard the old recovery checkpoint.'
+        fi
+    fi
     # A firmware change can also remove units during an interrupted update.
     # Reload definitions from the previous release only after stopping any
     # surviving services. An actual stop failure must still abort rollback.
-    if [[ $restart == @none ]]; then
+    if [[ $resume == yes ]]; then
+        log 'The restored services are still healthy. Retrying the remaining checks.'
+    elif [[ $restart == @none ]]; then
         log 'Restoring the manager without restarting apps.'
     elif [[ $backup == "$D/pending" ]]; then
         local unit unit_state
@@ -1902,8 +1952,8 @@ restore_previous() {
         if owned "$UNITS/$UPD"; then systemctl --quiet disable --now "$UPD"; rm -f "$UNITS/$UPD"; fi
         rm -f "$D/autoupdate"
     fi
-    link_release "$prev"
-    if [[ $restart != @none ]]; then
+    if [[ $resume == no ]]; then link_release "$prev"; fi
+    if [[ $restart != @none && $resume == no ]]; then
         if [[ -n $restore_digest ]]; then
             (
                 candidate=$(mktemp "$D/agh/.restore.XXXXXXXX")
@@ -1927,6 +1977,16 @@ restore_previous() {
     fi
     refresh_dns_watcher "$restart" "$failed"
     refresh_panel "$restart" "$failed" "$panel_mode"
+    # This volatile hint can save a repeated stop, never commit recovery.
+    # No extra files in pending: an older manager must still be able to retry.
+    if [[ -n $journal && $resume == no && ! -e $receipt && ! -L $receipt ]] &&
+       checkpoint=$(rollback_checkpoint "$restart" "$prev" "$journal"); then
+        (
+            temp=$(mktemp "$receipt.XXXXXXXX") || exit 1
+            trap 'rm -f -- "$temp"' EXIT
+            printf '%s\n' "$checkpoint" > "$temp" && mv -Tf "$temp" "$receipt"
+        ) || log 'Could not save the recovery checkpoint.'
+    fi
     APPS=$full_selection
     parse_apps
     check
@@ -1939,10 +1999,20 @@ restore_previous() {
     if grep -Fxq 'install_menu_link() {' "$C/manage"; then install_menu_link
     else remove_menu_link; fi
     if [[ $backup == "$D/pending" ]]; then
+        # The independent app can take time to start. Confirm that the
+        # exact journal and live processes still match before committing.
+        if [[ $resume == yes ]]; then
+            local confirmed
+            [[ -f $receipt && ! -L $receipt ]] &&
+                confirmed=$(rollback_checkpoint "$restart" "$prev" "$journal") &&
+                [[ $checkpoint == "$confirmed" && $(<"$receipt") == "$checkpoint" ]] ||
+                die 'Recovery evidence changed. Retry recovery before updating.'
+        fi
         # Commit the recovery before discarding any of its evidence. A
         # second interruption must never leave a half-empty pending folder.
         finished=$(mktemp -d "$D/snapshot.XXXXXXXX")
         mv -T "$backup" "$finished"
+        if [[ -f $receipt && ! -L $receipt ]]; then rm -f -- "$receipt" || true; fi
         rm -f "$finished/previous" "$finished/before.yaml" "$finished/ts.state" "$finished/vendor" "$finished/restarts"
         rmdir "$finished"
         if [[ $staged =~ ^rel\.[a-zA-Z0-9]+$ && $staged != "$prev" && $staged != "$failed" &&
