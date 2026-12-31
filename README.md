@@ -17,12 +17,12 @@ Entra por SSH al router y ejecuta:
 curl -fsSL https://raw.githubusercontent.com/Jassett/edgeos-app-store/edgerouter/er-apps.sh -o /tmp/er-apps.sh && sudo sh /tmp/er-apps.sh
 ```
 
-Después de la primera instalación el menú se abre con `sudo er-apps`. Repetir el comando de arriba actualiza el script.
+Después de la primera instalación el menú se abre con `sudo er-apps`. Se maneja con las flechas, Enter y `q`. Repetir el comando de arriba actualiza el script.
 
 ## AdGuard Home
 
-1. Opción 1 del menú. Abre `http://IP-DEL-ROUTER:3000` y en el asistente usa el puerto DNS **5300**.
-2. Opción 2 para filtrar: toda la red, o **solo un equipo** para probar sin afectar al resto (se reconoce por su MAC, aunque cambie de IP). Ese equipo debe usar el router como DNS.
+1. En el menú: **AdGuard Home > Instalar**. Abre `http://IP-DEL-ROUTER:3000` y en el asistente usa el puerto DNS **5300**.
+2. **Activar filtrado DNS**: toda la red, o **solo un equipo** para probar sin afectar al resto (se reconoce por su MAC, aunque cambie de IP). Ese equipo debe usar el router como DNS.
 
 Si AdGuard deja de resolver, el DNS vuelve al router en unos 15 s y el filtrado regresa solo cuando se recupera.
 
@@ -30,7 +30,7 @@ Para quitar el filtrado sin el menú: `sudo er-apps dns-off`
 
 ## Tailscale
 
-Opción 4 para instalar y opción 5 para conectar: elige qué redes compartir, el nodo de salida y el nombre. Después aprueba las rutas en la consola de Tailscale.
+**Tailscale > Instalar** y después **Conectar o configurar**: elige qué redes compartir, el nodo de salida y el nombre. Después aprueba las rutas en la consola de Tailscale.
 
 ## Límites
 

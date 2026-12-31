@@ -177,6 +177,7 @@ diagnose() {
 }
 
 install_adguard() {
+    [ "$TS_ARCH" != mipsle ] || die "AdGuard no es compatible con este equipo"
     prepare
     f=AdGuardHome_linux_$AGH_ARCH.tar.gz
     url=https://github.com/AdguardTeam/AdGuardHome/releases/download/$AGH_VER
@@ -194,7 +195,7 @@ install_adguard() {
     echo
     echo "Abre http://$(lan_ip):$WEB_PORT y crea tu usuario."
     echo "En el asistente pon el puerto DNS $DNS_PORT (no 53)."
-    echo "Despues vuelve aqui y activa el filtrado DNS (opcion 2)."
+    echo "Despues vuelve aqui y activa el filtrado DNS (AdGuard Home > Activar filtrado DNS)."
 }
 
 install_tailscale() {
@@ -213,7 +214,7 @@ install_tailscale() {
     systemctl enable er-tailscale
     systemctl restart er-tailscale
     echo
-    echo "Instalado. Ahora usa la opcion 5 para conectarlo."
+    echo "Instalado. Ahora entra en Tailscale > Conectar."
 }
 
 # mac_of IP : MAC del equipo en la LAN
@@ -250,14 +251,13 @@ dns_on() {
 }
 
 dns_menu() {
-    echo "  1) Toda la red"
-    echo "  2) Solo un equipo (prueba)"
-    printf 'Opcion: '; read -r o
-    case "$o" in
+    NOTE="Quien usa el filtrado?"
+    pick 1 "#Activar filtrado DNS|" "Toda la red" "Solo un equipo (prueba)" "Volver"
+    case "$CHOICE" in
         1) dns_on ;;
         2)
             mine=$(who -m | sed -n 's/.*(\([0-9.]*\)).*/\1/p')
-            printf 'IP o MAC del equipo [%s]: ' "$mine"; read -r ip
+            printf '\nIP o MAC del equipo [%s]: ' "$mine"; read -r ip
             ip=${ip:-$mine}
             [ -n "$ip" ] || die "falta la IP o MAC"
             dns_on "$ip" ;;
@@ -349,42 +349,143 @@ status() {
     echo "filtrado DNS: $(dns_mode)"
 }
 
-state() { if [ -x "$BASE/bin/$1" ]; then echo "instalado"; else echo "disponible"; fi; }
+# ---- menu interactivo (flechas, Enter, numeros) en sh puro ----
+esc=$(printf '\033')
+RS="$esc[0m"; B="$esc[1m"; BLUE="$esc[38;5;111m"; GRAY="$esc[38;5;246m"
+GREEN="$esc[38;5;79m"; YELLOW="$esc[38;5;221m"; RED="$esc[38;5;210m"; SEL="$esc[48;5;24m"
+LINE='----------------------------------------------------------------'
+
+header() {
+    os=$(sed -n 's/.*\.v\([0-9]*\.[0-9]*\.[0-9]*\)\..*/\1/p' /etc/version 2>/dev/null)
+    printf '%s[H%s[2J\n' "$esc" "$esc"
+    printf '  %s█▀▀▀%s  %sEdgeOS App Store%s                              %sMENU LOCAL%s\n' "$BLUE" "$RS" "$B" "$RS" "$BLUE$B" "$RS"
+    printf '  %s█▀▀ %s  %sEdgeOS %s  /  %s  ·  Compatible%s\n' "$BLUE" "$RS" "$GRAY" "$os" "$TS_ARCH" "$RS"
+    printf '  %s█▄▄▄%s\n' "$BLUE" "$RS"
+    printf '  %s%s%s\n' "$GRAY" "$LINE" "$RS"
+}
+
+# draw SELECCION ITEM...  item: "texto|estado|color"; "#Titulo|nota" no se elige
+draw() {
+    cur=$1; shift
+    header
+    [ -z "$NOTE" ] || printf '  %s%s%s\n' "$GRAY" "$NOTE" "$RS"
+    n=0
+    for it in "$@"; do
+        label=${it%%|*}; rest=; tag=; color=
+        case "$it" in *"|"*) rest=${it#*|} ;; esac
+        tag=${rest%%|*}
+        case "$rest" in *"|"*) color=${rest#*|} ;; esac
+        case "$label" in
+            "#"*) printf '\n  %s%-40s%s%s%24s%s\n' "$BLUE$B" "${label#?}" "$RS" "$GRAY" "$tag" "$RS"; continue ;;
+        esac
+        n=$((n + 1))
+        lc=; [ -n "$tag" ] || lc=$color   # sin estado, el color va al texto
+        if [ $n = $cur ]; then
+            printf '  %s%s › %2d  %s%-46s%s%12s %s\n' "$SEL" "$B" $n "$lc" "$label" "$color" "$tag" "$RS"
+        else
+            printf '     %s%2d%s  %s%-46s%s%12s%s\n' "$GRAY" $n "$RS" "$lc" "$label" "$color" "$tag" "$RS"
+        fi
+    done
+    printf '\n  %s↑ ↓ Mover    Enter Elegir    q Volver/Salir%s\n' "$GRAY" "$RS"
+}
+
+readkey() {
+    saved=$(stty -g)
+    trap 'stty "$saved"; exit 130' INT TERM
+    stty -icanon -echo min 1 time 0
+    key=$(dd bs=8 count=1 2>/dev/null)
+    stty "$saved"
+    trap - INT TERM
+}
+
+# pick INICIAL ITEM... : deja el elegido en CHOICE (0 = volver)
+pick() {
+    sel=$1; shift
+    total=0
+    for it in "$@"; do case "$it" in "#"*) ;; *) total=$((total + 1)) ;; esac; done
+    while :; do
+        draw $sel "$@"
+        if [ ! -t 0 ]; then CHOICE=0; return 0; fi
+        readkey
+        case "$key" in
+            "$esc[A"|"$esc"OA|k) sel=$((sel - 1)); [ $sel -ge 1 ] || sel=$total ;;
+            "$esc[B"|"$esc"OB|j) sel=$((sel + 1)); [ $sel -le $total ] || sel=1 ;;
+            "") CHOICE=$sel; return 0 ;;
+            q|Q|"$esc") CHOICE=0; return 0 ;;
+            [1-9]) if [ "$key" -le $total ]; then CHOICE=$key; return 0; fi ;;
+        esac
+    done
+}
+
+# run SUBCOMANDO : en un proceso aparte, para que un error no cierre el menu
+run() {
+    printf '%s[H%s[2J' "$esc" "$esc"
+    sh "$0" "$1" || true
+    printf '\n%sPulsa Enter para volver al menu%s ' "$GRAY" "$RS"; read -r _ || true
+}
+
+installed() { [ -x "$BASE/bin/$1" ]; }
+tag_of() { if installed "$1"; then echo "Instalado|$GREEN"; else echo "Disponible|$GRAY"; fi; }
+
+menu_adguard() {
+    last=1
+    while :; do
+        if ! installed AdGuardHome; then
+            NOTE="AdGuard Home: filtra anuncios y rastreadores por DNS"
+            pick 1 "#AdGuard Home|" "Instalar" "Volver"
+            [ "$CHOICE" = 1 ] || return 0
+            run install-adguard; continue
+        fi
+        NOTE="Filtrado: $(dns_mode)"
+        pick $last "#AdGuard Home|Instalado|" "Activar filtrado DNS" "Desactivar filtrado DNS" "Actualizar" "Quitar AdGuard Home||$RED" "Volver"
+        case "$CHOICE" in
+            1) run dns-menu ;;
+            2) run dns-off ;;
+            3) run install-adguard ;;
+            4) if confirm "Quitar AdGuard Home"; then run remove-adguard; fi ;;
+            *) return 0 ;;
+        esac
+        last=$CHOICE
+    done
+}
+
+menu_tailscale() {
+    last=1
+    while :; do
+        if ! installed tailscaled; then
+            NOTE="Tailscale: entra a tu red desde fuera"
+            pick 1 "#Tailscale|" "Instalar" "Volver"
+            [ "$CHOICE" = 1 ] || return 0
+            run install-tailscale; continue
+        fi
+        NOTE=
+        pick $last "#Tailscale|Instalado" "Conectar o configurar" "Actualizar" "Quitar Tailscale||$RED" "Volver"
+        case "$CHOICE" in
+            1) run connect-tailscale ;;
+            2) run install-tailscale ;;
+            3) if confirm "Quitar Tailscale"; then run remove-tailscale; fi ;;
+            *) return 0 ;;
+        esac
+        last=$CHOICE
+    done
+}
+
+confirm() { NOTE="$1?"; pick 1 "#Confirmar|" "No, volver" "Si, quitar||$RED"; [ "$CHOICE" = 2 ]; }
 
 menu() {
+    last=1
     while :; do
-        cat <<EOF2
-
-  EdgeOS App Store
-
-  AdGuard Home   $(state AdGuardHome)   filtrado: $(dns_mode)
-  Tailscale      $(state tailscaled)
-
-  1) Instalar/actualizar AdGuard Home
-  2) Activar filtrado DNS
-  3) Desactivar filtrado DNS
-  4) Instalar/actualizar Tailscale
-  5) Conectar o configurar Tailscale
-  6) Diagnostico
-  7) Quitar AdGuard Home
-  8) Quitar Tailscale
-  0) Salir
-EOF2
-        printf 'Opcion: '; read -r o || break
-        case "$o" in
-            1) cmd=install-adguard ;;
-            2) cmd=dns-menu ;;
-            3) cmd=dns-off ;;
-            4) cmd=install-tailscale ;;
-            5) cmd=connect-tailscale ;;
-            6) cmd=diagnose ;;
-            7) cmd=remove-adguard ;;
-            8) cmd=remove-tailscale ;;
-            0) break ;;
-            *) continue ;;
+        if [ "$TS_ARCH" = mipsle ]; then agh="No compatible|$YELLOW"; else agh=$(tag_of AdGuardHome); fi
+        NOTE=
+        pick $last "#Apps|Instalar o gestionar" "AdGuard Home|$agh" "Tailscale|$(tag_of tailscaled)" \
+            "#Preferencias|" "Estado y diagnostico" "Salir"
+        last=$CHOICE
+        case "$CHOICE" in
+            1) if [ "$TS_ARCH" != mipsle ]; then menu_adguard; fi ;;
+            2) menu_tailscale ;;
+            3) run diagnose ;;
+            *) break ;;
         esac
-        # proceso aparte: un error no cierra el menu
-        sh "$0" "$cmd" || true
     done
 }
 
