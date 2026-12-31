@@ -1002,19 +1002,24 @@ def ipv6_saved():
         raise ValueError('Invalid IPv6 selection file') from None
 
 
+def ipv6_documents(addresses,routing):
+    links=json.loads(addresses)
+    routes=json.loads(routing)
+    require(isinstance(links,list) and isinstance(routes,list),'Invalid IPv6 inventory')
+    return links,routes
+
+
 def ipv6_links():
     try:
         # Keep both complete inventories, including policy routes and ECMP.
         addresses,routing=command('ip','-j','-6','-batch','-',
                                   data='addr show\nroute show table all\n').splitlines()
+        links,routes=ipv6_documents(addresses,routing)
     except (RuntimeError,ValueError):
-        # Older ip tools may not emit one JSON document per batch command.
-        # Never combine partial output with a later read.
-        addresses=command('ip','-j','-6','addr','show')
-        routing=command('ip','-j','-6','route','show','table','all')
-    links=json.loads(addresses)
-    routes=json.loads(routing)
-    require(isinstance(links,list) and isinstance(routes,list),'Invalid IPv6 inventory')
+        # Discard both batch results on command or format failure. Validate
+        # actual interface and route contents only after choosing a full pair.
+        links,routes=ipv6_documents(command('ip','-j','-6','addr','show'),
+                                    command('ip','-j','-6','route','show','table','all'))
     for link in links:
         require(isinstance(link.get('addr_info'),list) and isinstance(link.get('ifname'),str),
                 'Invalid IPv6 interface')

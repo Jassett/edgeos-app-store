@@ -157,17 +157,20 @@ class IPv6Policy(unittest.TestCase):
     def test_batch_fallback_restarts_both_reads_and_rejects_bad_data(self):
         batch=call('ip','-j','-6','-batch','-',data='addr show\nroute show table all\n')
         expected=[batch,call('ip','-j','-6','addr','show'),call('ip','-j','-6','route','show','table','all')]
-        for failure in (RuntimeError('unsupported'), '[]', '[]\n[]\n[]'):
+        for failure in (RuntimeError('unsupported'), '[]', '[]\n[]\n[]', '\n[]', '[]\n\n',
+                        'warning\n[]', '[]\nwarning', '[][]\n[]', '[]\n[{', '{}\n[]', '[]\nnull'):
             with self.subTest(failure=failure),patch.object(lan,'command',side_effect=[
                     failure,json.dumps(self.fw.links),json.dumps([{'dst':'default','dev':'br0'}])]) as cmd:
                 self.assertEqual(lan.ipv6_links(),(self.fw.links,{'br0'}))
                 self.assertEqual(cmd.call_args_list,expected)
-        for failure in ('bad\n[]', '[]\nbad', '[]\n[{"dst":"default","nexthops":[]}]'):
-            with patch.object(lan,'command',return_value=failure) as cmd:
-                with self.assertRaises(ValueError):lan.ipv6_links()
+        for failure in ('[{}]\n[]', '[]\n[{"dst":"default","nexthops":[]}]',sp.TimeoutExpired('ip',8)):
+            with self.subTest(failure=failure),patch.object(lan,'command',side_effect=[failure]) as cmd:
+                with self.assertRaises((ValueError,sp.TimeoutExpired)):lan.ipv6_links()
                 self.assertEqual(cmd.call_args_list,[batch])
-        with patch.object(lan,'command',side_effect=[RuntimeError(), '[]', RuntimeError()]):
-            with self.assertRaises(RuntimeError):lan.ipv6_links()
+        for pair in [('bad','[]'),('[]','bad'),('{}','[]'),('[]','null'),('[]',RuntimeError())]:
+            with self.subTest(pair=pair),patch.object(lan,'command',side_effect=['[]\n[',*pair]) as cmd:
+                with self.assertRaises((ValueError,RuntimeError)):lan.ipv6_links()
+                self.assertEqual(cmd.call_args_list,expected)
 
     def test_each_pass_rechecks_other_interface_prefixes_on_every_lan(self):
         self.start_multiple()
