@@ -8,7 +8,9 @@
 - Recognize verified local service addresses when checking shared Tailscale subnets. Keep rejecting overlapping LANs and routes that point back to the gateway.
 - Check IPv6 delivery per network and retry a lost prefix without repeatedly restarting AdGuard. The menu flags a missing route back to LAN clients.
 - Keep verified DNS filtering and HTTPS sessions running through compatible store updates and recovery. Show which service needs attention and keep Repair available after an interruption.
-- Handle concurrent DNS changes, incomplete downloads and low disk space. Review long access lists one page at a time.
+- Handle concurrent DNS changes, incomplete downloads and low disk space.
+- Distinguish a single Teleport IP from an entire subnet. Keep that choice visible on every review page and return to Cancel if the terminal changes size.
+- Read large device lists faster and keep the same device codes across pages.
 
 ## [1.8.14](https://github.com/jcastro/unifi-app-store/releases/tag/v1.8.14) · 2026-12-31
 
