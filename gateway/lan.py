@@ -27,8 +27,8 @@ def require(ok, message):
     if not ok:
         raise ValueError(message)
 
-def command(*args, absent=False):
-    p=sp.run(args,text=True,capture_output=True,timeout=8)
+def command(*args, absent=False, data=None):
+    p=sp.run(args,text=True,capture_output=True,timeout=8,input=data)
     if absent and p.returncode==1:
         return None
     if p.returncode:
@@ -1003,8 +1003,17 @@ def ipv6_saved():
 
 
 def ipv6_links():
-    links=json.loads(command('ip','-j','-6','addr','show'))
-    routes=json.loads(command('ip','-j','-6','route','show','table','all'))
+    try:
+        # Keep both complete inventories, including policy routes and ECMP.
+        addresses,routing=command('ip','-j','-6','-batch','-',
+                                  data='addr show\nroute show table all\n').splitlines()
+    except (RuntimeError,ValueError):
+        # Older ip tools may not emit one JSON document per batch command.
+        # Never combine partial output with a later read.
+        addresses=command('ip','-j','-6','addr','show')
+        routing=command('ip','-j','-6','route','show','table','all')
+    links=json.loads(addresses)
+    routes=json.loads(routing)
     require(isinstance(links,list) and isinstance(routes,list),'Invalid IPv6 inventory')
     for link in links:
         require(isinstance(link.get('addr_info'),list) and isinstance(link.get('ifname'),str),
@@ -1021,7 +1030,7 @@ def ipv6_links():
     return links,wan
 
 
-def ipv6_address(dev,links,wan):
+def ipv6_address(dev,links,wan,*,networks=None):
     if dev in wan or not ipv6_bridge(dev):
         return '', 'unsupported'
     matches=[link for link in links if link['ifname']==dev]
@@ -1059,7 +1068,10 @@ def ipv6_address(dev,links,wan):
             continue
         for row in link['addr_info']:
             if row.get('family')=='inet6':
-                other=ip.IPv6Network((row['local'],row['prefixlen']),strict=False)
+                other=networks.get(id(row)) if networks is not None else None
+                if other is None:
+                    other=ip.IPv6Network((row['local'],row['prefixlen']),strict=False)
+                    if networks is not None:networks[id(row)]=other
                 if other.overlaps(addr.network):
                     return '', 'ambiguous'
     return str(addr),'ready'
@@ -1500,13 +1512,16 @@ def ipv6_check(rows,records,port,*,apply,previous=None,live=None,cold=False):
     bydev={r['dev']:r for r in rows}
     topology=ipv6_links()
     sockets=ipv6_sockets()
+    # Reuse only parsing of the same rows within this fresh kernel snapshot.
+    # Every selected bridge still checks all other interfaces for overlap.
+    networks={} if len(records)>1 else None
     isolate=apply and len(records)>1
     failed={}
     for r in records:
         dev=r['dev']
         row=bydev.get(dev)
         gw=str(ip.IPv6Interface(r['address']).ip)
-        if ipv6_address(dev,*topology)!=(r['address'],'ready'):
+        if ipv6_address(dev,*topology,networks=networks)!=(r['address'],'ready'):
             reason='IPv6 address changed'
         elif not row or ip.IPv4Interface(row['addr']).network!=ip.IPv4Network(row['src']):
             reason='IPv6 selection does not match the enabled IPv4 LANs'

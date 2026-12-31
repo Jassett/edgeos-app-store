@@ -63,8 +63,11 @@ class Firewall:
         assert kwargs['timeout']<=5 and kwargs['env']['LC_ALL']=='C'
         return sp.CompletedProcess(args,0,stdout='',stderr='')
 
-    def command(self,*args,absent=False):
+    def command(self,*args,absent=False,data=None):
         self.commands.append(args)
+        if args==('ip','-j','-6','-batch','-'):
+            assert data=='addr show\nroute show table all\n'
+            return json.dumps(self.links)+'\n'+json.dumps(self.routes)+'\n'
         if args==('ip','-j','-6','addr','show'):return json.dumps(self.links)
         if args==('ip','-j','-6','route','show','table','all'):return json.dumps(self.routes)
         if args==('ss','-H','-6','-lntu'):return '\n'.join(self.sockets)
@@ -143,6 +146,45 @@ class IPv6Policy(unittest.TestCase):
         self.cli('guard')
         self.fw.listen('::1')
         self.fw.listen(ADDRESS)
+
+    def test_batch_reads_addresses_and_all_default_route_hops_together(self):
+        self.fw.routes=[dict(dst='default',table=42,nexthops=[dict(dev='br5'),dict(dev='br0')]),
+                        dict(dst='::/0',table=91,dev='br8')]
+        self.assertEqual(lan.ipv6_links(),(self.fw.links,{'br0','br5','br8'}))
+        self.assertEqual(self.fw.commands,[('ip','-j','-6','-batch','-')])
+        self.assertEqual(self.cli('auto'),[])
+
+    def test_batch_fallback_restarts_both_reads_and_rejects_bad_data(self):
+        batch=call('ip','-j','-6','-batch','-',data='addr show\nroute show table all\n')
+        expected=[batch,call('ip','-j','-6','addr','show'),call('ip','-j','-6','route','show','table','all')]
+        for failure in (RuntimeError('unsupported'), '[]', '[]\n[]\n[]'):
+            with self.subTest(failure=failure),patch.object(lan,'command',side_effect=[
+                    failure,json.dumps(self.fw.links),json.dumps([{'dst':'default','dev':'br0'}])]) as cmd:
+                self.assertEqual(lan.ipv6_links(),(self.fw.links,{'br0'}))
+                self.assertEqual(cmd.call_args_list,expected)
+        for failure in ('bad\n[]', '[]\nbad', '[]\n[{"dst":"default","nexthops":[]}]'):
+            with patch.object(lan,'command',return_value=failure) as cmd:
+                with self.assertRaises(ValueError):lan.ipv6_links()
+                self.assertEqual(cmd.call_args_list,[batch])
+        with patch.object(lan,'command',side_effect=[RuntimeError(), '[]', RuntimeError()]):
+            with self.assertRaises(RuntimeError):lan.ipv6_links()
+
+    def test_each_pass_rechecks_other_interface_prefixes_on_every_lan(self):
+        self.start_multiple()
+        lan.watch_ipv6(self.rows,PORT)
+        previous=lan.watch_ipv6(self.rows,PORT)
+        extra=address('2a02:111:222::4')
+        self.fw.links.append(bridge(extra,dev='br8'))
+        for target,local in [('br5','2a02:111:222::4'),('br0','fd42:16::4')]:
+            extra['local']=local
+            with self.assertRaisesRegex(lan.IPv6Partial,target):
+                lan.watch_ipv6(self.rows,PORT,previous)
+            self.assertEqual(len(self.fw.targets),2)
+            self.assertTrue(all(target not in rule for rule in self.fw.targets))
+        extra['local']='fd42:99::4'
+        lan.watch_ipv6(self.rows,PORT)
+        self.assertEqual(len(self.fw.targets),4)
+        self.cli('verify')
 
     def test_preview_plan_auto_and_info_are_read_only(self):
         self.assertEqual(self.cli('info'),dict(networks=[dict(dev='br0',network='10.22.0.0/24',
@@ -416,7 +458,8 @@ class IPv6Policy(unittest.TestCase):
         self.fw.commands.clear()
         with patch.object(lan,'ipv6_nat_paths',side_effect=AssertionError('NAT cache miss')):
             self.assertIs(lan.watch_ipv6(self.rows,PORT,previous),previous)
-        self.assertEqual(len(self.fw.commands),5)
+        self.assertEqual(len(self.fw.commands),4)
+        self.assertIn(('ip','-j','-6','-batch','-'),self.fw.commands)
 
     def test_multiple_lans_prefix_change_preserves_healthy_lan_and_flows(self):
         self.start_multiple()
@@ -797,7 +840,8 @@ class IPv6Policy(unittest.TestCase):
         with patch.object(lan.time,'monotonic',return_value=145.002):
             self.assertIs(lan.watch_ipv6(self.rows,PORT,previous),previous)
         self.assertFalse(any('-C' in cmd for cmd in self.fw.commands))
-        self.assertEqual(len(self.fw.commands),5)
+        self.assertEqual(len(self.fw.commands),4)
+        self.assertIn(('ip','-j','-6','-batch','-'),self.fw.commands)
         self.assertEqual(self.probe.call_count,2)
         with patch.object(lan.time,'monotonic',return_value=previous[1]+lan.FULL_CHECK_SECONDS):
             lan.watch_ipv6(self.rows,PORT,previous)
