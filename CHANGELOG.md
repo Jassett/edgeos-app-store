@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.8.17](https://github.com/jcastro/unifi-app-store/releases/tag/v1.8.17) · 2026-12-31
+
+**DNS recovery and app updates**
+
+- Keep IPv4 DNS clients that reuse a UDP port on the right resolver after an outage, pause or restart when the gateway supports connection tracking. Limit cleanup to the selected clients and skip redundant firewall reads while the resolver is down.
+- Detect unreachable DNS rules after a firewall refresh. Flag overlapping DHCP pools for review without changing the network.
+- Keep a failed vendor download from holding back unrelated app updates. Verify the installed versions before reporting success. Retry unsuccessful automatic checks in an hour.
+- Check the active Tailscale profile and settings again before changing routed subnets. Withdraw routes through a next hop owned by the gateway.
+- Detect a missing StopLiga policy record before reporting routing as off. Reduce memory use when replacing large destination lists.
+- Show NetBird as reconnecting while its signal channel is coming up. Keep the sign-in check independent of the status display.
+- Support a separate Technitium beta that refreshes affected UDP sessions after a DNS rule is repaired.
+- Show which checks failed when the AdGuard dashboard is unavailable, the Tailscale response is incomplete or a remote operation is interrupted.
+
 ## [1.8.16](https://github.com/jcastro/unifi-app-store/releases/tag/v1.8.16) · 2026-12-31
 
 **Recovery status**

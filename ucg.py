@@ -28,7 +28,7 @@ from profile_import import load_profile, merge, enabled_ids
 ROOT = Path(__file__).resolve().parent
 CACHE = ROOT / ".cache"
 GATEWAY = ROOT / "gateway"
-VERSION = "1.8.16"
+VERSION = "1.8.17"
 generated_password = None
 HELPER_SHA = PLATFORMS["arm64"].helper_digest
 FILTERS = [
@@ -726,7 +726,10 @@ def execute(ssh, action, args=(), data=None, *, status_view=None, capture_errors
             else:
                 print(line)
         if proc.returncode:
-            raise ValueError("Unsupported or incomplete gateway checks. No files uploaded")
+            # The same read runs before setup and after changes, including Repair.
+            if ssh and proc.returncode == 255:
+                proc.check_returncode()
+            raise ValueError("Gateway checks failed. Review the previous message and try again.")
         facts = Facts.parse(output)
         if 'UCG_TS_ROUTED=1' in output.splitlines():
             facts.routed_choices=lambda:routed_choices(ssh,facts)

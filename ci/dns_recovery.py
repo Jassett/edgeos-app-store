@@ -26,6 +26,7 @@ import socket, sys
 name=sys.argv[1]
 query=bytes.fromhex('012301000001000000000000')+b''.join(bytes([len(p)])+p.encode() for p in name.split('.'))+bytes.fromhex('0000010001')
 with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as sock:
+    if len(sys.argv)>2:sock.bind((sys.argv[2],53535))
     sock.settimeout(4)
     sock.sendto(query,('10.73.8.1',53))
     print(socket.inet_ntoa(sock.recv(512)[-4:]))
@@ -195,8 +196,10 @@ def run(base,uid,gid,stack):
                 return stop
             except OSError:time.sleep(.05)
         raise RuntimeError('DNS did not start')
-    def lookup(name,fallback=False):
-        with sp.Popen(['nsenter','-t',ns,'-n',sys.executable,'-Ic',CLIENT,name],
+    sticky=[]
+    def lookup(name,fallback=False,source=None):
+        bound=[source] if source else sticky
+        with sp.Popen(['nsenter','-t',ns,'-n',sys.executable,'-Ic',CLIENT,name,*bound],
                       text=True,stdout=sp.PIPE) as client:
             if fallback:
                 q,addr=native.recvfrom(512)
@@ -213,6 +216,43 @@ def run(base,uid,gid,stack):
         assert stats['num_dns_queries']==sum(x.get('other.test',0) for x in stats['top_blocked_domains'])>0,stats
     stop=start()
     guard_regression(ns,row,lookup)
+    for verdict in ('RETURN','ACCEPT'):
+        # A rule can be present in iptables -C but never receive packets.
+        lan.check_policy([row],1053,apply=True)
+        lookup('dns-healthcheck.test')
+        effect=['-m','comment','--comment','Native end','-j',verdict]
+        lan.ipt('nat','-I','PREROUTING','2',*effect)
+        try:
+            lan.check_policy([row],1053,verify=True)
+        except ValueError as exc:
+            assert 'unreachable' in str(exc),exc
+        else:
+            raise AssertionError('A terminal NAT rule hid the redirect')
+        lookup('dns-healthcheck.test',fallback=True)
+        lan.ipt('nat','-D','PREROUTING',*effect)
+        lookup('dns-healthcheck.test')
+        lan.clean([row],1053)
+    print('IPv4 DNS · terminal NAT rules detected, native and filtered answers verified')
+    if shutil.which('conntrack') and sp.run(['conntrack','-L','-f','ipv4','-p','udp'],
+                                          capture_output=True,timeout=4).returncode==0:
+        # A router keeps tracking connections even when our last rule is gone.
+        # Use the same UDP tuple through pause, resume, outage and recovery.
+        lan.ipt('filter','-I','INPUT','1','-m','conntrack','--ctstate','RELATED,ESTABLISHED','-j','ACCEPT')
+        lan.ipt('nat','-A','UBIOS_PREROUTING_JUMP','-d',GW,'-p','udp','--dport','32001',
+                '-j','DNAT','--to-destination',GW+':32002')
+        sticky.append('10.73.8.2')
+        # Two clients share the same port and resolver. Switching only one
+        # of them must not discard the other client's entry.
+        def tracked(source):
+            return bool(lan.command('conntrack','-L','-f','ipv4','-p','udp','--orig-src',source,
+                                    '--orig-dst',GW,'--orig-port-src','53535','--orig-port-dst','53').strip())
+        first,other=sticky[0],'10.73.8.3'
+        for source in (first,other):
+            lookup('dns-healthcheck.test',fallback=True,source=source)
+            assert tracked(source)
+        lan.ipv4_retire([dict(row,src=first+'/32')],53)
+        assert not tracked(first) and tracked(other)
+        print('IPv4 DNS · a single-client change kept the other client flow')
     steps=[]
     def tick(seconds):
         nonlocal stop
@@ -226,9 +266,13 @@ def run(base,uid,gid,stack):
             lan.ipt(table,'-D',chain,*opts)
         elif len(steps)==4:
             lookup('dns-healthcheck.test')  # The very next pass must repair it.
+            if sticky:
+                lan.main('clear')
+                lookup('dns-healthcheck.test',fallback=True)
         elif len(steps)==5:
             verify()
             dns_ipv6.check(dual,ns,'filtered')
+            dns_ipv6.check_order(dual,ns)
             dns_ipv6.check(dual,ns,'private')
             stop()
             # Sync replaces the whole list. The manager owns the file while
@@ -257,6 +301,7 @@ def run(base,uid,gid,stack):
         clock.sleep.side_effect=tick
         lan.main('watch')
     assert steps==[15,15,15,15,15,3,15],steps
+    if sticky:print('IPv4 DNS · the same UDP source port followed pause, resume, outage and recovery')
     print('Fresh and migrated AdGuard · quiet probes, rule repair, native fallback and automatic recovery passed')
 
 

@@ -58,7 +58,10 @@ def run(*args, timeout=12):
     require(result.returncode == 0, 'Could not complete the operation. Check Tailscale status on the gateway.')
     return result.stdout
 
-def ts(*args, **kwargs):
+def ts(*args, deadline=None, **kwargs):
+    if deadline is not None:
+        kwargs['timeout']=min(kwargs.get('timeout',12),deadline-time.monotonic())
+        require(kwargs['timeout']>0,'Tailscale check timed out.')
     return run(str(C/'tailscale'), '--socket='+SOCK, *args, **kwargs)
 
 def checked_networks(routes):
@@ -132,7 +135,11 @@ def route_choices(rows,addresses,zones):
         # Broader prefixes cannot be exceptions to a /16 or smaller network.
         if net.prefixlen<16:continue
         if row.get('table','main') not in ('main',254,'254'):
-            if row.get('type')=='local':seen.append(prefix_key(net))
+            if row.get('type')=='local':
+                seen.append(prefix_key(net))
+                # The gateway can own a host on a device excluded from LANs.
+                if net.prefixlen==32 and row['table'] in ('local',255,'255'):
+                    local.add(net.network_address)
             continue
         seen.append(prefix_key(net))
         dev=row.get('dev','')
@@ -143,10 +150,10 @@ def route_choices(rows,addresses,zones):
         match=[a for d,a in lans if d==dev]
         if len(match)!=1:continue
         addr=match[0]
-        if (hop in local or hop not in addr.network or hop in (addr.network.network_address,addr.network.broadcast_address,addr.ip)
+        if (hop not in addr.network or hop in (addr.network.network_address,addr.network.broadcast_address,addr.ip)
             or not any(addr.network.subnet_of(n) for n in PRIVATE)
             or sum(addr.network.overlaps(a.network) for _,a in lans)!=1):continue
-        options[net]=f'{hop}@{dev}'
+        options[net]=(hop,dev)
         require(len(options)<=256,'Too many routed networks to verify.')
     if not options:return {}
     # Sort by address, then shorter prefixes first. After the first exact
@@ -154,10 +161,11 @@ def route_choices(rows,addresses,zones):
     # address outside this prefix. Keep every row, including excluded paths.
     seen.sort()
     result={}
-    for net,path in options.items():
+    for net,(hop,dev) in options.items():
+        if hop in local:continue
         next_index=bisect_left(seen,prefix_key(net))+1
         if next_index==len(seen) or seen[next_index][0]>int(net.broadcast_address):
-            result[str(net)]=path
+            result[str(net)]=f'{hop}@{dev}'
     return result
 
 def standalone_hosts(addresses):
@@ -242,9 +250,24 @@ def save_routes(plan):
         finally:
             Path(out.name).unlink(missing_ok=True)
 
-def owned_routes(plan,cur):
+def owned_routes(plan,cur,**limits):
     return (plan and cur.get('control_url')==plan['server'] and
-            selected_profile()==plan['profile'])
+            selected_profile(**limits)==plan['profile'])
+
+class RouteContextChanged(ValueError):
+    """A recovery must not change or pause a different profile."""
+
+def confirm_routes(plan,expected=None):
+    # External CLI changes do not take the store lock. A route lookup can
+    # take time, and Tailscale replaces the entire list in a single write.
+    if not plan:return
+    deadline=time.monotonic()+3
+    try:
+        live=info(deadline=deadline)
+        if ((expected is None or matches(live,expected)) and owned_routes(plan,live,deadline=deadline)
+                and time.monotonic()<=deadline):return
+    except ROUTE_ERRORS:pass
+    raise RouteContextChanged('Cannot confirm the active profile or settings. Review Tailscale sharing.')
 
 def saved_info(cur):
     plan=load_routes()
@@ -268,11 +291,15 @@ def refresh_routes(cur,plan,*,withdraw=False):
         except ROUTE_ERRORS:pass
     target=active_subnets(cur['subnets'],paths,ready)
     if set(target)==set(cur['subnets']):return cur
+    if not withdraw:confirm_routes(plan,cur)
     ts('set','--advertise-routes='+','.join(target))
     expected=dict(cur,subnets=target)
     if withdraw:expected.pop('state',None)
-    actual=wait(expected)
-    print('Tailscale · Routed networks active',len(ready),'of',len(paths),flush=True)
+    # Leave room for other apps in the 240s recovery job. Even an older
+    # client can use three 12s reads to confirm a single change.
+    actual=wait(expected,deadline=time.monotonic()+40)
+    active=len(set(actual['subnets']).intersection(paths))
+    print('Tailscale · Routed networks active',active,'of',len(paths),flush=True)
     return actual
 
 def running_watch():
@@ -395,21 +422,21 @@ def public(state,prefs):
         out['control_url']=control_server(OFFICIAL if raw=='' else raw)
     return out
 
-def local_status():
+def local_status(**limits):
     # Only BackendState and Self are consumed. Older clients may lack the flag.
     try:
-        raw=ts('status','--json','--peers=false')
+        raw=ts('status','--json','--peers=false',**limits)
     except ValueError:
-        raw=ts('status','--json')
+        raw=ts('status','--json',**limits)
     status=json.loads(raw)
     require(isinstance(status,dict) and (status.get('Self') is None or isinstance(status['Self'],dict)),
             'Incomplete Tailscale status.')
     return status
 
 
-def info():
-    status=local_status()
-    return public(status.get('BackendState'),json.loads(ts('debug','prefs')))
+def info(**limits):
+    status=local_status(**limits)
+    return public(status.get('BackendState'),json.loads(ts('debug','prefs',**limits)))
 
 def primary_routes(node):
     routes=node.get('PrimaryRoutes')
@@ -471,11 +498,14 @@ def matches(actual,expected):
     return all((actual.get(k)==v if k!='subnets' else sorted(actual[k])==sorted(v))
                for k,v in expected.items())
 
-def wait(expected):
+def wait(expected,*,deadline=None):
     for _ in range(12):
-        actual=info()
+        actual=info() if deadline is None else info(deadline=deadline)
+        remaining=1 if deadline is None else deadline-time.monotonic()
+        if remaining<=0:break
         if matches(actual,expected):
             return actual
+        if remaining<1:break
         time.sleep(1)
     raise ValueError('The node did not confirm the changes. Check its status before continuing.')
 
@@ -491,8 +521,8 @@ def check_tls(server):
     finally:
         client.close()
 
-def selected_profile():
-    rows=json.loads(ts('switch','--list','--json'))
+def selected_profile(**limits):
+    rows=json.loads(ts('switch','--list','--json',**limits))
     require(isinstance(rows,list) and all(isinstance(row,dict) for row in rows),
             'Cannot read the active Tailscale profile.')
     ids=[row.get('id') for row in rows if row.get('selected') is True]
@@ -658,13 +688,17 @@ def change(action,*args):
             old=refresh_routes(old,plan)
         else:plan=None
         connected(checked_networks([n for n in old['subnets'] if not plan or n not in plan['paths']]))
+        confirm_routes(plan,old)
         try:
             # A bare up resumes the saved node without resetting user preferences.
             ts('up', timeout=40)
             # 'up' resets AutoUpdate.Apply to the account default on some clients.
+            confirm_routes(plan)
             ts('set','--auto-update=false')
             wait(dict(old,state='Running'))
+        except RouteContextChanged:raise
         except (ValueError,OSError,sp.SubprocessError) as err:
+            confirm_routes(plan)
             try:
                 ts('down')
                 wait({'state':'Stopped'})
@@ -693,11 +727,12 @@ def change(action,*args):
     if prior and not owned_routes(prior,old):prior=None
     selected=list(map(str,nets))
     require(set(paths)<=set(selected),'Select the routed network before sharing it.')
-    connected([n for n in nets if str(n) not in paths])
     plan=None
     if paths:
         require(inbound_flag=='true','Sharing routed networks requires incoming connections.')
-        plan=dict(profile=selected_profile(),server=old['control_url'],paths=paths)
+        plan=dict(profile=prior['profile'] if prior else selected_profile(),server=old['control_url'],paths=paths)
+    connected([n for n in nets if str(n) not in paths])
+    if paths:
         ready=available(paths)
         saved=prior['paths'] if prior else {}
         require(all(n in ready or saved.get(n)==hop for n,hop in paths.items()),
@@ -710,8 +745,10 @@ def change(action,*args):
     options=args_for(name,nets,exit_node,incoming)
     # Record new opt-ins before advertising. Keep the old guard until a
     # withdrawal is confirmed so an interrupted removal stays supervised.
+    changed=not matches(old,wanted)
+    if prior!=plan or changed:confirm_routes(plan or prior,old)
     if plan and prior!=plan:save_routes(plan)
-    if not matches(old,wanted):
+    if changed:
         sent=False
         try:
             ts('set',*options)
@@ -730,16 +767,19 @@ def change(action,*args):
                     raise ValueError('Tailscale did not apply the change. Previous settings verified.') from err
             try:
                 previous=old['subnets']
-                if owned_routes(prior,old):
+                if prior:
                     previous=active_subnets(previous,prior['paths'],available(prior['paths']))
                     old=dict(old,subnets=previous)
                 prev=checked_networks(previous)
                 connected([n for n in prev if not prior or str(n) not in prior['paths']])
                 revert=args_for(old['hostname'],prev,old['exit_node'],old['incoming'])
                 if not old['hostname']:revert.append('--hostname=')
+                confirm_routes(plan or prior)
                 ts('set',*revert)
                 wait(old)
+            except RouteContextChanged:raise
             except (ValueError,OSError,sp.SubprocessError):
+                confirm_routes(plan or prior)
                 try:
                     ts('down')
                     wait({'state':'Stopped'})

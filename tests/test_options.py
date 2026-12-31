@@ -393,7 +393,37 @@ class DNSChains(unittest.TestCase):
         self.assertEqual(deletes[32:64],[('filter',self.row['zone'])]*32)
         self.assertEqual(sum(c[1]=='-S' for c in calls),4)
         self.assertFalse(any(k.startswith('UCGF_') for k in self.rules))
+        self.ipt.reset_mock()
         lan.clean(src,1053)
+        self.assertEqual(self.ipt.call_args_list,[call('nat','-S'),call('filter','-S')])
+        self.assertEqual(self.rules['PREROUTING'],[['-j','UBIOS_PREROUTING_JUMP']])
+
+    def test_outage_rereads_both_tables_and_retires_restored_chain_only(self):
+        foreign='UCGF_TS_0000000000000001'
+        self.rules[foreign]=[['-j','RETURN']]
+        lan.clean([self.row],1053)
+        self.assertEqual(self.ipt.call_args_list,[call('nat','-S'),call('filter','-S')])
+        lan.ensure(self.rule)
+        self.ipt.reset_mock()
+        lan.clean([self.row],1053)
+        self.assertEqual([x.args[0] for x in self.ipt.call_args_list if x.args[1]=='-S'],
+                         ['nat','filter','nat'])
+        self.assertNotIn(self.name,self.rules)
+        self.assertEqual(self.rules[foreign],[['-j','RETURN']])
+
+    def test_failed_inventory_still_detaches_and_rechecks_after_uncertainty(self):
+        lan.ensure(self.rule)
+        failed=[]
+        def sometimes(table,*args,**kwargs):
+            if not failed and (table,*args)==('nat','-S'):
+                failed.append(True)
+                raise RuntimeError('transient inventory error')
+            return self.iptables(table,*args,**kwargs)
+        with patch.object(lan,'ipt',side_effect=sometimes) as ipt:
+            with self.assertRaisesRegex(ValueError,'remove all'):
+                lan.clean([self.row],1053)
+            self.assertEqual(ipt.call_args_list.count(call('nat','-S')),2)
+        self.assertNotIn(self.name,self.rules)
         self.assertEqual(self.rules['PREROUTING'],[['-j','UBIOS_PREROUTING_JUMP']])
 
     def test_filter_must_follow_grant_for_its_protocol(self):
@@ -404,6 +434,46 @@ class DNSChains(unittest.TestCase):
         self.rules[zone].pop(0)
         self.rules[zone].insert(1,lan.link(rule)[2])
         self.assertEqual(lan.privilege(zone,'udp'),2)
+
+    def test_terminal_nat_rule_cannot_hide_a_redirect_or_a_missing_rule(self):
+        row={k:v for k,v in self.row.items() if k!='target'}
+        live=[(row['dev'],row['addr'])]
+        chain=self.rules['PREROUTING']
+        self.rules[lan.HOOK]=[['-i',row['dev'],'-j',row['zone']]]
+        self.rules[row['zone']]=[['-j','ACCEPT']]
+        # A scoped exception and a comment mentioning a verdict cannot end
+        # every request. An unconditional end after both hooks is fine.
+        chain.append(['-i','wan0','-j','RETURN'])
+        chain.append(['-m','comment','--comment','"fake -j ACCEPT"','-j','LOG'])
+        for verdict in ('RETURN','ACCEPT'):
+            end=['-m','comment','--comment','"end of native table"','-j',verdict]
+            chain.append(end)
+            for kwargs in ({},{'apply':True}):
+                with self.assertRaisesRegex(ValueError,'unreachable'):
+                    lan.check_policy([row],1053,live=live,**kwargs)
+                self.assertFalse(any(k.startswith('UCGF_') for k in self.rules))
+            chain.pop()
+            lan.check_policy([row],1053,apply=True,live=live)
+            chain.append(end)
+            lan.check_policy([row],1053,verify=True,live=live)
+            chain.insert(-1,chain.pop())
+            with self.assertRaisesRegex(ValueError,'unreachable'):
+                lan.check_policy([row],1053,verify=True,live=live)
+            lan.clean([row],1053)
+            self.assertEqual(chain.pop(),end)
+
+    def test_empty_listing_does_not_count_as_a_confirmed_removal(self):
+        lan.ensure(self.rule)
+        seen=[]
+        def partial(table,*args,**kwargs):
+            if not seen and (table,*args)==('nat','-S'):
+                seen.append(True)
+                return '  \n'
+            return self.iptables(table,*args,**kwargs)
+        with patch.object(lan,'ipt',side_effect=partial),self.assertRaisesRegex(ValueError,'remove all'):
+            lan.clean([self.row],1053)
+        self.assertNotIn(self.name,self.rules)
+        self.assertNotIn(lan.link(self.rule)[2],self.rules['PREROUTING'])
 
     def test_commented_native_rule_and_unrelated_lookalikes(self):
         row={k:v for k,v in self.row.items() if k!='target'}
@@ -489,6 +559,116 @@ class DNSChains(unittest.TestCase):
             self.assertEqual(lan.tokens(line),shlex.split(line))
         with self.assertRaises(ValueError):lan.tokens('-A ZONE --comment "unterminated')
 
+    def test_ipv4_flow_retirement_matches_the_selected_client_and_both_dns_endpoints(self):
+        chosen=dict(self.row,src="172.21.9.41/32")
+        no_match=lan.sp.CompletedProcess([],1,stderr='conntrack: 0 flow entries have been deleted.\n')
+        with patch.object(lan.sp,'run',return_value=no_match) as run,patch('builtins.print') as log:
+            lan.ipv4_retire([chosen],11053)
+            lan.ipv4_retire([chosen],53)
+            log.assert_not_called()
+        common=['conntrack','-D','-f','ipv4','-p','udp','--orig-src',chosen['src'],
+                '--orig-dst','172.21.9.33','--orig-port-dst','53','--reply-src']
+        self.assertEqual([x.args[0] for x in run.call_args_list],
+                         [common+[host,'--reply-port-src',port] for host,port in
+                          [('10.24.0.1','11053'),('172.21.9.33','53')]])
+
+    def test_ipv4_missing_flow_tool_does_not_prevent_native_fallback(self):
+        for error in (FileNotFoundError(),lan.sp.TimeoutExpired('conntrack',4),ValueError('unsupported')):
+            with self.subTest(error=error),patch.object(lan.sp,'run',side_effect=error) as run, \
+                    patch('builtins.print') as log:
+                lan.ipv4_retire([self.row]*16,1053)
+                self.assertEqual(run.call_count,1)
+                log.assert_called_once()
+                self.assertIn('UDP',log.call_args.args[0])
+
+    def test_clear_retries_a_transient_timeout_within_one_shared_budget(self):
+        rows=[dict(dev=f'br{i}',addr=f'172.22.{i}.1/24',src=f'172.22.{i}.0/24',zone=self.row['zone'])
+              for i in range(2)]
+        ok=lan.sp.CompletedProcess([],0,stderr='')
+        with TemporaryDirectory() as tmp,patch.object(lan,'D',Path(tmp)), \
+                patch.object(lan,'FILE',Path(tmp)/'lan.json'),patch('builtins.print') as log, \
+                patch.object(lan.time,'monotonic',side_effect=[0,.1,2.1,2.2]), \
+                patch.object(lan.sp,'run',side_effect=[lan.sp.TimeoutExpired('conntrack',2),ok,ok]) as run:
+            (lan.D/'ports.conf').write_text('1053 13000 13443\n')
+            lan.FILE.write_text(json.dumps(rows))
+            lan.main('clear')
+            self.assertEqual([x.args[0][7] for x in run.call_args_list],[rows[i]['src'] for i in (0,1,0)])
+            for entry,limit in zip(run.call_args_list,(1.9,1.9,1.8)):
+                self.assertAlmostEqual(entry.kwargs['timeout'],limit)
+            log.assert_not_called()
+
+    def test_detached_hook_with_foreign_child_preserves_error_and_releases_flows(self):
+        lan.ensure(self.rule)
+        foreign=['-p','udp','--dport','32001','-j','RETURN']
+        self.rules[self.name].append(foreign)
+        with patch.object(lan,'ipv4_retire') as retire,self.assertRaisesRegex(ValueError,'remove all'):
+            lan.detach_ipv4([self.row],1053)
+        self.assertIn(foreign,self.rules[self.name])
+        self.assertNotIn(lan.link(self.rule)[2],self.rules['PREROUTING'])
+        retire.assert_called_once_with([self.row],1053,finish=True)
+
+    def test_restart_retries_only_pending_clients_and_drops_obsolete_retries(self):
+        zone=self.row['zone']
+        rows=[dict(dev=f'br{i}',addr=f'172.22.{i}.1/24',src=f'172.22.{i}.0/24',zone=zone) for i in range(2)]
+        self.rules[lan.HOOK]=[['-i',r['dev'],'-j',zone] for r in rows]
+        self.rules[zone]=[['-j','ACCEPT']]
+        live=[(r['dev'],r['addr']) for r in rows]
+        lan.check_policy(rows,1053,True,live=live)
+        calls=[]
+        steps=[]
+        def transition(source,gw,target,port,**kwargs):
+            event=(len(steps),str(source),port)
+            calls.append(event)
+            if event in ((0,rows[1]['src'],53),(2,rows[0]['src'],1053)):
+                raise lan.sp.TimeoutExpired('conntrack',4)
+        def tick(delay):
+            steps.append(delay)
+            if len(steps)==5:lan.FILE.unlink()
+            self.assertLessEqual(len(steps),5)
+        with TemporaryDirectory() as tmp,patch.object(lan,'D',Path(tmp)), \
+                patch.object(lan,'FILE',Path(tmp)/'lan.json'),patch.object(lan,'retire_udp',side_effect=transition), \
+                patch.object(lan,'healthy',side_effect=[None,None,ValueError('offline'),None,None]), \
+                patch.object(lan,'available',return_value=live),patch.object(lan.time,'sleep',side_effect=tick), \
+                contextlib.redirect_stdout(io.StringIO()):
+            (lan.D/'ports.conf').write_text('1053 13000 13443\n')
+            lan.FILE.write_text(json.dumps(rows))
+            lan.main('watch')
+        self.assertEqual(steps,[3,15,3,15,15])
+        self.assertEqual(calls,[(step,rows[i]['src'],p) for step,i,p in
+                                ((0,0,53),(0,1,53),(1,1,53),(2,0,1053),(3,0,53),(3,1,53))])
+
+    def test_same_udp_client_only_switches_on_a_redirect_transition(self):
+        zone=self.row['zone']
+        rows=[dict(dev=f'br{i}',addr=f'172.22.{i}.1/24',src=f'172.22.{i}.0/24',zone=zone) for i in range(2)]
+        self.rules[lan.HOOK]=[['-i',r['dev'],'-j',zone] for r in rows]
+        self.rules[zone]=[['-j','ACCEPT']]
+        changes=[]
+        steps=[]
+        def transition(batch,port,**kwargs):
+            # Before touching a flow the new or fallback path must already be active.
+            for row in batch:
+                linked=lan.link(lan.actions(row,'udp',1053)[1])[2] in self.rules['PREROUTING']
+                self.assertEqual(linked,port==53)
+            changes.append(([r['dev'] for r in batch],port))
+            return []
+        def tick(delay):
+            steps.append(delay)
+            if len(steps) in (2,3):
+                proto='tcp' if len(steps)==2 else 'udp'
+                self.rules['PREROUTING'].remove(lan.link(lan.actions(rows[1],proto,1053)[1])[2])
+            if len(steps)==8:lan.FILE.unlink()
+            self.assertLessEqual(len(steps),8)
+        with TemporaryDirectory() as tmp,patch.object(lan,'D',Path(tmp)), \
+                patch.object(lan,'FILE',Path(tmp)/'lan.json'),patch.object(lan,'ipv4_retire',side_effect=transition), \
+                patch.object(lan,'healthy',side_effect=[None]*4+[ValueError('offline')]*2+[None]*2), \
+                patch.object(lan,'available',return_value=[(r['dev'],r['addr']) for r in rows]), \
+                patch.object(lan.time,'sleep',side_effect=tick),contextlib.redirect_stdout(io.StringIO()):
+            (lan.D/'ports.conf').write_text('1053 13000 13443\n')
+            lan.FILE.write_text(json.dumps(rows))
+            lan.main('watch')
+        self.assertEqual(steps,[15,15,15,15,3,3,15,15])
+        self.assertEqual(changes,[(['br0','br1'],53),(['br1'],53),(['br0','br1'],1053),(['br0','br1'],53)])
+
     def test_watch_rechecks_after_expiry_or_any_inventory_change(self):
         zone=self.row['zone']
         row=dict(dev='br4',addr='172.22.4.1/24',src='172.22.4.0/24',zone=zone)
@@ -547,6 +727,40 @@ class DNSChains(unittest.TestCase):
             self.rules[zone].insert(0,["-j","DROP"])
             with self.assertRaisesRegex(ValueError,"deny policy"):
                 lan.check_policy(rows,1053,apply=True)
+
+    def test_guest_dns_link_after_terminal_rule_is_not_a_healthy_redirect(self):
+        zone=self.row['zone']
+        rows=[dict(dev=f'br{i}',addr=f'172.22.{i}.1/24',src=f'172.22.{i}.0/24',zone=zone) for i in range(2)]
+        live=[(r['dev'],r['addr']) for r in rows]
+        self.rules[lan.HOOK]=[['-i',dev,'-j',zone] for dev,_ in live]
+        grants=[['-p',p,'-m',p,'--dport','53','-j','ACCEPT'] for p in lan.PROTOS]
+        for stop in (['-j','DROP'],['-j','REJECT','--reject-with','icmp-port-unreachable'],['-j','RETURN']):
+            for proto in lan.PROTOS:
+                with self.subTest(stop=stop,proto=proto):
+                    chain=self.rules[zone]=[*grants,stop]
+                    lan.check_policy(rows,1053,apply=True,live=live)
+                    # Preserve both native allowances and every exact managed rule.
+                    # A refreshed guest policy can still leave one jump unreachable.
+                    hook=lan.link(lan.actions(rows[-1],proto,1053)[0])[2]
+                    chain.insert(chain.index(hook),['-p','tcp','--dport','443','-j','DROP'])
+                    previous=lan.check_policy(rows,1053,apply=True,live=live)
+                    self.assertIsNotNone(previous)
+                    lan.check_policy(rows,1053,verify=True,live=live)
+                    chain.remove(hook)
+                    chain.append(hook)
+                    self.ipt.reset_mock()
+                    for mode in (dict(verify=True),dict(apply=True,previous=previous)):
+                        with self.assertRaisesRegex(ValueError,proto.upper()+'.*br1'):
+                            lan.check_policy(rows,1053,live=live,**mode)
+                    self.assertTrue(all(c.args[1] in ('-C','-S') for c in self.ipt.call_args_list))
+                    # The normal fallback and retry must restore the exact selection.
+                    lan.clean(rows,1053)
+                    native=chain[:]
+                    lan.check_policy(rows,1053,apply=True,live=live)
+                    lan.check_policy(rows,1053,verify=True,live=live)
+                    self.assertLess(chain.index(hook),chain.index(stop))
+                    lan.clean(rows,1053)
+                    self.assertEqual(chain,native)
 
 class SharedDNS(unittest.TestCase):
     def test_service_alias_and_teleport_during_both_inventory_paths(self):

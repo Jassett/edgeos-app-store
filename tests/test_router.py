@@ -588,6 +588,50 @@ class Native(unittest.TestCase):
                         self.assertNotIn('private-fixture',out.getvalue())
                     self.assertEqual(called,['repair'] if step=='repair' else ['repair','status'])
 
+    def test_repair_keeps_the_notice_when_the_final_gateway_read_fails(self):
+        notice='Before update or repair · Tailscale. Reopen Status in 5 min. If unchanged, see Details.'
+        missing=facts()
+        missing.link=()
+        changed=facts()
+        changed.link=(*changed.link[:3],'changed')
+        for result in (ValueError('private-fixture'),OSError('private-fixture'),
+                       sp.TimeoutExpired(['private-fixture'],3),sp.CalledProcessError(1,['private-fixture']),
+                       missing,changed,sp.CalledProcessError(255,['ssh']),KeyboardInterrupt(),EOFError()):
+            run=Mock(side_effect=[None,notice,result])
+            with self.subTest(result=result),contextlib.redirect_stdout(io.StringIO()) as out, \
+                    patch.object(router.w,'maintenance_choice',return_value=('Repair','repair','REPAIR')), \
+                    patch.object(router.w,'actions',return_value=True):
+                if result is changed:
+                    with self.assertRaisesRegex(RuntimeError,'connectivity, routes or DNS changed'):
+                        router.w.maintenance([],run,facts(),'10.24.0.1')
+                elif isinstance(result,(KeyboardInterrupt,EOFError)) or getattr(result,'returncode',0)==255:
+                    with self.assertRaises(type(result)):
+                        router.w.maintenance(['ssh'],run,facts(),'10.24.0.1')
+                else:
+                    router.w.maintenance([],run,facts(),'10.24.0.1')
+                    text=' '.join(out.getvalue().split())
+                    self.assertIn('Could not verify gateway connectivity after Repair',text)
+                    self.assertIn(notice,text)
+                    self.assertNotIn('private-fixture',text)
+                self.assertEqual([call.args[0] for call in run.call_args_list],['repair','status','doctor'])
+
+    def test_repair_keeps_the_final_error_visible_above_back_on_a_short_console(self):
+        w=router.w
+        notice=w.repair_notice('· Offline recovery · enabled\n· Check recovery · Tailscale HTTPS\n'
+                              '· This alert predates the last update or repair.')
+        for size,proceed in (((30,10),True),((30,10),False),((80,24),True)):
+            run=Mock(side_effect=[None,notice,ValueError('bad read')])
+            with self.subTest(size=size,proceed=proceed),w.navigation(),contextlib.redirect_stdout(io.StringIO()) as out, \
+                    patch.object(w.selector,'reserved_rows',2),patch.object(w.selector,'terminal_size',return_value=os.terminal_size(size)), \
+                    patch.object(w,'maintenance_choice',return_value=('Repair','repair','REPAIR')), \
+                    patch.object(w,'actions',side_effect=[True,proceed]) as action:
+                w.maintenance([],run,facts(),'10.24.0.1')
+                self.assertEqual(action.call_count,2 if size[1]==10 else 1)
+                self.assertEqual(run.call_count,3)
+                self.assertIn('Check Site Manager',' '.join(out.getvalue().split()))
+                self.assertEqual('If unchanged' in ' '.join(out.getvalue().split()),proceed)
+                self.assertEqual(w._position.get().immediate,not proceed)
+
     def test_automatic_link_validation(self):
         url='https://release-assets.githubusercontent.com/asset?exp=1&sig=a%2Bb'
         line=command.command(url,'a'*64)
@@ -761,11 +805,78 @@ class RemovalNavigation(unittest.TestCase):
 
 
 class ScreenOutput(unittest.TestCase):
+    def test_partial_update_summary_describes_the_last_batch(self):
+        prefix='Last check · 2026-01-05 13:15:00 · '
+        receipt=prefix+'Updated AdGuard Home 1.2.0 · Could not verify Tailscale'
+        self.assertIn(('Review',receipt,'gold'),router.w.status_summary(receipt+' · check update'))
+        older=prefix+'check update'
+        self.assertIn(('Review',older,'gold'),router.w.status_summary(older))
+
     def render(self,lines,**kwargs):
         body=io.StringIO()
         with contextlib.redirect_stdout(body):
             router.w.display_status('\n'.join(lines),**kwargs)
         return body.getvalue()
+
+    def test_https_failure_before_app_checks_shows_only_confirmed_problems(self):
+        header='UniFi Gateway 1.8.16 · arm64 · AdGuard Home v0.107.70 · Tailscale 1.98.0 · NetBird 0.60.0'
+        earlier=['· Offline recovery · enabled','· Check recovery · Tailscale HTTPS',
+                 '· This alert predates the last update or repair.']
+        for error,label in [('ERROR: HTTPS dashboard failed to start','HTTPS dashboard failed to start'),
+                            ('ERROR: HTTPS certificate expired','HTTPS dashboard certificate expired')]:
+            with self.subTest(error=error):
+                lines=[header,*earlier,error]
+                summary=router.w.status_summary('\n'.join(lines),failed=True)
+                self.assertEqual(summary[0],('AdGuard',label,'error'))
+                self.assertEqual([row[0] for row in summary],['AdGuard','Checks','Recovery'])
+                self.assertIn('Before update or repair',summary[-1][1])
+                self.assertIn(error,self.render(lines))
+
+    def test_late_https_failure_keeps_service_evidence_and_warnings(self):
+        lines=['ucgf-adguard.service active / enabled','ucgf-tailscale.service failed / enabled',
+               'ucgf-dns.service active / enabled','HTTPS dashboard failed to start']
+        summary=router.w.status_summary('\n'.join(lines),failed=True)
+        self.assertEqual(summary[0],('AdGuard','HTTPS dashboard failed to start','error'))
+        self.assertNotIn('Check DNS and dashboard',str(summary))
+        self.assertIn(('Review','tailscale service · failed / enabled','gold'),summary)
+        alerts=['· Tailscale · Running','UCG_LINK=yes yes unknown unknown',
+                '· HTTPS certificate expires in less than 30 days']
+        summary=router.w.status_summary('\n'.join(alerts))
+        self.assertIn(('Tailscale','Connected','green'),summary)
+        self.assertIn(('UniFi','Cloud checks passed','green'),summary)
+        self.assertIn(('Review','HTTPS certificate expires in less than 30 days','gold'),summary)
+
+    def test_status_uses_the_latest_tailscale_observation(self):
+        from gateway import ts_options as ts
+        from test_options import prefs
+        for state,node,label,heading in (
+                ('Running',{'Online':True},'Connected','connected'),
+                ('Running',{'Online':False},'Connection unconfirmed','connection unconfirmed'),
+                ('Running',{},'Connection unconfirmed','connection unconfirmed'),
+                ('Stopped',{},'Paused','paused'),('NeedsLogin',{},'Not linked','not linked')):
+            with self.subTest(state=state,node=node):
+                snapshot=json.dumps({'BackendState':state,'Self':node})
+                with patch.object(ts,'ts',side_effect=[snapshot,json.dumps(prefs())]), \
+                        patch.object(ts,'load_routes',return_value=None),contextlib.redirect_stdout(io.StringIO()) as info:
+                    ts.report()
+                lines=['ucgf-tailscale.service active / enabled','· Tailscale · Running',*info.getvalue().splitlines()]
+                summary=router.w.status_summary('\n'.join(lines))
+                self.assertEqual(summary,[('Tailscale',label,'green' if label=='Connected' else 'gold')])
+                for preparing in (False,True):
+                    shown=self.render(lines,preparing=preparing)
+                    self.assertIn('Tailscale · '+heading+' · gateway',shown)
+                    if label!='Connected':self.assertNotIn('Tailscale · connected',shown)
+                    if label=='Connection unconfirmed':self.assertIn('Tailscale service connection unconfirmed.',shown)
+
+    def test_incomplete_second_read_cannot_confirm_tailscale_connectivity(self):
+        error='· Cannot read public node preferences.'
+        for state,label in [('Running','Connection unconfirmed'),('Stopped','Paused')]:
+            with self.subTest(state=state):
+                lines=['ucgf-tailscale.service active / enabled','· Tailscale · '+state,error]
+                summary=router.w.status_summary('\n'.join(lines))
+                self.assertIn(('Tailscale',label,'gold'),summary)
+                self.assertNotIn(('Tailscale','Connected','green'),summary)
+                self.assertIn(error,self.render(lines))
 
     def test_only_hide_expected_intermediate_state(self):
         pending=['ucgf-dns.service inactive / disabled',

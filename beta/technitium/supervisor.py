@@ -6,7 +6,6 @@ import os
 from pathlib import Path
 import select
 import socket
-import subprocess as sp
 import sys
 import time
 
@@ -88,17 +87,10 @@ def guard4(rows, previous=None):
 
 
 def retire4(rows, old_port, *, check=False):
-    """New queries can reuse the same UDP source port after a failure or recovery."""
+    """This adapter requires working connection tracking, even during setup."""
     for row in rows:
         gw = gateway(row)
-        args = ['conntrack','-L' if check else '-D','-f','ipv4','-p','udp',
-                '--orig-src',row['src'],'--orig-dst',gw,'--orig-port-dst','53',
-                '--reply-src',gw,'--reply-port-src',str(old_port)]
-        result = sp.run(args,env=dict(os.environ,LC_ALL='C'),stdout=sp.DEVNULL,
-                        stderr=sp.PIPE,text=True,timeout=4)
-        if not check and result.returncode == 1 and ' 0 flow entries have been deleted.' in result.stderr:
-            continue
-        require(result.returncode == 0, 'Could not check the selected DNS flows.')
+        lan.retire_udp(ip.IPv4Network(row['src']),gw,gw,old_port,check=check)
 
 
 def detach4(rows):
@@ -252,9 +244,10 @@ def watch_loop():
             for tcp in (False,True):
                 both('127.0.0.1', PORT, tcp)
             live = lan.available()
-            state4 = lan.check_policy(rows,PORT,apply=True,previous=state4,live=live)
-            if not up4:
-                retire4(rows,53)
+            attached = []
+            state4 = lan.check_policy(rows,PORT,apply=True,previous=state4,live=live,attached=attached)
+            if not up4 or attached:
+                retire4(attached if up4 else rows,53)
             up4 = True
         except FAILURES:
             state4 = None

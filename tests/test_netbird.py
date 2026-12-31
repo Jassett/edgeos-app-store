@@ -138,6 +138,52 @@ class Setup(unittest.TestCase):
 
 
 class Protection(unittest.TestCase):
+    def test_connection_view_distinguishes_management_from_a_ready_client(self):
+        sample=dict(management={'connected':True},peers={'connected':0})
+        for fields,expected in [
+                ({},'Connected'),({'daemonStatus':'Connected'},'Connected'),
+                ({'daemonStatus':'Connecting','signal':{'connected':True}},'Reconnecting'),
+                ({'daemonStatus':'Connected','signal':{'connected':False}},'Reconnecting'),
+                ({'daemonStatus':'Connected','signal':{'connected':True}},'Connected'),
+                ({'daemonStatus':'SessionExpired','signal':{'connected':False}},'Check sign-in or approval'),
+                ({'daemonStatus':'Connected','management':{'connected':False}},'Reconnecting'),
+                ({'daemonStatus':'unknown'},'Unavailable'),({'daemonStatus':None},'Unavailable'),
+                ({'daemonStatus':[]},'Unavailable'),({'signal':None},'Unavailable'),
+                ({'signal':{}},'Unavailable'),({'signal':{'connected':1}},'Unavailable')]:
+            with self.subTest(fields=fields),patch.object(nb,'validate_profile'), \
+                    patch.object(nb,'cli',return_value=json.dumps(dict(sample,**fields))) as cli, \
+                    patch.object(nb.socket,'create_connection'):
+                reply=nb.info(READY)
+                self.assertEqual(reply['status'],expected)
+                self.assertEqual('peers' in reply,expected=='Connected')
+                cli.assert_called_once_with('status','--json')
+        with patch.object(nb,'validate_profile'),patch.object(nb.socket,'create_connection',side_effect=OSError()), \
+                patch.object(nb,'cli',return_value=json.dumps(dict(sample,daemonStatus='Connected',signal={'connected':False}))):
+            self.assertEqual(nb.info(READY)['status'],'Unavailable')
+
+    def test_slow_signal_during_enrollment_keeps_the_registered_profile(self):
+        status=dict(management={'connected':False},daemonStatus='NeedsLogin',signal={'connected':False})
+        def cli(*args,**kwargs):
+            if args[0]=='up':
+                status.update(management={'connected':True},daemonStatus='Connecting')
+                return b''
+            self.assertEqual(args,('status','--json'))
+            return json.dumps(status)
+        with tempfile.TemporaryDirectory() as folder,patch.object(nb,'STATE',Path(folder)), \
+                patch.object(nb,'CONFIG',Path(folder)/'netbird.json'),patch.object(nb,'conflicts'), \
+                patch.object(nb,'validate_profile'),patch.object(nb,'system'),patch.object(nb,'reset') as reset, \
+                patch.object(nb,'cli',side_effect=cli),patch.object(nb.socket,'create_connection'), \
+                patch.object(nb.time,'monotonic',side_effect=range(100)),patch.object(nb.time,'sleep'):
+            reply=nb.enroll('https://controller.example.org:33073',False,'fixture-only')
+            self.assertEqual(reply['status'],'Reconnecting')
+            saved=nb.settings(nb.CONFIG)
+            self.assertEqual(saved['state'],'ready')
+            self.assertEqual(saved['revision'],reply['revision'])
+            status.update(daemonStatus='Connected',signal={'connected':True})
+            self.assertEqual(nb.info(saved)['status'],'Connected')
+            self.assertEqual(nb.settings(nb.CONFIG),saved)
+            reset.assert_not_called()
+
     def test_server_is_https_authority_only(self):
         for raw in ('https://portal.example.org', 'https://PORTAL.EXAMPLE.ORG:443/'):
             self.assertEqual(nb.management_url(raw),'https://portal.example.org:443')

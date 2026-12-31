@@ -1,4 +1,5 @@
 """One public update setting, independent deadlines and exact installed app scope."""
+import contextlib
 import hashlib
 import io
 import itertools
@@ -150,6 +151,117 @@ class StoreUpdates(unittest.TestCase):
                     up.stage(installed,[artifact],'arm64',dest)
                     self.assertEqual(up.verified_entries(dest)['tailscale'],hashlib.sha256(binary).hexdigest())
                 up.inventory(installed)
+
+    def vendor_pair(self):
+        old=self.installation('both',('adguard','tailscale')).rename(self.root/'rel.old')
+        self.base.rmdir()
+        self.base.symlink_to(old.name)
+        (self.root/'enabled').touch()
+        config=self.root/'agh/AdGuardHome.yaml'
+        config.parent.mkdir()
+        config.write_bytes(b'local settings')
+        archives={}
+        for app in ('adguard','tailscale'):
+            body=io.BytesIO()
+            with tarfile.open(fileobj=body,mode='w:gz') as package:
+                for name in up.NAMES[app]:
+                    binary=b'\x7fELF\x02\x01'+b'\0'*12+b'\xb7\0'+b'x'*64
+                    entry=tarfile.TarInfo(name)
+                    entry.size=len(binary)
+                    package.addfile(entry,io.BytesIO(binary))
+            archives[app]=body.getvalue()
+        self.downloads=[]
+        self.scopes=[]
+        self.clock=1000
+        self.failures={}
+        def metadata(app,arch):
+            if self.failures.get(app)=='metadata':raise OSError()
+            return up.Artifact(app,'1.2.0',app,hashlib.sha256(archives[app]).hexdigest(),
+                               {k:k for k in up.NAMES[app]})
+        def get(app,path,limit):
+            self.downloads.append(app)
+            self.assertFalse(path.exists())
+            error=self.failures.get(app)
+            path.write_bytes(b'partial' if error else archives[app])
+            if isinstance(error,int):raise sp.CalledProcessError(error,['curl'])
+        def launch(args,**kw):
+            if args[1]=='--check-config':
+                self.assertEqual(Path(args[3]).read_bytes(),config.read_bytes())
+                Path(args[3]).write_bytes(b'temporary check')
+                if self.failures.get('config'):raise sp.CalledProcessError(1,args)
+                return
+            stage=Path(kw['cwd'])
+            self.assertFalse((stage/'incoming.tar.gz').exists())
+            self.assertEqual(args[-1],up.vendor_scope(self.base,stage))
+            if self.failures.get('activation')=='failed':raise sp.CalledProcessError(1,args)
+            if self.failures.get('activation')=='unchanged':return
+            self.scopes.append(args[-1])
+            new=stage.rename(self.root/('rel.new'+str(len(self.scopes))))
+            self.base.unlink()
+            self.base.symlink_to(new.name)
+        def run(*args):
+            with patch.object(up.sys,'argv',['updates.py',*args]),patch.object(up,'get',get), \
+                    patch.object(up,'metadata',metadata),patch.object(up.sp,'run',launch), \
+                    patch.object(up.sp,'check_output',return_value='1.2.0'), \
+                    patch.object(up.time,'time',return_value=self.clock),contextlib.redirect_stdout(io.StringIO()):
+                try:up.main()
+                finally:
+                    self.assertEqual(config.read_bytes(),b'local settings')
+                    up.inventory(self.base)
+        return run
+
+    def test_daily_timeout_keeps_other_update_and_retries_only_pending_download(self):
+        run=self.vendor_pair()
+        self.failures['adguard']=28
+        with self.assertRaisesRegex(SystemExit,'Updated Tailscale 1.2.0.*Could not verify AdGuard Home'):run('daily')
+        self.assertEqual(self.scopes,['tailscale'])
+        self.assertFalse(up.last()['ok'])
+        self.assertIn('Updated Tailscale 1.2.0',up.last()['summary'])
+        self.assertTrue(up.last()['summary'].endswith('· check update'))
+        self.assertTrue(up.automatic())
+        self.failures.clear()
+        self.clock+=3599
+        run('daily')
+        self.assertEqual(self.downloads,['adguard','tailscale'])
+        self.clock+=1
+        run('daily')
+        self.assertEqual(self.downloads,['adguard','tailscale','adguard'])
+        self.assertEqual(self.scopes,['tailscale','adguard'])
+        self.assertTrue(up.last()['ok'])
+        self.assertEqual(up.remaining(self.clock,up.last()),86400)
+
+    def test_manual_interruption_after_verified_app_preserves_opt_out(self):
+        run=self.vendor_pair()
+        for flag in ('autoupdate','manager-auto'):(self.root/flag).unlink()
+        self.failures['tailscale']=18
+        with self.assertRaisesRegex(SystemExit,'Updated AdGuard Home 1.2.0.*Could not verify Tailscale'):run('apply')
+        self.assertEqual(self.scopes,['adguard'])
+        self.assertFalse(up.automatic())
+        self.failures.clear()
+        run('apply')
+        self.assertEqual(self.scopes,['adguard','tailscale'])
+        self.assertEqual(self.downloads,['adguard','tailscale','tailscale'])
+        self.assertFalse(up.automatic())
+
+    def test_download_errors_never_mask_integrity_storage_or_total_failure(self):
+        run=self.vendor_pair()
+        for errors in ({'tailscale':'bad checksum'},{'tailscale':23},{'adguard':28,'tailscale':22},
+                       {'tailscale':28,'config':True},{'adguard':28,'activation':'failed'},
+                       {'adguard':28,'activation':'unchanged'}):
+            self.failures=errors
+            with self.subTest(errors=errors),self.assertRaises(SystemExit):run('apply')
+            self.assertEqual(self.scopes,[])
+            self.assertFalse(up.last()['ok'])
+            self.assertNotIn('Updated',up.last()['summary'])
+            self.assertEqual(self.base.resolve(),self.root/'rel.old')
+
+    def test_release_lookup_failure_records_partial_result(self):
+        run=self.vendor_pair()
+        self.failures['tailscale']='metadata'
+        with self.assertRaisesRegex(SystemExit,'Updated AdGuard Home 1.2.0.*Could not verify Tailscale'):run('daily')
+        self.assertEqual(self.scopes,['adguard'])
+        self.assertIn('Tailscale',up.last()['summary'])
+        self.assertFalse(up.last()['ok'])
 
     def test_release_updates_all_and_only_installed_apps(self):
         self.archive()

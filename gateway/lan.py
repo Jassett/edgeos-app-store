@@ -316,6 +316,21 @@ def dns_access(row,parsed,port,proto,entries=None):
     return privilege(row['zone'],proto,entries,scope=(row['dev'],source,addr.ip,target,port))
 
 
+def unreachable_dns_links(entries):
+    # An exact iptables -C match says nothing about the order of the parent
+    # chain after a UniFi refresh. Only an unconditional exit proves a jump
+    # is unreachable. Leave conditional rules and other networks alone.
+    ended=False
+    for rule in entries:
+        if ended:
+            if len(rule)>=2 and rule[-2]=='-j' and rule[-1].startswith('UCGF_ACL_'):
+                yield rule[-1]
+        elif rule==['-j','ACCEPT']:
+            return
+        elif rule[:2] in (['-j','DROP'],['-j','REJECT'],['-j','RETURN']):
+            ended=True
+
+
 def parse_row(row):
     fields={'dev','addr','src','zone'}
     require(isinstance(row,dict) and set(row) in (fields,fields|{'target'}) and
@@ -531,6 +546,9 @@ def inventory(table, chains=None, *, listing=None):
     state = {}
     if listing is None:
         listing = ipt(table, '-S')
+    # Even an empty table has built-in chains. A blank command response
+    # must not suppress the exact-match cleanup path.
+    require(listing and not listing.isspace(),'Empty firewall listing · '+table)
     for line in listing.splitlines():
         # Collect only the requested parent chains for this pass.
         row = None
@@ -594,12 +612,15 @@ def detach(rule, state=None):
     # child. Never flush a chain, remove by line number or alter foreign rules.
     table = rule[0]
     if state is not None and chain_id(rule) not in state:
-        return
+        return False
     entry = link(rule)
+    removed = False
     for _ in range(4):
         if not exact(entry):
             break
         ipt(table, '-D', entry[1], *entry[2])
+        removed = True
+    return removed
 
 
 def retire(rule, state=None):
@@ -646,21 +667,35 @@ def clean(rows,port):
     """Stop forwarding all VLANs first. Inspect each table once per phase."""
     errors=(OSError,ValueError,RuntimeError,sp.TimeoutExpired)
     failures=[]
-    pairs=[actions(row,proto,port) for row in rows for proto in PROTOS]
+    pairs=[]
+    for row in rows:
+        addr=parse_row(row)
+        pairs.extend((actions(row,proto,port,addr),row if proto=='udp' else None) for proto in PROTOS)
+    empty=set()
+    removed=[]
     for phase in (detach,retire):
-        for table,index in (('nat',1),('filter',0)):
+        for table,index,prefix in (('nat',1,'UCGF_LAN_'),('filter',0,'UCGF_ACL_')):
+            if table in empty:continue
             try:
                 state=inventory(table)
+                # With no owned chains or references, neither phase has work.
+                # Re-read both tables next time, even while the app stays down.
+                if not any(name.startswith(prefix) for name in state):
+                    empty.add(table)
+                    continue
             except errors as e:
                 # A failed inventory must not prevent an exact-match removal.
                 failures.append(str(e))
                 state=None
-            for pair in pairs:
-                try:phase(pair[index],state)
+            for pair,udp in pairs:
+                try:
+                    if phase(pair[index],state) and table=='nat' and udp:
+                        removed.append(udp)
                 except errors as e:failures.append(str(e))
     require(not failures,'Could not remove all managed DNS rules')
+    return removed
 
-def check_policy(rows,port,apply=False,verify=False,*,previous=None,live=None):
+def check_policy(rows,port,apply=False,verify=False,*,previous=None,live=None,attached=None):
     """Reuse exact checks only for a recent, unchanged, read-only watcher pass."""
     parsed=validate(rows)
     if 'target' in rows[0]:
@@ -692,21 +727,32 @@ def check_policy(rows,port,apply=False,verify=False,*,previous=None,live=None):
     allowed={chain_id(redirect) for _,redirect in pairs.values()}
     require(all(order[i][-1] in allowed for i in own),'DNS rules from another selection remain. Check the sources before continuing.')
     permissions={name:rules('filter',name,lines) for name,lines in zones.items()}
-    # Ignore comment text that merely mentions a native jump.
-    native=[i for i,r in enumerate(order) if r[:2]==['-A','PREROUTING'] and
-            r[-2:]==['-j','UBIOS_PREROUTING_JUMP'] and
-            (len(r)==4 or (len(r)==8 and r[2:5]==['-m','comment','--comment']))]
+    # Only unconditional jumps matter here. A comment can mention a verdict,
+    # and a scoped exception must stay in place for the clients it selects.
+    jumps=[(i,r[-1]) for i,r in enumerate(order) if r[:2]==['-A','PREROUTING'] and
+           len(r)>=4 and r[-2]=='-j' and
+           (len(r)==4 or (len(r)==8 and r[2:5]==['-m','comment','--comment']))]
+    native=[i for i,target in jumps if target=='UBIOS_PREROUTING_JUMP']
     require(len(native)==1,'Cannot verify the order of native UniFi rules')
     require(not own or min(own)>native[0],'Native UniFi rules must take priority')
+    end=next((i for i,target in jumps if target in ('RETURN','ACCEPT')),None)
+    if end is not None:
+        # New hooks append at the end. Never move them ahead of a native rule.
+        require({order[i][-1] for i in own if i<end}==allowed,
+                'DNS redirect is unreachable. Check the end of the UniFi NAT rules.')
     # Validate the entire selection before writing the first redirect. A later
     # network in the same zone may be subject to a different source policy.
     positions={}
+    unreachable={name for chain in zones if chain!=HOOK for name in unreachable_dns_links(permissions[chain])}
     for row,addr in zip(rows,parsed):
         dev=row['dev']
         require(zone(dev,permissions[HOOK])==row['zone'],
                 f'The UniFi firewall zone has changed · {dev}')
         for proto in PROTOS:
             positions[dev,proto]=dns_access(row,addr,port,proto,permissions[row['zone']])
+            if unreachable and positions[dev,proto]:
+                require(chain_id(pairs[dev,proto][0]) not in unreachable,
+                        f'The {proto.upper()} DNS allowance is unreachable · {dev}')
     for row,addr in zip(rows,parsed):
         dev,chain=row['dev'],row['zone']
         for proto in PROTOS:
@@ -719,7 +765,9 @@ def check_policy(rows,port,apply=False,verify=False,*,previous=None,live=None):
                 if pos: changed |= ensure(allow,pos,data['filter'])
                 else: changed |= remove(allow,data['filter'])
                 if linked!=bool(pos):permissions.pop(chain,None)
-                changed |= ensure(nat_rule,state=data['nat'])
+                if ensure(nat_rule,state=data['nat']):
+                    changed=True
+                    if proto=='udp' and attached is not None:attached.append(row)
             elif verify:
                 present = exists(allow,data['filter']) if pos else chain_id(allow) not in data['filter']
                 require(exists(nat_rule,data['nat']) and present,'Incomplete rules')
@@ -1328,19 +1376,67 @@ def ipv6_delete(rule):
     require(not ipv6_exact(rule),'Repeated IPv6 rules')
 
 
-def ipv6_retire(record,old_port,*,check=False):
-    # NAT only consults the first packet of a UDP flow. An application can
-    # reuse its source port through both failure and recovery.
-    address=ip.IPv6Interface(record['address'])
-    gw=str(address.ip)
-    args=['conntrack','-L' if check else '-D','-f','ipv6','-p','udp',
-          '--orig-src',str(address.network),'--orig-dst',gw,'--orig-port-dst','53',
-          '--reply-src',gw,'--reply-port-src',str(old_port)]
+def retire_udp(source,gateway,target,old_port,*,check=False,timeout=4):
+    # NAT only looks up the first packet. A client can keep the same UDP
+    # source port across an outage, pause and restart. Match both directions.
+    family='ipv'+str(source.version)
+    args=['conntrack','-L' if check else '-D','-f',family,'-p','udp',
+          '--orig-src',str(source),'--orig-dst',gateway,'--orig-port-dst','53',
+          '--reply-src',target,'--reply-port-src',str(old_port)]
     result=sp.run(args,env=dict(os.environ,LC_ALL='C'),stdout=sp.DEVNULL,
-                  stderr=sp.PIPE,text=True,timeout=4)
+                  stderr=sp.PIPE,text=True,timeout=timeout)
     if not check and result.returncode==1 and ' 0 flow entries have been deleted.' in result.stderr:
         return
-    require(result.returncode==0,'Could not verify or retire IPv6 DNS connections')
+    require(result.returncode==0,f'Could not verify or retire IPv{source.version} DNS connections')
+
+
+def retire_pass(rows,old_port,end):
+    """Return only unfinished LANs, putting a slow interface last on retry."""
+    for i,row in enumerate(rows):
+        address,source=parse_row(row)
+        gw=str(address.ip)
+        target=gw if old_port==53 else row.get('target',gw)
+        try:
+            left=end-time.monotonic()
+            if left<=0:return rows[i:]
+            retire_udp(source,gw,target,old_port,timeout=left)
+        except (FileNotFoundError,PermissionError):
+            raise
+        except (OSError,ValueError,sp.TimeoutExpired):
+            return rows[i+1:]+[row]
+    return []
+
+
+def ipv4_retire(rows,old_port,*,warn=True,finish=False):
+    # On a final stop there is no next tick. Allow one retry within the
+    # same four-second budget for the whole selection.
+    now=time.monotonic()
+    try:
+        pending=retire_pass(rows,old_port,now+(2 if finish else 4))
+        if pending and finish:
+            pending=retire_pass(pending,old_port,now+4)
+        if not pending:return []
+    except (FileNotFoundError,PermissionError):
+        pending=[]  # The connection tracking tool is optional on IPv4.
+    if warn:
+        print('IPv4 DNS · Could not clear old UDP connections. Some clients may need to reconnect.',flush=True)
+    return pending
+
+
+def detach_ipv4(rows,port):
+    try:
+        return clean(rows,port)
+    except (OSError,ValueError,RuntimeError,sp.TimeoutExpired):
+        # A foreign child may prevent deletion after the hook is already gone.
+        # Release stale redirects without hiding the original firewall error.
+        ipv4_retire(rows,port,finish=True)
+        raise
+
+
+def ipv6_retire(record,old_port,*,check=False):
+    address=ip.IPv6Interface(record['address'])
+    gw=str(address.ip)
+    retire_udp(address.network,gw,gw,old_port,check=check)
 
 
 def ipv6_cleanup(records,port,guards=False):
@@ -1854,9 +1950,10 @@ def dhcp_pool(text):
 def dhcp_records(networks):
     """Read only bounded regular files. Omitted networks have unconfirmed DHCP settings."""
     import stat
-    wanted={str(ip.IPv4Network(s)) for s in networks}
+    wanted={str(n):n for n in map(ip.IPv4Network,networks)}
     if not 1<=len(wanted)<=16:return {}
     found={}
+    pools=set()
     try:
         folder=next((d for d in DHCP_DIRS if d.exists()),None)
         if not folder or folder.is_symlink() or not folder.is_dir():return {}
@@ -1877,11 +1974,17 @@ def dhcp_records(networks):
                 continue
             if not record:continue
             net,name,servers=record
+            pools.add(ip.IPv4Network(net))
             if net not in wanted:continue
             # Multiple pools for one subnet may advertise different options.
             found[net]=['',None] if net in found else [name,servers]
     except OSError:
         return {}
+    # During renumbering an old and a new prefix can coexist. Only keep
+    # the exact network's label, never infer which DNS offer is active.
+    for net,entry in found.items():
+        if any(other!=wanted[net] and other.overlaps(wanted[net]) for other in pools):
+            entry[1]=None
     return found
 
 
@@ -3120,7 +3223,9 @@ def main(action,*args):
         rows=json.loads(FILE.read_text())
         validate(rows)
         if action=='clear':
-            return clean(rows,port)
+            detach_ipv4(rows,port)
+            ipv4_retire(rows,port,finish=True)
+            return
     finally:
         if action=='clear' and os.path.lexists(D/'lan6.json'):
             ipv6_cleanup(ipv6_saved(),port)
@@ -3139,6 +3244,8 @@ def main(action,*args):
     elif action=='watch':
         last=''
         previous=None
+        old4=None
+        retry4=[]
         # A settings change restarts this service. Do no additional work on
         # IPv4-only installations beyond this single startup check.
         selected=None
@@ -3153,18 +3260,33 @@ def main(action,*args):
             live=None
             try:
                 healthy(rows,port)
-                if selected:
-                    live=available()
-                    previous=check_policy(rows,port,apply=True,previous=previous,live=live)
-                else:
-                    previous=check_policy(rows,port,apply=True,previous=previous)
+                if selected:live=available()
+                attached=[]
+                previous=check_policy(rows,port,apply=True,previous=previous,live=live,attached=attached)
+                stale=53
+                changed=attached
                 if last:print('Local DNS restored',flush=True)
                 last=''
             except (OSError,ValueError,RuntimeError,sp.TimeoutExpired) as e:
                 previous=None
-                clean(rows,port)
+                changed=detach_ipv4(rows,port)
+                stale=port
                 if str(e)!=last:print('Native DNS active ·',e,flush=True)
                 last=str(e)
+            # A restart may inherit an exact rule set, but active UDP clients
+            # can still be using the previous resolver. Drop obsolete retries
+            # on direction changes. Never inspect flows on a healthy idle pass.
+            if stale!=old4:
+                old4=stale
+                changed=rows
+                retry4=[]
+            if changed:
+                retry4=changed+[row for row in retry4 if row not in changed]
+                attempts=3
+            if retry4:
+                retry4=ipv4_retire(retry4,stale,warn=attempts==3)
+                attempts-=1
+                if not attempts:retry4=[]
             if selected:
                 try:
                     previous6=watch_ipv6(rows,port,previous6,selected=selected,live=live,cold=cold)
@@ -3188,7 +3310,7 @@ def main(action,*args):
                     failures6=min(failures6+1,3)
             # Retry a transient IPv6 failure promptly. A missing prefix may
             # persist indefinitely, so keep the idle cadence after two retries.
-            time.sleep(3 if last or 0<failures6<3 else 15)
+            time.sleep(3 if last or retry4 or 0<failures6<3 else 15)
     else:
         raise ValueError('Unknown DNS action')
 

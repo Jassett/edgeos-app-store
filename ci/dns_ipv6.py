@@ -15,13 +15,13 @@ GW='fd73:8:cc::1'
 PEER='fd73:8:cc::2'
 CLIENT=r"""
 import socket, sys
-gw,peer,mode=sys.argv[1:]
+gw,peer,mode,source_port=sys.argv[1:]
 q=bytes.fromhex('012301000001000000000000')+b'\x0fdns-healthcheck\x04test\x00\x00\x1c\x00\x01'
 for kind in (socket.SOCK_DGRAM,socket.SOCK_STREAM):
     with socket.socket(socket.AF_INET6,kind) as s:
         udp=kind==socket.SOCK_DGRAM
         # Reuse the same UDP tuple before, during and after recovery.
-        s.bind((peer,53535 if udp else 0))
+        s.bind((peer,int(source_port) if udp else 0))
         s.settimeout(.6 if mode=='private' else 3)
         try:
             s.connect((gw,1053 if mode=='private' else 53))
@@ -96,7 +96,28 @@ def answer(query):
             socket.inet_pton(socket.AF_INET6,'2001:db8::123'))
 
 
-def check(fixture,ns,mode):
+def check_order(fixture,ns):
+    if not fixture:return
+    before=tables()
+    lan.ip6t('nat','-I','PREROUTING','2','-j','RETURN')
+    try:
+        try:
+            lan.main('ipv6-verify')
+        except ValueError as exc:
+            assert 'Unexpected IPv6 NAT rule' in str(exc),exc
+        else:
+            raise AssertionError('A terminal IPv6 NAT rule hid the redirect')
+        # A fresh tuple sees the new rule. Keep the existing UDP client
+        # alive for the separate outage and recovery test.
+        check(fixture,ns,'native',source_port=53536)
+    finally:
+        lan.ip6t('nat','-D','PREROUTING','-j','RETURN')
+    assert tables()==before
+    check(fixture,ns,'filtered')
+    print('IPv6 DNS · terminal NAT rule detected, native and filtered answers verified')
+
+
+def check(fixture,ns,mode,*,source_port=53535):
     if not fixture:return
     (udp,tcp),before=fixture
     if mode=='cleanup':
@@ -105,7 +126,7 @@ def check(fixture,ns,mode):
         print('AdGuard IPv6 · AAAA over UDP/TCP, protected port, fallback, recovery and cleanup passed')
         return
     if mode=='filtered':lan.main('ipv6-verify')
-    with sp.Popen(['nsenter','-t',ns,'-n',sys.executable,'-Ic',CLIENT,GW,PEER,mode]) as proc:
+    with sp.Popen(['nsenter','-t',ns,'-n',sys.executable,'-Ic',CLIENT,GW,PEER,mode,str(source_port)]) as proc:
         if mode=='native':
             q,addr=udp.recvfrom(1024)
             udp.sendto(answer(q),addr)

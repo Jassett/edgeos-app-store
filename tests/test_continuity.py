@@ -558,6 +558,26 @@ class ManagerUpdates(unittest.TestCase):
             self.assertEqual(get.call_count,count+1)
             run.assert_called_once()
 
+    def test_confirmed_manual_manager_upgrade_clears_previous_daily_failure(self):
+        def apply(args,cwd,check):
+            Path(cwd).rename(self.data/'rel.new')
+            self.current.unlink()
+            self.current.symlink_to('rel.new')
+        with patch.object(up.time,'time',return_value=1000),patch.object(up,'get',side_effect=self.fetch), \
+                contextlib.redirect_stdout(io.StringIO()):
+            up.record(False,'check manager update',up.MANAGER_LOG)
+            up.record(False,'check update')
+            apps=up.last()
+            up.manager('manager-check')
+            self.assertFalse(up.last(up.MANAGER_LOG)['ok'])
+            with patch.object(up.sp,'run'),self.assertRaisesRegex(ValueError,'not confirmed'):
+                up.manager('manager-apply','1.4.15')
+            self.assertFalse(up.last(up.MANAGER_LOG)['ok'])
+            with patch.object(up.sp,'run',side_effect=apply):up.manager('manager-apply','1.4.15')
+            self.assertTrue(up.last(up.MANAGER_LOG)['ok'])
+            self.assertIn('1.4.15',up.last(up.MANAGER_LOG)['summary'])
+            self.assertEqual(up.last(),apps)
+
     def test_do_not_run_when_disabled_or_pending(self):
         with patch.object(up,'get') as get:
             (self.data/'manager-auto').unlink()

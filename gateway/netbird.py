@@ -210,13 +210,22 @@ def cli(*args, key=None, timeout=6):
     return result.stdout
 
 
-def connected():
+def connected(*, for_display=False):
     data = json.loads(cli('status', '--json'))
     linked = data['management']['connected']
     require(type(linked) is bool, 'Invalid NetBird connection status.')
     state = data.get('daemonStatus')
     if state in ('NeedsLogin', 'LoginFailed', 'SessionExpired', 'Disconnected', 'Idle'):
         linked = False
+    if for_display and linked:
+        # Management can accept enrollment before the signal stream is ready.
+        # Keep that login check independent of the live connection display.
+        require('daemonStatus' not in data or state in ('Connected', 'Connecting'),
+                'Invalid NetBird daemon status.')
+        signal = data['signal']['connected'] if 'signal' in data else True
+        require(type(signal) is bool, 'Invalid NetBird signal status.')
+        with socket.create_connection(('127.0.0.1', 11080), timeout=1):
+            linked = state != 'Connecting' and signal
     # Some clients omit counters until peers have been discovered.
     peers = data.get('peers')
     count = peers.get('connected') if isinstance(peers, dict) else None
@@ -251,11 +260,10 @@ def info(item):
         reply['status'] = 'Unavailable'
         try:
             validate_profile(item)
-            ok, state, count = connected()
+            ok, state, count = connected(for_display=True)
             if ok:
-                with socket.create_connection(('127.0.0.1', 11080), timeout=1):
-                    reply['status'] = 'Connected'
-                    reply['peers'] = count
+                reply['status'] = 'Connected'
+                reply['peers'] = count
             elif state in ('NeedsLogin', 'LoginFailed', 'SessionExpired'):
                 reply['status'] = 'Check sign-in or approval'
             else:

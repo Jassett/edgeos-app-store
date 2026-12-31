@@ -152,6 +152,18 @@ class Feed(unittest.TestCase):
         with self.assertRaisesRegex(sl.Problem,'Invalid ISP'):
             sl.parse_feed(feed(rows+[row(name=[])]),NOW)
 
+    def test_only_canonical_hosts_are_reused_across_provider_batches(self):
+        rows=[row(h,isp) for isp in ('A','B','C') for h in HOSTS]
+        rows.append(row('2606:4700:4700:0:0:0:0:1111','B',False,NOW+.1))
+        with patch.object(sl,'public_host',wraps=sl.public_host) as validate:
+            for attempt in (1,2):
+                result=sl.parse_feed(feed(rows,blocked=True),NOW,'B',preview=True)
+                self.assertEqual(result['hosts'],HOSTS[:1])
+                self.assertEqual(result['providers'],{'A':2,'B':1,'C':2})
+                self.assertEqual(validate.call_count,3*attempt)
+        with self.assertRaises(sl.Problem):
+            sl.parse_feed(feed(rows+[row(HOSTS[1]+'%bridge')]),NOW)
+
     def test_reference_threshold_and_isp_scope(self):
         rows=[row('1.1.1.'+str(i),isp) for i in range(1,12) for isp in ('ISP 1','ISP 2','DIGI')]
         self.assertFalse(sl.parse_feed(feed(rows[:-1]+[row('1.1.1.11',' isp 2 ')]),NOW)['blocked'])
@@ -630,6 +642,82 @@ class Policy(unittest.TestCase):
         sl.remember(backup)
         sl.clear()
         self.assertFalse(self.api.rows)
+
+    def test_lost_journal_cannot_confirm_routing_off_or_suspend(self):
+        self.enable()
+        sl.sync(True)
+        backup=sl.binding()
+        sl.remember(None)
+        self.payload.update(blocked=False,hosts=[])
+        self.assertIn('Routing unconfirmed',sl.sync(True))
+        self.api.connected=False
+        self.payload.update(blocked=True,hosts=HOSTS)
+        self.assertIn('Routing unconfirmed',sl.sync(True))
+        with patch.object(sl,'download',side_effect=TimeoutError):
+            self.assertIn('Routing unconfirmed',sl.sync(True))
+        with self.assertRaises(sl.Problem):sl.clear(keep=True)
+        self.assertFalse((sl.RUN/'suspended').exists())
+        self.assertTrue(self.api.rows[0]['enabled'])
+        self.assertEqual(len(self.api.writes),2)
+        sl.remember(backup)
+        self.assertIn('Routing off',sl.sync(True))
+        self.assertFalse(self.api.rows[0]['enabled'])
+
+    def test_idle_confirmations_expire_and_never_adopt_a_foreign_policy(self):
+        self.enable()
+        self.payload.update(blocked=False,hosts=[],updated=NOW)
+        with patch.object(sl.time,'time',return_value=NOW) as clock:
+            self.assertIn('policy off',sl.sync(True))
+            self.api.reads.clear()
+            clock.return_value+=sl.INTERVAL
+            self.assertIn('policy off',sl.sync())
+            self.assertFalse(self.api.reads)
+            self.api.rows=[dict(sl.make_route(SETUP,HOSTS,True),_id='foreign')]
+            while clock.return_value < NOW+sl.MAX_AGE:
+                clock.return_value+=sl.INTERVAL
+                self.payload['updated']=clock.return_value
+                status=sl.sync()
+            self.assertIn('Routing unconfirmed',status)
+            with self.assertRaises(sl.Problem):sl.clear(keep=True)
+        self.assertFalse(self.api.writes)
+        self.assertIsNone(sl.binding())
+
+    def test_idle_confirmation_cannot_replace_manual_or_failed_checks(self):
+        self.enable()
+        self.payload.update(blocked=False,hosts=[],updated=NOW)
+        with patch.object(sl.time,'time',return_value=NOW) as clock:
+            for manual in (True,False):
+                self.api.rows.clear()
+                self.assertIn('policy off',sl.sync(True))
+                self.api.rows=[dict(sl.make_route(SETUP,HOSTS,True),_id='foreign')]
+                clock.return_value+=sl.INTERVAL
+                if manual:
+                    self.assertIn('Routing unconfirmed',sl.sync(True))
+                else:
+                    with patch.object(sl,'download',side_effect=TimeoutError):
+                        self.assertIn('Routing unconfirmed',sl.sync())
+        self.assertFalse(self.api.writes)
+
+    def test_prior_idle_check_cannot_hide_interrupted_creation_or_edit(self):
+        self.enable()
+        self.payload.update(blocked=False,hosts=[])
+        sl.sync(True)
+        self.payload.update(blocked=True,hosts=HOSTS)
+        atomic=sl.atomic
+        def interrupt(path,value):
+            if path==sl.RUN/'status.json':raise KeyboardInterrupt
+            atomic(path,value)
+        with patch.object(sl,'atomic',side_effect=interrupt),self.assertRaises(KeyboardInterrupt):
+            sl.sync(True)
+        backup=sl.binding()
+        self.payload.update(blocked=False,hosts=[])
+        for edit in (False,True):
+            if edit:self.enable(clients=[MAC])
+            sl.remember(None)
+            self.assertIn('Routing unconfirmed',sl.sync())
+            self.assertTrue(self.api.rows[0]['enabled'])
+            self.assertEqual(len(self.api.writes),2)
+            sl.remember(backup)
 
     def test_malformed_route_is_never_imported(self):
         for key in ('family','duplicates','clients'):

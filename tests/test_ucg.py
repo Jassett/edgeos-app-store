@@ -38,6 +38,22 @@ class NetworkTests(unittest.TestCase):
             with self.subTest(addr=addr), self.assertRaises(ValueError):
                 ucg.advertised([addr])
 
+    def test_doctor_preserves_a_lost_ssh_session_even_after_a_change(self):
+        # The same diagnostic runs both before setup and after saving changes.
+        for ssh, code in ((["ssh", "gateway"], 255), ([], 255), (["ssh", "gateway"], 1), ([], 1)):
+            failure = ucg.sp.CompletedProcess(ssh, code, b"UCG_TS_ROUTED=1\n")
+            with self.subTest(ssh=ssh, code=code), patch.object(ucg.sp, "run", return_value=failure), \
+                    patch.object(ucg.Facts, "parse") as parse:
+                if ssh and code == 255:
+                    with self.assertRaises(ucg.sp.CalledProcessError) as error:
+                        ucg.execute(ssh, "doctor")
+                    self.assertEqual(error.exception.returncode, 255)
+                else:
+                    with self.assertRaises(ValueError) as error:
+                        ucg.execute(ssh, "doctor")
+                    self.assertNotIn("upload", str(error.exception).lower())
+                parse.assert_not_called()
+
     def test_reject_before_ssh(self):
         with patch.object(ucg.sp, "run") as run:
             for args in (["routes", "--exit-node"],

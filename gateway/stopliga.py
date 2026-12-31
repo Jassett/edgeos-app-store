@@ -254,7 +254,9 @@ def parse_feed(source, now, isp='', *, preview=False):
                 # Retain only the most recent report for each IP and ISP.
                 raw_ip = row.get('ip')
                 if last_ip is None or raw_ip != last_ip:
-                    addr = public_host(raw_ip)
+                    # Providers may send separate batches. Only canonical
+                    # addresses validated in this feed can be keys in latest.
+                    addr = raw_ip if isinstance(raw_ip, str) and raw_ip in latest else public_host(raw_ip)
                     last_ip = raw_ip
                 # One provider can publish the same observation for thousands
                 # of IPs at once. Share the immutable value, never the IP state.
@@ -889,6 +891,7 @@ def reconcile(api, config, hosts):
         if len(entries) == len(hosts) and all(e['ip_or_subnet'] == h for e, h in zip(entries, hosts)):
             desired = policy(config, entries, True)
         else:
+            del entries  # Let del row release the old destinations before PUT and readback.
             desired = make_route(config, hosts, True)
         if not owner:
             owner = create(api, config, path, desired)
@@ -999,8 +1002,8 @@ def clear(request=None, *, keep=False):
     if obj:
         api = client(obj)
         if keep:
-            if binding():
-                reconcile(api, obj['active'], [])
+            # Missing local ownership is not proof that the policy is off.
+            reconcile(api, obj['active'], [])
             (RUN/'suspended').touch(mode=0o600)
         else:
             # A power loss after DELETE must not make the worker recreate the policy.
@@ -1029,17 +1032,18 @@ ERRORS = (OSError, EOFError, zlib.error, http.client.HTTPException, ValueError, 
           OverflowError, RecursionError)
 
 
-def completed_check(feed, now):
-    """Only coalesce a startup tick after the previous policy check finished."""
-    if (not feed or not 0 <= now - feed['checked'] < STARTUP_GRACE
+def completed_check(feed, now, grace=STARTUP_GRACE):
+    """Return a recent status only when the matching policy check finished."""
+    if (not feed or not 0 <= now - feed['checked'] < grace
             or not -300 <= now - feed['updated'] <= MAX_AGE):
-        return False
+        return None
     status = runtime_data('status.json')
-    return (status is not None and 'warning' not in status and
+    if (status is not None and 'warning' not in status and
             isinstance(feed.get('cycle'), str) and status.get('cycle') == feed['cycle'] and
             status['checked'] == feed['checked'] and status.get('updated') == feed['updated'] and
             status.get('blocked') is feed['blocked'] and type(status.get('routed')) is int and
-            status['routed'] == len(feed['hosts']))
+            status['routed'] == len(feed['hosts'])):
+        return status
 
 
 def sync(force=False):
@@ -1051,6 +1055,7 @@ def sync(force=False):
     config = obj['active']
     now = int(time.time())
     status = dict(checked=now, routed=None)
+    old = None
     try:
         api = client(obj)
         try:
@@ -1086,6 +1091,16 @@ def sync(force=False):
                     status['warning'] = 'VPN client disabled, missing or offline'
         if hosts or config.get('existing') or binding():
             status['changed'] = reconcile(api, config, hosts)
+        else:
+            # A missing journal can mean either a new installation or a lost
+            # policy ID. Only reuse a recent absence across complete idle ticks.
+            # Always check again on manual sync, edit or an interrupted write.
+            previous = None if force or 'warning' in status else completed_check(old, now, INTERVAL + 120)
+            absent = previous.get('absent') if previous and not old['hosts'] else None
+            if type(absent) is not int or not 0 <= now - absent < MAX_AGE:
+                current(api, config)
+                absent = now
+            status['absent'] = absent
         status['routed'] = len(hosts)
     except ERRORS as exc:
         status['warning'] = message(exc)

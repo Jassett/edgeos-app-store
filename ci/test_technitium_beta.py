@@ -1,4 +1,5 @@
 """Offline checks for the exact Technitium adapter. No privileges or real DNS traffic."""
+import contextlib
 import hashlib
 import io
 import json
@@ -229,7 +230,7 @@ class Scope(unittest.TestCase):
                 with self.assertRaises(ValueError):watch.native4([ROW],listening=True)
 
     def test_exact_flow_cleanup_only_for_selected_udp_dns(self):
-        with patch.object(watch.sp,'run') as command:
+        with patch.object(lan.sp,'run') as command:
             command.return_value.returncode=0
             watch.retire4([ROW],8053)
             args=command.call_args.args[0]
@@ -238,6 +239,29 @@ class Scope(unittest.TestCase):
             self.assertEqual(args[args.index('--orig-port-dst')+1],'53')
             self.assertEqual(args[args.index('--reply-port-src')+1],'8053')
             self.assertNotIn('-F',args)
+
+    def test_scoped_repair_displaces_only_native_flows_on_repaired_lan(self):
+        rows=[ROW,OTHER]
+        checks=[]
+        def verify(batch,port,**kwargs):
+            self.assertEqual(batch,rows)
+            checks.append(port)
+            if len(checks)==3 and 'attached' in kwargs:
+                kwargs['attached'].append(OTHER)
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(patch.dict(os.environ,{}))
+            stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            for name in ('guard4','native4','both','heartbeat','wait_for_change','write'):
+                stack.enter_context(patch.object(watch,name))
+            stack.enter_context(patch.object(watch,'service_id',return_value=ID))
+            stack.enter_context(patch.object(watch,'active',return_value=1900))
+            stack.enter_context(patch.object(watch,'snapshot',return_value=(rows,[])))
+            stack.enter_context(patch.object(watch,'eligible',side_effect=[True]*4+[False]))
+            stack.enter_context(patch.object(lan,'available',return_value=[]))
+            stack.enter_context(patch.object(lan,'check_policy',side_effect=verify))
+            retire=stack.enter_context(patch.object(watch,'retire4'))
+            watch.watch_loop()
+            self.assertEqual(retire.call_args_list,[call(rows,53),call([OTHER],53)])
 
 
 class DNS(unittest.TestCase):

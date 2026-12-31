@@ -957,9 +957,18 @@ class IPv6Policy(unittest.TestCase):
     def test_no_ipv6_work_on_ipv4_only_watch(self):
         self.mock(lan,'healthy')
         self.mock(lan,'check_policy')
-        self.mock(lan.time,'sleep',side_effect=lambda n:self.ipv4.unlink())
+        ticks=[]
+        def wait(n):
+            ticks.append(n)
+            if len(ticks)==3:self.ipv4.unlink()
+        self.mock(lan.time,'sleep',side_effect=wait)
         lan.main('watch')
-        self.assertFalse(self.fw.commands or self.fw.flows)
+        self.assertFalse(self.fw.commands)
+        self.assertEqual(ticks,[15,15,15])
+        self.assertEqual(self.fw.flows,[
+            ['conntrack','-D','-f','ipv4','-p','udp','--orig-src','10.22.0.0/24',
+             '--orig-dst','10.22.0.1','--orig-port-dst','53','--reply-src','10.22.0.1',
+             '--reply-port-src','53']])
 
     def test_watcher_does_not_clean_healthy_ipv4_on_ipv6_failure_or_repeat_messages(self):
         self.start()

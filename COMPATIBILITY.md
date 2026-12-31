@@ -1,10 +1,10 @@
-# Gateway compatibility · 1.8.16
+# Gateway compatibility · 1.8.17
 
 The installer checks each gateway’s capabilities before making changes.
 
 | Gateway | UniFi OS | Network | Hardware tests |
 | --- | --- | --- | --- |
-| UCG Fiber | 6.1.13 | 11.1.65 | Store update with AdGuard Home, Tailscale and StopLiga running. Settings and DNS checks passed. |
+| UCG Fiber | 6.1.13 | 11.1.65 | Store 1.8.16 update with AdGuard Home, Tailscale and StopLiga running. Settings and DNS checks passed. |
 | UCG Fiber | 6.1.12 | 11.1.65 | Automatic recovery of the store, AdGuard Home, Tailscale and StopLiga after an upgrade from 6.0.19 |
 | UCG Fiber | 6.0.19 | 11.1.61 | AdGuard Home and Tailscale running after reboot |
 | UCG Fiber | 6.0.19 | 11.1.65 | AdGuard Home and Tailscale stayed running during a Network update from 11.1.61. StopLiga sync was tested separately. |
@@ -51,6 +51,7 @@ AdGuard sizes its memory limit automatically. Open **Status and diagnostics → 
 ### When to stop
 
 - Resolve conflicting routes, unknown zones, duplicate addresses or port conflicts before continuing. Keep local console access.
+- IPv4 fallback works without the `conntrack` tool. If it is missing or fails, a client that reuses a UDP port may keep the previous DNS path until the session expires or the client reconnects.
 - If filtering must never be bypassed, review the [DNS fallback](https://github.com/jcastro/unifi-app-store/blob/main/docs/recovery.md#dns-fallback) first. External and encrypted resolvers can bypass filtering.
 
 ### AdGuard IPv6

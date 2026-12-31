@@ -1154,11 +1154,12 @@ def share_selection(text,nets):
     ucg.advertised(result)
     return result
 
-def ts_summary(info, *, proposal=False):
+def ts_summary(info, *, proposal=False, unconfirmed=False):
     def yes(v):return 'yes' if v else 'no'
     state={'Running':'connected','NeedsLogin':'not linked','Stopped':'paused',
            'NeedsMachineAuth':'awaiting approval','Starting':'connecting','NoState':'starting'}
     label='settings unconfirmed' if proposal else state.get(info['state'],'unknown')
+    if unconfirmed and info['state']=='Running':label='connection unconfirmed'
     heading('Tailscale · '+label+' · '+(info['hostname'] or 'automatic name'))
     show_control(info,signing=proposal and info['state']=='NeedsLogin')
     detail('Allow incoming connections',yes(info['incoming']))
@@ -1193,9 +1194,22 @@ def status_line(line):
         tone='muted'
     print(ink(line,tone))
 
+def reported_tailscale(lines):
+    """The preferences report reads the node again after the initial service check."""
+    unconfirmed=('Tailscale service connection unconfirmed.' in lines or
+                 '· Cannot read public node preferences.' in lines)
+    for line in lines:
+        if not line.startswith('{'):continue
+        try:return line,ucg.ts_info(line),unconfirmed
+        except ValueError:continue
+    return None,None,unconfirmed
+
+
 def display_status(output, *, preparing=False):
     """Render a successful status check. Keep unknown lines and warnings visible."""
-    for line in output.splitlines():
+    lines=output.splitlines()
+    record,info,unconfirmed=reported_tailscale(lines)
+    for line in lines:
         if preparing and line=='ucgf-dns.service inactive / disabled':
             # The installer applies the DNS rules after this status check.
             continue
@@ -1207,14 +1221,15 @@ def display_status(output, *, preparing=False):
         if preparing and re.fullmatch(r'(?:udp|tcp) [0-9.]+(?:%[a-zA-Z0-9_.-]+)?:[0-9]+',line):
             # Show individual socket bindings only in diagnostics.
             continue
-        if line.startswith('{'):
-            try:info=ucg.ts_info(line)
-            except ValueError:pass
-            else:
-                if not (preparing and info['state']=='NeedsLogin' and info['protected']
-                        and not info['subnets'] and not info['exit_node'] and not info['incoming']):
-                    ts_summary(info)
-                continue
+        if line==record:
+            if not (preparing and info['state']=='NeedsLogin' and info['protected']
+                    and '· Tailscale · NeedsLogin' in lines
+                    and not info['subnets'] and not info['exit_node'] and not info['incoming']):
+                ts_summary(info,unconfirmed=unconfirmed)
+            continue
+        if line.startswith('· Tailscale · ') and (unconfirmed or (info and line!='· Tailscale · '+info['state'])):
+            status_line('· Initial Tailscale state · '+line.removeprefix('· Tailscale · '))
+            continue
         if line.startswith('[{'):
             try:
                 networks=json.loads(line)
@@ -1266,7 +1281,18 @@ def status_summary(output, *, failed=False):
         hit=re.fullmatch(r'ucgf-(\S+)\.service (\S+) / (\S+)',line)
         if hit:services[hit[1]]=(hit[2],hit[3])
     versions=after('UniFi Gateway ')
-    if failed:add('Checks','Incomplete. Open Details.','error')
+    panel_error=''
+    if failed:
+        if 'ERROR: HTTPS certificate expired' in report:
+            panel_error='HTTPS dashboard certificate expired'
+        elif report.intersection(('ERROR: HTTPS dashboard failed to start','HTTPS dashboard failed to start')):
+            panel_error='HTTPS dashboard failed to start'
+        if panel_error:
+            add('AdGuard',panel_error,'error')
+            # The panel can stop Status before any app or cloud checks.
+            # Keep actual observations without inferring faults from the installed list.
+            versions=''
+        add('Checks','Incomplete. Open Details.','error')
     if 'adguard' in services or 'AdGuard Home v' in versions or after('· AdGuard Home · '):
         dns=services.get('dns')
         rules=('· DNS rules verified on all selected networks' in report or
@@ -1277,7 +1303,7 @@ def status_summary(output, *, failed=False):
         elif any(' · AdGuard dashboard HTTP ' in line for line in lines):
             add('AdGuard','Check dashboard access','error')
         elif not ready or services.get('adguard',('active',))[0]!='active':
-            add('AdGuard','Check DNS and dashboard','error')
+            if not panel_error:add('AdGuard','Check DNS and dashboard','error')
         elif rules and dns==('active','enabled'):
             if '· IPv6 DNS · Check the route back to LAN clients.' in report:
                 add('AdGuard','IPv4 active · Check IPv6 routes','gold')
@@ -1292,16 +1318,14 @@ def status_summary(output, *, failed=False):
         else:add('AdGuard','LAN filtering unconfirmed','gold')
     node=after('· Tailscale · ')
     if node or 'tailscale' in services or 'Tailscale ' in versions:
+        _,info,unconfirmed=reported_tailscale(lines)
+        if node and info:node=info['state']
         states={'Running':'Connected','NeedsLogin':'Not linked','NeedsMachineAuth':'Awaiting approval',
                 'Stopped':'Paused','Starting':'Connecting'}
         if services.get('tailscale',('active',))[0]!='active':node=''
-        add('Tailscale',states.get(node,'Check connection'),'green' if node=='Running' else 'gold')
-    if node:
-        for line in lines:
-            if not line.startswith('{'):continue
-            try:info=ucg.ts_info(line)
-            except ValueError:continue
-            if not info['protected']:add('Tailscale','Review external settings','gold')
+        if node=='Running' and unconfirmed:add('Tailscale','Connection unconfirmed','gold')
+        else:add('Tailscale',states.get(node,'Check connection'),'green' if node=='Running' else 'gold')
+        if node and info and not info['protected']:add('Tailscale','Review external settings','gold')
     policy=after('StopLiga · ')
     if policy or 'Local stopliga ' in versions or 'app-stopliga' in services:
         known=re.fullmatch(r'(No active blocks|No matching destinations) · policy off · [0-9:]{8}',policy)
@@ -1349,8 +1373,11 @@ def status_summary(output, *, failed=False):
     for service,state in services.items():
         if state==('active','enabled') or (service=='dns' and state==('inactive','disabled')):continue
         warnings.append(service+' service · '+state[0]+' / '+state[1])
-    if warnings:add('Review',warnings[0].removeprefix('Warning · ').removeprefix('· ')+
-                    (' (+'+str(len(warnings)-1)+')' if len(warnings)>1 else ''),'gold')
+    if warnings:
+        message=warnings[0].removeprefix('Warning · ').removeprefix('· ')
+        if message.startswith('Last check · ') and ' · Could not verify ' in message:
+            message=message.removesuffix(' · check update')
+        add('Review',message+(' (+'+str(len(warnings)-1)+')' if len(warnings)>1 else ''),'gold')
     if not rows:add('Checks','No summary. Open Details.','gold')
     return sorted(rows,key=lambda row:row[2] not in ('error','gold'))
 
@@ -3745,7 +3772,20 @@ def maintenance(ssh,run,facts,host,offline=False,dns_setup=None,*,terminal=None)
             if facts.saved_only:
                 return note('Restore not confirmed. Reopen the menu to check the saved installation.',tone='error')
             return note('Repair not confirmed. Open Status and diagnostics before retrying.',tone='error')
-        ensure_link(facts,run('doctor'))
+        try:
+            after=run('doctor')
+        except (ValueError,OSError,sp.SubprocessError) as exc:
+            if isinstance(exc,sp.CalledProcessError) and exc.returncode==255:raise
+            after=None
+        if after and facts.link and after.link:
+            ensure_link(facts,after)
+        else:
+            message='Could not verify gateway connectivity after Repair. Check Site Manager before continuing.'
+            note(message,tone='error')
+            # Keep both warnings visible, including the three lines for Back.
+            if notice and selector.reserved_rows and len([*_text(message),*_text(notice)])+3>selector.viewport().lines:
+                if not actions('Continue','Back'):return resume_menu()
+                next_page()
         if notice:note(notice,tone='gold')
         return
     if act=='update' and facts.legacy_filter:

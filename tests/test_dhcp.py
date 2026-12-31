@@ -129,6 +129,27 @@ class DHCP(unittest.TestCase):
         self.main.write_bytes(b'\xffinvalid')
         self.assertIn('Verify',self.render([MAIN]))
 
+    def test_prefix_change_never_confirms_overlapping_dhcp_pools(self):
+        extra=self.current/'dhcp.dhcpServers-net_extra.conf'
+        extra.write_text(pool(GUEST_TAG,'172.21.9.33'))
+        selected=pool().replace('Office','Device_Guard')
+        for prefix,mask in ((24,'255.255.255.0'),(22,'255.255.252.0')):
+            stale=(pool(servers='10.30.0.1,9.9.9.9').replace('10-30-0-0-23',f'10-30-0-0-{prefix}')
+                   .replace('255.255.254.0',mask).replace('10.30.1.202','10.30.0.202'))
+            for first,second in ((selected,stale),(stale,selected)):
+                self.main.write_text(first)
+                self.guest.write_text(second)
+                with self.subTest(prefix=prefix,stale_first=first==stale):
+                    view=self.render([MAIN,GUEST])
+                    self.assertIn('Verify · Device_Guard (10.30.0.0/23)',view)
+                    self.assertNotIn('already use',view)
+                    self.assertNotIn('9.9.9.9',view)
+                    self.assertNotIn('Guest_WiFi',view)
+                    self.assertIn('already use',self.render([GUEST]))
+        self.main.write_text(selected)
+        self.guest.unlink()
+        self.assertIn('already use',self.render([MAIN,GUEST]))
+
     def test_no_dhcp_change_advice_for_one_device_or_dashboard_only(self):
         with patch.object(w,'dhcp_records') as reader:
             self.assertEqual(self.render([]),'')

@@ -193,6 +193,18 @@ class RouteTable(unittest.TestCase):
             self.assertFalse(self.check_path(actual))
         self.assertEqual(self.check_path([dict(ROW,protocol=4,table=254)]),{DEST})
 
+    def test_local_next_hop_on_a_device_outside_the_lan_inventory(self):
+        # A VPN address is absent from the list of shareable LANs.
+        host=dict(type='local',dst=ROW['gateway'],table='local',dev='wg0',scope='host')
+        for rows in ([host,ROW],[ROW,host],[ROW,dict(host,table=255,dst=ROW['gateway']+'/32')]):
+            with self.subTest(rows=rows),patch.object(ts,'read_lans',return_value=(ADDR,ZONES)), \
+                    patch.object(ts,'run',side_effect=[json.dumps(rows),'[]',json.dumps([ROW])]):
+                self.assertFalse(self.choices(*rows))
+                self.assertFalse(ts.available(PATHS))
+        self.assertEqual(self.choices(ROW,dict(host,dst='192.168.10.3')),PATHS)
+        self.assertEqual(self.choices(ROW,dict(host,table=201)),PATHS)
+        self.assertEqual(self.check_path([ROW]),{DEST})
+
     def test_prefix_boundaries_and_same_start(self):
         wider = dict(ROW,dst='192.168.50.0/23')
         after = dict(dst='192.168.51.0/32')
@@ -222,6 +234,46 @@ class RouteTable(unittest.TestCase):
         self.assertFalse(self.check_path([ROW],[{'dst':'192.168.50.128/25'}]))
         self.assertFalse(self.check_path([]))
 
+    def test_write_confirmation_has_one_deadline_even_on_an_older_client(self):
+        clock=[0.]
+        calls=[]
+        prefs=dict(Hostname='node',ShieldsUp=False,RouteAll=False,RunSSH=False,NetfilterMode=0,
+                   ControlURL=ts.OFFICIAL,AdvertiseRoutes=[LAN,DEST,'::/0','0.0.0.0/0'])
+        node=ts.public('Running',prefs)
+        def run(*args,timeout=12):
+            op=args[2]
+            calls.append((op,timeout))
+            clock[0]+=.8
+            if '--peers=false' in args:raise ValueError('older client')
+            if op=='status':return json.dumps(dict(BackendState='Running'))
+            if op=='debug':return json.dumps(prefs)
+            if op=='switch':return json.dumps([dict(id='abcd',selected=True)])
+            self.fail('unexpected write')
+        with patch.object(ts,'run',side_effect=run),patch.object(ts.time,'monotonic',side_effect=lambda:clock[0]), \
+                patch.object(ts,'available',return_value=set()),self.assertRaises(ValueError):
+            ts.refresh_routes(node,PLAN)
+        self.assertEqual([op for op,_ in calls],['switch','status','status','debug','switch'])
+        self.assertAlmostEqual(calls[1][1],3)
+        self.assertAlmostEqual(calls[-1][1],.6)
+
+    def test_slow_unconfirmed_withdrawal_cannot_consume_the_recovery_window(self):
+        clock=[0.]
+        def delay(seconds):
+            clock[0]+=seconds
+        def stalled(deadline=None):
+            # Two reads just short of their individual 12-second timeouts.
+            delay(23.3 if deadline is None else min(23.3,deadline-clock[0]))
+            return NODE
+        with patch.object(ts,'selected_profile',return_value='abcd'),patch.object(ts,'ts') as changed, \
+                patch.object(ts,'info',side_effect=stalled),patch.object(ts.time,'sleep',side_effect=delay), \
+                patch.object(ts.time,'monotonic',side_effect=lambda:clock[0]),self.assertRaises(ValueError):
+            ts.refresh_routes(NODE,PLAN,withdraw=True)
+        changed.assert_called_once_with('set','--advertise-routes='+LAN)
+        self.assertLessEqual(clock[0],40)
+        with patch.object(ts,'run') as read:
+            ts.ts('status',deadline=ts.time.monotonic()+40)
+            self.assertLessEqual(read.call_args.kwargs.get('timeout',12),12)
+
 
 class AutoSharing(unittest.TestCase):
     def setUp(self):
@@ -230,9 +282,10 @@ class AutoSharing(unittest.TestCase):
         self.folder=Path(stack.enter_context(tempfile.TemporaryDirectory()))
         stack.enter_context(patch.object(ts,'ROUTED',self.folder/'routed.json'))
         self.profile=stack.enter_context(patch.object(ts,'selected_profile',return_value='abcd'))
+        self.node=stack.enter_context(patch.object(ts,'info',return_value=NODE))
         self.live=stack.enter_context(patch.object(ts,'available',return_value=set()))
         self.command=stack.enter_context(patch.object(ts,'ts'))
-        self.wait=stack.enter_context(patch.object(ts,'wait',side_effect=lambda n:n))
+        self.wait=stack.enter_context(patch.object(ts,'wait',side_effect=lambda n,**limits:n))
         self.watcher=stack.enter_context(patch.object(ts,'ensure_watch'))
         stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
 
@@ -240,10 +293,14 @@ class AutoSharing(unittest.TestCase):
         other='192.168.51.0/24'
         plan=dict(PLAN,paths={**PATHS,other:PATH})
         self.live.return_value={other}
-        partial=ts.refresh_routes(dict(NODE,subnets=[LAN,DEST,other]),plan)
+        self.node.return_value=dict(NODE,subnets=[LAN,DEST,other])
+        partial=ts.refresh_routes(self.node.return_value,plan)
         self.command.assert_called_once_with('set','--advertise-routes='+LAN+','+other)
         self.assertTrue(partial['exit_node'])
+        self.node.return_value=partial
+        self.node.reset_mock()
         ts.refresh_routes(partial,plan)
+        self.node.assert_not_called()
         self.assertEqual(self.command.call_count,1)
         self.live.return_value={DEST,other}
         self.assertEqual(ts.refresh_routes(partial,plan)['subnets'],[LAN,DEST,other])
@@ -252,6 +309,95 @@ class AutoSharing(unittest.TestCase):
         self.live.side_effect=ValueError('bad route response')
         self.assertEqual(ts.refresh_routes(NODE,PLAN)['subnets'],[LAN])
         self.command.assert_called_once_with('set','--advertise-routes='+LAN)
+
+    def test_boot_withdrawal_checks_ownership_without_waiting_for_inventory(self):
+        self.live.side_effect=self.node.side_effect=AssertionError('unexpected probe')
+        self.profile.side_effect=['feed','abcd']
+        self.assertEqual(ts.refresh_routes(NODE,PLAN,withdraw=True),NODE)
+        self.command.assert_not_called()
+        self.assertEqual(ts.refresh_routes(NODE,PLAN,withdraw=True)['subnets'],[LAN])
+        self.command.assert_called_once_with('set','--advertise-routes='+LAN)
+
+    def test_activity_counts_confirmed_routes_after_an_external_conflict(self):
+        other='192.168.51.0/24'
+        plan=dict(PLAN,paths={**PATHS,other:PATH})
+        self.live.return_value={DEST,other}
+        self.node.return_value=dict(NODE,subnets=[LAN,DEST,'192.168.51.0/25'])
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            result=ts.refresh_routes(self.node.return_value,plan)
+        self.assertEqual(result['subnets'],[LAN,'192.168.51.0/25'])
+        self.assertIn('active 0 of 2',out.getvalue())
+
+    def test_refresh_rechecks_profile_and_independent_changes_before_writing(self):
+        cur=dict(NODE,subnets=[LAN])
+        self.live.return_value={DEST}
+        self.node.return_value=cur
+        for profile in ('feed',ValueError('unavailable')):
+            with self.subTest(profile=profile),self.assertRaises(ValueError):
+                self.profile.side_effect=['abcd',profile]
+                ts.refresh_routes(cur,PLAN)
+        self.profile.side_effect=None
+        extra='192.168.40.0/24'
+        for change in (dict(subnets=[LAN,extra]),dict(control_url='https://control.example.test'),
+                       dict(protected=False),dict(incoming=False),dict(state='Stopped')):
+            with self.subTest(change=change),self.assertRaises(ValueError):
+                self.node.return_value=dict(cur,**change)
+                ts.refresh_routes(cur,PLAN)
+        self.command.assert_not_called()
+        self.wait.assert_not_called()
+        self.node.return_value=dict(cur,subnets=[LAN,extra])
+        retry=ts.refresh_routes(self.node.return_value,PLAN)
+        self.assertEqual(retry['subnets'],[LAN,extra,DEST])
+        self.assertTrue(retry['exit_node'])
+
+    def test_profile_switch_during_manual_review_does_not_save_or_share(self):
+        self.node.return_value=dict(NODE,subnets=[])
+        def lookup(paths):
+            self.profile.return_value='feed'
+            return set(paths)
+        self.live.side_effect=lookup
+        with self.assertRaises(ValueError):
+            ts.change('ts-options',DEST,'true','true','home',ts.OFFICIAL,json.dumps(PATHS))
+        self.assertFalse(ts.ROUTED.exists())
+        self.command.assert_not_called()
+
+    def test_resume_only_operates_on_the_profile_that_owns_the_routes(self):
+        ts.save_routes(PLAN)
+        self.node.return_value=dict(NODE,state='Stopped')
+        self.wait.side_effect=ValueError('unconfirmed')
+        for phase,expected in [('lookup',[]),('up',['up']),('set',['up','set'])]:
+            def switch(action,*args,**kwargs):
+                if phase==action:self.profile.return_value='feed'
+            def lookup(paths):
+                switch('lookup')
+                return set(paths)
+            self.command.reset_mock()
+            self.command.side_effect=switch
+            self.profile.return_value='abcd'
+            self.live.side_effect=lookup
+            with self.subTest(phase=phase),patch.object(ts,'read_lans',return_value=(ADDR,ZONES)):
+                with self.assertRaisesRegex(ValueError,'profile'):ts.change('ts-resume')
+                self.assertEqual([c.args[0] for c in self.command.call_args_list],expected)
+                self.assertEqual(ts.load_routes(),PLAN)
+
+    def test_recovery_never_restores_or_pauses_a_different_profile(self):
+        ts.save_routes(PLAN)
+        for phase,count in [('confirmation',1),('lookup',1),('pause',2)]:
+            def lookup(paths):
+                if phase=='lookup':self.profile.return_value='feed'
+                return set(paths)
+            def unconfirmed(expected):
+                if phase=='confirmation' or (phase=='pause' and self.command.call_count==2):
+                    self.profile.return_value='feed'
+                raise ValueError('unconfirmed')
+            self.command.reset_mock()
+            self.profile.return_value='abcd'
+            self.live.side_effect=lookup
+            self.wait.side_effect=unconfirmed
+            with self.subTest(phase=phase),patch.object(ts,'read_lans',return_value=(ADDR,ZONES)):
+                with self.assertRaisesRegex(ValueError,'profile'):ts.change('routes','','false')
+                self.assertEqual(self.command.call_count,count)
+                self.assertEqual(ts.load_routes(),PLAN)
 
     def test_no_transfer_to_another_account(self):
         ts.save_routes(PLAN)

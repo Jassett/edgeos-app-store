@@ -549,7 +549,10 @@ def retain_newer(installed,target):
     seal_stage(target,names)
     print('Newer installed versions were kept.')
 
-def stage(current,changes,arch,target):
+class PendingUpdates(ValueError):
+    """Some vendor checks or downloads still need a retry."""
+
+def stage(current,changes,arch,target,*,pending=None):
     pins=verified_entries(current)
     excluded={name for artifact in changes for name in artifact.members}
     require(excluded.issubset(pins),'This app is not part of this installation')
@@ -562,7 +565,19 @@ def stage(current,changes,arch,target):
         key=KEYS[artifact.app]
         require(available(old[artifact.app],artifact.release),'Update is not newer')
         path=target/'incoming.tar.gz'
-        get(artifact.url,path,96*1024**2)
+        try:
+            get(artifact.url,path,96*1024**2)
+        except (sp.CalledProcessError,sp.TimeoutExpired) as exc:
+            # Only isolate transport failures in a batch. Storage, integrity
+            # and configuration checks must still stop the entire operation.
+            if pending is None or (isinstance(exc,sp.CalledProcessError) and
+                                   exc.returncode not in (6,7,18,22,28,52,56)):
+                raise
+            path.unlink(missing_ok=True)
+            for name in artifact.members:stage_app_file(current,name,target)
+            excluded.difference_update(artifact.members)
+            pending.append(artifact.app)
+            continue
         pins.update(unpack(artifact,arch,path,target))
         path.unlink()
         body=body.replace(key+old[artifact.app],key+artifact.release)
@@ -830,6 +845,7 @@ TECHNITIUM_BETAS = {
     '0.1.0-beta.6': '1d4d4571009b9f8bb375efd8eb0ec135fbcf3baacc779f31513bc4f6e999eb66',
     '0.1.0-beta.7': '7e2b7b917ad730c704797c5004c6d2f1ae01f68105571917e309aae7707bac97',
     '0.1.0-beta.8': '84661c5300dd7e49f1d45fde413ec36d60a47bd337ce7f226377590aba1de5d0',
+    '0.1.0-beta.9': '71e3ca3f846e025f2b6de8b550f0ab71b810d59fef96b7b9a05e9c40ad5a08bd',
 }
 
 
@@ -1212,6 +1228,7 @@ def stage_manager(current,archive,number,target):
 
 def manager(action,expected=None):
     daily=action=='manager-daily'
+    applied=False
     if daily and (not automatic() or not due(time.time(),last(MANAGER_LOG))):return
     require(action in ('manager-check','manager-apply','manager-daily'),'Unknown manager action')
     require(update_ready(),'Review the current installation before updating')
@@ -1251,8 +1268,9 @@ def manager(action,expected=None):
                 sp.run(['./manage','update',old],cwd=target,check=True)
             require((C/'versions').read_text().startswith('UniFi Gateway '+number+' · '),'Manager update not confirmed')
             message='Manager updated to '+number
+            applied=True
     print(message,flush=True)
-    if daily:save_status(True,message,MANAGER_LOG)
+    if daily or applied:save_status(True,message,MANAGER_LOG)
 
 
 def check(action, selected=None):
@@ -1296,12 +1314,20 @@ def check(action, selected=None):
     if changes:
         require(shutil.disk_usage(D).free>560*1024**2,'Not enough space for a recovery copy')
         with tempfile.TemporaryDirectory(prefix='.ucgf-update.',dir=D.parent) as tmp:
-            stage(here,changes,arch,Path(tmp))
-            require(update_ready() and os.readlink(C)==old,'The installation changed during download')
-            if action=='daily':require(automatic(),'Daily updates disabled')
-            scope=REGISTRY.encode([item.app for item in changes])
-            sp.run(['./manage','update',old,'',scope],cwd=tmp,check=True)
-    require(not errors,'Check updates for '+', '.join(errors))
+            stage(here,changes,arch,Path(tmp),pending=None if selected else errors)
+            changes=[item for item in changes if item.app not in errors]
+            if changes:
+                require(update_ready() and os.readlink(C)==old,'The installation changed during download')
+                if action=='daily':require(automatic(),'Daily updates disabled')
+                scope=REGISTRY.encode([item.app for item in changes])
+                sp.run(['./manage','update',old,'',scope],cwd=tmp,check=True)
+                active=versions((C/'versions').read_text())
+                require(all(active.get(x.app)==x.release for x in changes),'App update not confirmed')
+    if errors:
+        done=', '.join(REGISTRY.labels[x.app]+' '+x.release for x in changes)
+        pending=', '.join(REGISTRY.labels[app] for app in errors)
+        # A later single-app retry does not replace this batch's receipt.
+        raise PendingUpdates(('Updated '+done+' · ' if done else '')+'Could not verify '+pending)
     if not selected:
         save_status(True,','.join(f'{x.app} {x.release}' for x in changes) or 'up to date')
 
@@ -1348,6 +1374,9 @@ def main():
                 print('Last check ·',time.strftime('%Y-%m-%d %H:%M:%S',time.localtime(entry['time'])),
                       '·',entry.get('summary','no details'))
         else:check(*sys.argv[1:])
+    except PendingUpdates as err:
+        save_status(False,str(err)+' · check update')
+        sys.exit(str(err))
     except (OSError,ValueError,TypeError,KeyError,IndexError,AttributeError,RecursionError,sp.SubprocessError,tarfile.TarError,zipfile.BadZipFile) as err:
         if sys.argv[1] in ('beta-zerotier','beta-technitium') and isinstance(err,sp.CalledProcessError):
             sys.exit(1)
