@@ -2,7 +2,7 @@
 
 AdGuard Home y Tailscale en EdgeRouter (EdgeOS 3.x).
 
-> **Estado: sin probar.** Solo se ha comprobado la sintaxis en un EdgeRouter 4.
+> **Estado: en pruebas.** En un EdgeRouter 4 ambos programas instalan y arrancan. Falta probar el filtrado DNS, la conexión de Tailscale, un reinicio y el ER-X-SFP.
 
 | Equipo | Arquitectura |
 |---|---|

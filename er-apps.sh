@@ -15,7 +15,7 @@ die() { echo "ERROR: $*" >&2; exit 1; }
 
 case "$(dpkg --print-architecture)/$(uname -m)" in
     mipsel/*)    AGH_ARCH=mipsle_softfloat; TS_ARCH=mipsle ;;
-    mips/mips64) AGH_ARCH=mips64_softfloat; TS_ARCH=mips64 ;;
+    mips/mips64) AGH_ARCH=mips64_softfloat; TS_ARCH=mips ;;   # tailscale mips64 falla al crear el TUN en big-endian
     *) die "arquitectura no soportada" ;;
 esac
 
