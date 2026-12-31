@@ -22,7 +22,7 @@ Después de la primera instalación el menú se abre con `sudo er-apps`. Repetir
 ## AdGuard Home
 
 1. Opción 1 del menú. Abre `http://IP-DEL-ROUTER:3000` y en el asistente usa el puerto DNS **5300**.
-2. Opción 2 para filtrar: toda la red, o **solo un equipo** para probar sin afectar al resto. Ese equipo debe usar el router como DNS.
+2. Opción 2 para filtrar: toda la red, o **solo un equipo** para probar sin afectar al resto (se reconoce por su MAC, aunque cambie de IP). Ese equipo debe usar el router como DNS.
 
 Si AdGuard deja de resolver, el DNS vuelve al router en unos 15 s y el filtrado regresa solo cuando se recupera.
 

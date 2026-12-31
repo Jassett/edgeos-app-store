@@ -91,7 +91,7 @@ EOF
     systemctl daemon-reload
 }
 
-# Las reglas viven en una cadena propia (ER_DNS). dns-on guarda la IP del
+# Las reglas viven en una cadena propia (ER_DNS). dns-on guarda la MAC del
 # equipo de prueba, o nada para toda la red.
 redirect() {
     if [ "$1" = D ]; then iptables -t nat -F ER_DNS 2>/dev/null || true; return 0; fi
@@ -100,7 +100,7 @@ redirect() {
     iptables -t nat -N ER_DNS 2>/dev/null || true
     iptables -t nat -C PREROUTING -j ER_DNS 2>/dev/null || iptables -t nat -A PREROUTING -j ER_DNS
     for p in udp tcp; do
-        set -- ER_DNS -i "$LAN_IF" ${src:+-s "$src"} -d "$ip" -p $p --dport 53 -j REDIRECT --to-ports $DNS_PORT
+        set -- ER_DNS -i "$LAN_IF" ${src:+-m mac --mac-source "$src"} -d "$ip" -p $p --dport 53 -j REDIRECT --to-ports $DNS_PORT
         iptables -t nat -C "$@" 2>/dev/null || iptables -t nat -A "$@"
     done
 }
@@ -216,17 +216,31 @@ install_tailscale() {
     echo "Instalado. Ahora usa la opcion 5 para conectarlo."
 }
 
+# mac_of IP : MAC del equipo en la LAN
+mac_of() {
+    ping -c1 -W1 "$1" >/dev/null 2>&1 || true
+    ip neigh show "$1" dev "$LAN_IF" | awk '{for(i=1;i<NF;i++) if($i=="lladdr") print $(i+1)}'
+}
+
 dns_mode() {
     if [ ! -f $BASE/dns-on ]; then echo "desactivado"
-    elif [ -s $BASE/dns-on ]; then echo "solo el equipo $(cat $BASE/dns-on)"
+    elif [ -s $BASE/dns-on ]; then
+        mac=$(cat $BASE/dns-on)
+        now=$(ip neigh show dev "$LAN_IF" | awk -v m="$mac" 'tolower($3)==tolower(m) && $1 !~ /:/ {print $1; exit}')
+        echo "solo el equipo $mac${now:+ (ahora $now)}"
     else echo "toda la red"; fi
 }
 
-# dns_on [IP] : sin IP filtra toda la red
+# dns_on [IP|MAC] : sin argumento filtra toda la red. El equipo de prueba se
+# guarda por MAC para que siga valiendo si cambia de IP.
 dns_on() {
     src=${1:-}
+    if echo "$src" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$'; then
+        ip=$src; src=$(mac_of "$ip")
+        [ -n "$src" ] || die "no encuentro $ip en $LAN_IF; enciende el equipo o indica su MAC"
+    fi
     if [ -n "$src" ]; then
-        echo "$src" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$' || die "IP no valida: $src"
+        echo "$src" | grep -Eq '^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$' || die "IP o MAC no valida: $src"
     fi
     adguard_up || die "AdGuard no resuelve en el puerto $DNS_PORT; termina el asistente"
     redirect D
@@ -243,9 +257,9 @@ dns_menu() {
         1) dns_on ;;
         2)
             mine=$(who -m | sed -n 's/.*(\([0-9.]*\)).*/\1/p')
-            printf 'IP del equipo [%s]: ' "$mine"; read -r ip
+            printf 'IP o MAC del equipo [%s]: ' "$mine"; read -r ip
             ip=${ip:-$mine}
-            [ -n "$ip" ] || die "falta la IP"
+            [ -n "$ip" ] || die "falta la IP o MAC"
             dns_on "$ip" ;;
     esac
 }
