@@ -37,6 +37,7 @@ ipv6_manage(){ [[ $1 == disable ]] || exit 84; echo ipv6 >>"$D/events"; }
 if [[ $mode == before ]]; then echo changed >"$D/lan-paused.json"; fi
 lan_on --resume-from="$3" next
 if [[ $mode == after ]]; then echo changed >"$D/lan.json"; fi
+if [[ $mode == other-saved ]]; then echo changed >"$D/lan-paused.json"; fi
 if [[ $mode == concurrent-pause ]]; then dns_off; fi
 if [[ $mode == success ]]; then finish_dns_resume keep "$3" "$4"
 else finish_dns_resume cancel "$3" "$4"; fi
@@ -49,14 +50,25 @@ else finish_dns_resume cancel "$3" "$4"; fi
                 ('success',b'pending',None,[]),
                 ('before',None,b'changed\n',[]),
                 ('after',b'changed\n',b'old',[]),
-                ('concurrent-pause',None,b'pending',['cleared'])]:
+                ('concurrent-pause',None,b'pending',['cleared']),
+                ('first-success',b'pending',None,[]),
+                ('first-cancel',None,b'pending',['ipv6','cleared']),
+                ('first-before',None,b'changed\n',[]),
+                ('first-after',b'changed\n',None,[]),
+                ('first-other-saved',b'pending',b'changed\n',[]),
+                ('first-concurrent-pause',None,b'pending',['cleared']),
+                ('first-wait-failed',None,b'pending',['cleared'])]:
             with self.subTest(mode=mode),tempfile.TemporaryDirectory() as d:
                 root=Path(d)
                 for name in ('enabled','events','lan6.json'):(root/name).touch()
-                (root/'lan-paused.json').write_bytes(b'old')
-                p=sp.run(['bash','-c',script,'test',d,mode,digest(b'old'),digest(b'pending')],
+                first=mode.startswith('first-')
+                mode=mode.removeprefix('first-')
+                if not first:(root/'lan-paused.json').write_bytes(b'old')
+                p=sp.run(['bash','-c',script,'test',d,mode,'none' if first else digest(b'old'),digest(b'pending')],
                          capture_output=True,text=True,timeout=10)
                 self.assertEqual(p.returncode==0,mode in ('success','cancel'),p.stderr)
+                self.assertEqual('UCG_DNS_REVISION='+digest(b'pending') in p.stdout,
+                                 first and mode not in ('before','wait-failed'))
                 for name,data in [('lan.json',active),('lan-paused.json',saved)]:
                     self.assertEqual((root/name).read_bytes() if (root/name).exists() else None,data)
                 self.assertEqual((root/'events').read_text().splitlines(),events)

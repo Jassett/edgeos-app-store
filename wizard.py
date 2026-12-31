@@ -981,7 +981,7 @@ def enable_dns(ssh,host,scopes,before,doctor):
     # This path follows a new installation or addition of this package.
     checked=bind_dns_links(before,scopes)
     ucg.execute(ssh,'lan-preview',checked)
-    ucg.execute(ssh,'lan-on',checked)
+    active=ucg.execute(ssh,'lan-on',['--resume-from=none',*checked])
     try:
         selected=any(str(ucg.lan(s.split('=')[0]).ip)==host for s in scopes if '=' in s)
         if selected:
@@ -990,9 +990,10 @@ def enable_dns(ssh,host,scopes,before,doctor):
         after=doctor()
         ensure_link(before,after)
     except BaseException:
-        note('Cannot verify DNS from this computer. Removing the new rules.',tone='error')
-        ucg.execute(ssh,'dns-off')
+        note('Cannot verify DNS from this computer. Checking the selection before removing rules.',tone='error')
+        ucg.execute(ssh,'lan-finish',['cancel','none',active])
         raise
+    ucg.execute(ssh,'lan-finish',['keep','none',active])
     if selected:note(f'DNS verified over UDP and TCP on {host}.',tone='green')
     else:note('Test filtering from each selected network. Management DNS is unchanged.')
     if len(scopes)>1:

@@ -102,7 +102,9 @@ def resume_revision(checked):
     raw=path.read_bytes()
     rows=json.loads(raw)
     w.validate_dns(rows)
-    actual=['--confirmed-links='+','.join(r['dev']+':'+r['zone'] for r in rows)]
+    actual=[]
+    if checked and checked[0].startswith('--confirmed-links='):
+        actual.append('--confirmed-links='+','.join(r['dev']+':'+r['zone'] for r in rows))
     if 'target' in rows[0]:actual.append('--shared-listener')
     actual.extend(r['addr']+'='+r['src'] for r in rows)
     if actual!=checked:
@@ -112,11 +114,14 @@ def resume_revision(checked):
 
 def apply_dns(scopes,before,run,*,resume=None):
     checked=confirmed_dns_scopes(before,scopes)
+    manager=D/'current/manage'
+    if resume is None and manager.is_file() and b'UCG_DNS_REVISION=' in manager.read_bytes():
+        resume='none'
     if resume and checked==scopes:
         raise ValueError('Check the installed DNS manager before resuming.')
     ucg.execute([],'lan-preview',checked)
-    ucg.execute([],'lan-on',['--resume-from='+resume,*checked] if resume else checked)
-    if resume:active=resume_revision(checked)
+    active=ucg.execute([],'lan-on',['--resume-from='+resume,*checked] if resume else checked)
+    if resume and resume!='none':active=resume_revision(checked)
     try:
         port=ucg.port((D/'ports.conf').read_text().split()[0])
         for tcp in (False,True):probe('127.0.0.1',port,tcp)
@@ -124,9 +129,15 @@ def apply_dns(scopes,before,run,*,resume=None):
         after=run('doctor')
         w.ensure_link(before,after)
     except BaseException:
-        w.note('Local DNS verification failed. Removing the new rules.',tone='error')
+        w.note('Local DNS verification failed. Checking the selection before removing rules.',tone='error')
         if resume:ucg.execute([],'lan-finish',['cancel',resume,active])
-        else:ucg.execute([],'dns-off')
+        else:
+            # Older managers cannot compare the selection under their lock.
+            if (D/'lan-paused.json').exists() or (D/'lan-paused.json').is_symlink():
+                raise ValueError('DNS settings changed. Reopen AdGuard Home.')
+            if before and before.addresses and before.zones:checked=w.bind_dns_links(before,scopes)
+            resume_revision(checked)
+            ucg.execute([],'dns-off')
         print('AdGuard is still installed. Check the upstream DNS servers on the dashboard, then choose Enable DNS for configured networks.')
         raise
     if resume:ucg.execute([],'lan-finish',['keep',resume,active])

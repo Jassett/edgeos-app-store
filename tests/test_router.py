@@ -204,6 +204,38 @@ class Native(unittest.TestCase):
                         self.assertEqual(events[-1],('lan-finish',[outcome,old,new]))
                     self.assertEqual(dhcp.call_count,int(outcome=='keep'))
 
+    def test_first_activation_never_cancels_another_edit_with_a_downloaded_menu(self):
+        primary=dict(addr='10.24.0.1/23',src='10.24.1.14/32',dev='br0',zone='UBIOS_LAN_LOCAL_USER')
+        other=dict(primary,src='10.24.0.0/23')
+        active=json.dumps([primary]).encode()
+        token=hashlib.sha256(active).hexdigest()
+        for generation in ('legacy','previous','current'):
+            current=generation=='current'
+            with self.subTest(generation=generation),tempfile.TemporaryDirectory() as work, \
+                    patch.object(router,'D',Path(work)),patch.object(router,'probe'):
+                root=Path(work)
+                (root/'current').mkdir()
+                if generation=='legacy':(root/'current/lan.py').write_text('# older manager')
+                else:shutil.copyfile(ucg.GATEWAY/'lan.py',root/'current/lan.py')
+                manager=root/'current/manage'
+                if current:shutil.copyfile(ucg.GATEWAY/'manage',manager)
+                else:manager.write_text('lan-on) lock;\nlan-finish) lock;')
+                (root/'ports.conf').write_text('1053 13000 13443')
+                (root/'lan.json').write_bytes(active)
+                def change(*args):
+                    (root/'lan.json').write_text(json.dumps([other]))
+                    raise TimeoutError
+                before=facts()
+                if generation=='legacy':before.zones.clear()
+                with patch.object(router.w,'check_domain',side_effect=change),patch.object(ucg,'execute',return_value=token) as cmd:
+                    with self.assertRaises(TimeoutError if current else ValueError):
+                        router.apply_dns([primary['addr']+'='+primary['src']],before,Mock())
+                calls=cmd.call_args_list
+                self.assertEqual(calls[1].args[2][0]=='--resume-from=none',current)
+                self.assertNotIn('dns-off',[c.args[1] for c in calls])
+                if current:self.assertEqual(calls[-1].args,([],'lan-finish',['cancel','none',token]))
+                else:self.assertEqual(len(calls),2)
+
     def test_editor_rejects_a_changed_active_network_before_confirmation(self):
         rows=[dict(addr='10.24.0.1/23',src='10.24.0.0/23',dev='br0',zone='UBIOS_LAN_LOCAL_USER'),
               dict(addr='172.30.0.17/28',src='172.30.0.16/28',dev='br4',zone='UBIOS_GUEST_LOCAL_USER')]

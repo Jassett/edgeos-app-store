@@ -1041,6 +1041,14 @@ check_dns_revision() {
        $(sha256sum "$path" | cut -d' ' -f1) == "$revision" ]] ||
         die 'DNS settings changed. Reopen AdGuard Home.'
 }
+check_dns_origin() {
+    if [[ $1 == none ]]; then
+        [[ ! -e $D/lan-paused.json && ! -L $D/lan-paused.json ]] ||
+            die 'DNS settings changed. Reopen AdGuard Home.'
+    else
+        check_dns_revision "$D/lan-paused.json" "$1"
+    fi
+}
 lan_on() {
     # Never displace a second DNS provider, including while its supervisor
     # has temporarily withdrawn redirects or is awaiting service recovery.
@@ -1055,7 +1063,7 @@ lan_on() {
     if [[ ${1:-} == --resume-from=* ]]; then
         resume=${1#*=}
         shift
-        check_dns_revision "$D/lan-paused.json" "$resume"
+        check_dns_origin "$resume"
     fi
     multi_dns prepare "$@"
     # A failed attempt is not a request to save a different selection.
@@ -1063,6 +1071,12 @@ lan_on() {
     trap 'exit 1' INT TERM HUP
     systemctl --quiet enable --now "$LAN"
     wait_rules || die 'Could not verify rules. Removing the new selection.'
+    if [[ $resume == none ]]; then
+        # Identify this selection under the same lock, before the client probes DNS.
+        local active
+        active=$(sha256sum "$D/lan.json" | cut -d' ' -f1)
+        printf 'UCG_DNS_REVISION=%s\n' "$active"
+    fi
     trap - EXIT INT TERM HUP
     if [[ -z $resume ]]; then rm -f -- "$D/lan-paused.json"; fi
     log 'DNS on port 53 active. DHCP and UniFi outbound rules are unchanged.'
@@ -1151,7 +1165,7 @@ finish_dns_resume() {
     # finish the same attempt, never undo an intervening edit or pause.
     [[ $# == 3 && ! -e $D/pending && ! -e $D/scope && -f $D/enabled ]] ||
         die 'Check the active DNS settings before continuing.'
-    check_dns_revision "$D/lan-paused.json" "$2"
+    check_dns_origin "$2"
     check_dns_revision "$D/lan.json" "$3"
     case $1 in
         keep) rm -f -- "$D/lan-paused.json" ;;

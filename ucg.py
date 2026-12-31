@@ -617,6 +617,16 @@ def run_enrollment(ssh,cmd,key):
 
 def execute(ssh, action, args=(), data=None, *, status_view=None, capture_errors=False):
     cmd = ["bash", "-s", "--", "doctor", *args] if action == "doctor" else [REMOTE, action, *args]
+    if action=='lan-on' and args and args[0]=='--resume-from=none':
+        proc=sp.run(transport(ssh,cmd),stdout=sp.PIPE)
+        revisions=[]
+        for line in proc.stdout.decode(errors='replace').splitlines():
+            if line.startswith('UCG_DNS_REVISION='):revisions.append(line.partition('=')[2])
+            else:print(line,flush=True)
+        proc.check_returncode()
+        if len(revisions)!=1 or not re.fullmatch('[a-f0-9]{64}',revisions[0]):
+            raise ValueError('Could not confirm the active DNS settings. Reopen AdGuard Home.')
+        return revisions[0]
     if action=='ts-enroll':
         return run_enrollment(ssh,cmd,data)
     if action=='updates-check' and args:
