@@ -102,6 +102,8 @@ Open `unifistore` and choose **Preferences → Automatic updates**. Select **Ena
 
 The installer verifies the package before stopping services. Menu changes keep apps running. Compatible updates also keep the LAN dashboard open when its process, access rules and listeners still match. If verification fails or a Teleport rule is present, the dashboard may restart. On compatible store updates, the DNS supervisor reuses verified rules while AdGuard keeps filtering. A failed start, a full restart or a rollback can briefly return DNS to UniFi without filtering. Check DNS, the dashboard, Tailscale and Site Manager afterward.
 
+If you see **Cannot confirm Tailscale status**, the update stopped before changing services. Let the node finish starting, check **Tailscale → Status and diagnostics** and retry the update.
+
 A manual rollback turns automatic updates off for everything so the rejected version stays uninstalled. Re-enable them when ready.
 
 <details>
