@@ -57,9 +57,12 @@ The store and installed stable apps update every 24 hours by default.
 | UCG Fiber | 6.1.13, 6.1.14 | 11.1.69 |
 | UCG Fiber | 6.1.12, 6.1.13 | 11.1.65 |
 | UCG Fiber | 6.0.19 | 11.1.61, 11.1.65 |
+| UniFi Dream Router 7 (UDR7) · App Store 1.8.17 | 6.2.7 | 11.1.69 |
 | UniFi Express 7 (UX7) · isolated tests only | 5.2.17 | 10.6.111 |
 
 ✅ On the UCG Fiber, apps stayed online during a Network update and restarted automatically after a UniFi OS upgrade.
+
+✅ In a [community test on the UDR7](https://github.com/jcastro/unifi-app-store/issues/25), AdGuard Home worked on all networks.
 
 ## But can it run DOOM?
 
