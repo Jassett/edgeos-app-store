@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.8.15](https://github.com/jcastro/unifi-app-store/releases/tag/v1.8.15) · 2026-12-31
+
+**Recovery and network changes**
+
+- Keep AdGuard dashboard access on the LANs you approved when a new VLAN appears. An added network still needs your approval.
+- Recognize verified local service addresses when checking shared Tailscale subnets. Keep rejecting overlapping LANs and routes that point back to the gateway.
+- Check IPv6 delivery per network and retry a lost prefix without repeatedly restarting AdGuard. The menu flags a missing route back to LAN clients.
+- Keep verified DNS filtering and HTTPS sessions running through compatible store updates and recovery. Show which service needs attention and keep Repair available after an interruption.
+- Handle concurrent DNS changes, incomplete downloads and low disk space. Review long access lists one page at a time.
+
 ## [1.8.14](https://github.com/jcastro/unifi-app-store/releases/tag/v1.8.14) · 2026-12-31
 
 **AdGuard Home and Device Guard**
