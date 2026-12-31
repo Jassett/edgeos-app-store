@@ -1746,8 +1746,6 @@ active_refresh_plan() {
         if [[ $scope != @none ]]; then
             [[ $scope != @* ]] && ( select_restarts "$scope" && ! has_ag ) || return 1
         fi
-        cmp -s "$D/$old/dns.service" "$C/dns.service" || return 1
-        grep -Fxq 'dns_handoff_active() {' "$C/manage" || return 1
         return 0
     fi
     [[ $direction == update ]] || return 1
@@ -1766,6 +1764,11 @@ keep_lan_panel() {
     cmp -s "$D/tls/panel.socket" "$UNITS/$WEB.socket" || return 1
     case "$mode" in
         update) ;;
+        recovery)
+            # Only the restored launcher can approve a running LAN worker.
+            # It must check the policy, executable, live listeners and start time.
+            [[ ! -L $C/ui ]] || return 1
+            ( verify_files ui/panel_access.py ui/compat.py ) || return 1 ;;
         rollback)
             # The restored launcher may predate keep-lan. Require its own
             # validation too. Never depend on outgoing code during recovery.
@@ -1786,7 +1789,9 @@ refresh_panel() {
     [[ -s $D/panel.conf && -f $C/AdGuardHome && -f $C/ui/panel_access.py ]] || return 0
     if [[ $other =~ ^rel\.[A-Za-z0-9]+$ && ! -L $D/$other && ! -L $D/$other/ui/panel_access.py ]] &&
        cmp -s "$D/$other/ui/panel_access.py" "$C/ui/panel_access.py"; then return 0; fi
-    if [[ $scope == @none ]]; then may_keep=yes
+    if [[ ${3:-} == recovery ]]; then
+        if active_refresh_plan "$other" "$scope" recovery; then may_keep=yes; fi
+    elif [[ $scope == @none ]]; then may_keep=yes
     elif [[ ${3:-} == update ]] && active_refresh_plan "$other" "$scope"; then may_keep=yes; fi
     if [[ $may_keep == yes ]] && keep_lan_panel "$other" "${3:-}" >/dev/null 2>&1; then
         log 'Verified the running AdGuard dashboard. Keeping existing connections.'
@@ -1808,6 +1813,10 @@ dns_handoff_active() {
 handoff_dns_watcher() {
     local old=$1 id
     active_refresh_plan "$old" "$2" "${3:-update}" || return 1
+    if [[ ${3:-} == recovery ]]; then
+        cmp -s "$D/$old/dns.service" "$C/dns.service" || return 1
+        grep -Fxq 'dns_handoff_active() {' "$C/manage" || return 1
+    fi
     [[ -f $D/$old/AdGuardHome && ! -L $D/$old/AdGuardHome && ! -L $C/AdGuardHome &&
        $D/$old/AdGuardHome -ef $C/AdGuardHome ]] || return 1
     cmp -s "$UNITS/$LAN" "$C/dns.service" || return 1

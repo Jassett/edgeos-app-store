@@ -603,6 +603,35 @@ refresh_panel adguard rel.next update
 ''')
         self.assertEqual(events,['kept']+['restart ucgf-panel.service']*4)
 
+    def test_panel_recovery_uses_the_restored_validator_and_the_exact_reverse_plan(self):
+        events=self.run_manager(r'''
+mkdir -p "$D/rel.next/ui" "$D/pending" "$D/tls"
+ln "$C/ucg-helper" "$D/rel.next/ucg-helper"
+echo policy > "$D/panel.conf"
+echo restored > "$C/ui/panel_access.py"
+echo failed > "$D/rel.next/ui/panel_access.py"
+touch "$D/tls/panel.service" "$D/tls/panel.socket" "$UNITS/$WEB.service" "$UNITS/$WEB.socket"
+verify_files(){ [[ $pins == pass ]] || die 'Mismatch'; }
+python3(){
+    [[ $2 == "$C/ui/panel_access.py" && $3 == keep-lan ]] || exit 91
+    echo verified >>events
+    [[ $access == pass ]]
+}
+pins=pass access=pass APPS=both
+echo rel.old > "$D/pending/previous"
+for scope in @none tailscale; do
+    echo "rel.old rel.next $scope" > "$D/pending/restarts"
+    refresh_panel "$scope" rel.next recovery
+done
+refresh_panel @none rel.next recovery
+pins=fail refresh_panel tailscale rel.next recovery
+access=fail refresh_panel tailscale rel.next recovery
+echo changed > "$UNITS/$WEB.socket"
+refresh_panel tailscale rel.next recovery
+''')
+        self.assertEqual(events, ['verified']*2 + ['restart ucgf-panel.service']*2 +
+                         ['verified'] + ['restart ucgf-panel.service']*2)
+
     def test_partial_update_can_repair_the_service_it_restarts(self):
         events=self.run_manager(self.health_fixture+r'''
 PLAN=stopliga
