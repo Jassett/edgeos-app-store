@@ -35,7 +35,7 @@ def history(text, version, tag=''):
     require(headers, 'Missing version in CHANGELOG.md')
     last = None
     for header in headers:
-        match = re.fullmatch(r'\[('+NUMBER+r')\]\('+re.escape(notes.REPO)+
+        match = re.fullmatch(r'\[('+NUMBER+r')\]\('+'(?:'+re.escape(notes.REPO)+'|https://github\.com/jcastro/unifi-app-store)'+
                              r'/releases/tag/v\1\) · (\d{4}-\d\d-\d\d)', header)
         require(match, 'Check the tag, link and date in CHANGELOG.md')
         number = tuple(map(int, match[1].split('.')))

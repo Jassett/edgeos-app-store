@@ -102,7 +102,7 @@ def dashboard_helper(arch):
     pin = PLATFORMS[arch].helper_digest
     cached = CACHE / name
     if not cached.exists():
-        url = f"https://raw.githubusercontent.com/jcastro/unifi-app-store/v{VERSION}/helper/{name}"
+        url = f"https://raw.githubusercontent.com/Jassett/edgeos-app-store/v{VERSION}/helper/{name}"
         with tempfile.TemporaryDirectory(dir=CACHE) as d:
             temp = Path(d) / name
             sp.run(["curl", "-q", "--proto", "=https", "--proto-redir", "=https",

@@ -358,7 +358,7 @@ def terminal_files(folder, need_engine, need_data):
     with tempfile.TemporaryDirectory(dir=folder) as temp:
         stage = Path(temp)
         if need_engine:
-            terminal_fetch('https://raw.githubusercontent.com/jcastro/unifi-app-store/v'
+            terminal_fetch('https://raw.githubusercontent.com/Jassett/edgeos-app-store/v'
                            + ucg.VERSION + '/extras/terminal-arm64', stage/'engine',
                            2 << 20, TERMINAL_ENGINE)
         if need_data:

@@ -11,7 +11,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-REPO='jcastro/unifi-app-store'
+REPO='Jassett/edgeos-app-store'
 VERSION='1.8.20'
 NAME='UniFi-App-Store-'+VERSION
 HOSTS={'release-assets.githubusercontent.com','objects.githubusercontent.com'}

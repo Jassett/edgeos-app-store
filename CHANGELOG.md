@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.8.20 - 2027-01-01 (UDM edition)
+## [1.8.20](https://github.com/Jassett/edgeos-app-store/releases/tag/v1.8.20) · 2027-01-01
 
 - Offer only AdGuard Home and Tailscale in the menus.
 - Optional: accept routes from other sites (Tailscale interface instead of userspace).
