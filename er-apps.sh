@@ -3,7 +3,7 @@
 # Uso: sudo sh er-apps.sh
 set -eu
 
-VERSION=5   # subir en cada cambio publicado: las actualizaciones comparan esto
+VERSION=6   # subir en cada cambio publicado: las actualizaciones comparan esto
 UPDATE_URL=https://raw.githubusercontent.com/Jassett/edgeos-app-store/edgerouter/er-apps.sh
 OLD=/config/tailscale   # instalacion manual anterior
 OLD_BOOT=/config/scripts/post-config.d/tailscale.sh
@@ -273,6 +273,7 @@ install_tailscale() {
     systemctl restart er-tailscale
     echo
     echo "Instalado."
+    if [ -n "$first" ] && [ ! -f $BASE/no-accept-routes ]; then sleep 3; $BASE/bin/tailscale set --accept-routes=true || true; fi
     if [ -n "$first" ] && [ -t 0 ] && [ -z "${APPLY:-}" ]; then sleep 3; connect_tailscale; fi
 }
 
@@ -427,6 +428,7 @@ connect_tailscale() {
     echo "Si aparece un enlace, abrelo e inicia sesion."
     $ts up --reset --accept-dns=false --advertise-routes="$routes" --advertise-exit-node=$exit_node --accept-routes=$accept --hostname="$host"
     remember_accept $accept
+    guard_clash $accept
     echo
     echo "Conectado. En https://login.tailscale.com/admin/machines, en este equipo:"
     echo "  - Edit route settings: aprueba las redes y el exit node"
@@ -483,6 +485,17 @@ clashes() {
 
 accept_routes() { $BASE/bin/tailscale set --accept-routes=$1 && remember_accept $1; }
 
+# tras conectar ya se conocen las redes de los demas: si pisan una local, se apaga
+guard_clash() {
+    [ "$1" = true ] || return 0
+    sleep 3
+    clash=$(clashes)
+    [ -n "$clash" ] || return 0
+    $BASE/bin/tailscale set --accept-routes=false || true
+    echo "AVISO: otro router anuncia $clash, que ya usas aqui. No se aceptan redes."
+    echo "Cambia esa subred o activalo a mano en Tailscale > Aceptar redes de otros routers."
+}
+
 ts_running() { $BASE/bin/tailscale status --json 2>/dev/null | grep -q '"BackendState": *"Running"'; }
 
 # ---- migrar la instalacion manual (/config/tailscale) ----
@@ -538,6 +551,7 @@ migrate_switch() {
         [ ! -f $OLD_BOOT ] || mv $OLD_BOOT $BASE/legacy-boot.sh
         rm -f $BASE/migrating
         echo "Conectado. Anunciando: ${ROUTES:-ninguna red}"
+        guard_clash $ACCEPT
         net_test
         if [ $DEL = 1 ]; then
             touch $BASE/migrate-clean
