@@ -445,7 +445,11 @@ migrate() {
     printf "ROUTES='%s'\nEXIT=%s\nDEL=%s\nNAME='%s'\n" "$routes" $exit_node $del "$name" > $BASE/migrate.conf
     : > $BASE/migrate.log
     setsid nohup sh $BASE/er-apps.sh migrate-switch >$BASE/migrate.log 2>&1 &
-    tail -n +1 -f --pid=$! $BASE/migrate.log
+    job=$!   # el tail de busybox no tiene --pid
+    tail -n +1 -f $BASE/migrate.log &
+    follow=$!
+    while kill -0 $job 2>/dev/null; do sleep 1; done
+    sleep 2; kill $follow 2>/dev/null || true
 }
 
 # Corre aparte de la sesion SSH. Si no conecta, vuelve a la instalacion anterior.
@@ -486,7 +490,7 @@ migrate_clean() {
     [ -f $BASE/migrate-clean ] || return 0
     if ! ts_running; then logger -t er-apps "Migracion: Tailscale no esta conectado, no se borra nada"; return 0; fi
     rm -rf $OLD
-    rm -f $BASE/legacy-boot.sh $BASE/migrate-clean /usr/sbin/tailscaled
+    rm -f $BASE/legacy-boot.sh $BASE/migrate-clean /usr/sbin/tailscaled /var/log/tailscaled.log
     ln -sf $BASE/bin/tailscale /usr/bin/tailscale
     logger -t er-apps "Migracion: instalacion anterior borrada"
 }
