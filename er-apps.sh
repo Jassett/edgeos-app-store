@@ -3,7 +3,7 @@
 # Uso: sudo sh er-apps.sh
 set -eu
 
-VERSION=3   # subir en cada cambio publicado: las actualizaciones comparan esto
+VERSION=4   # subir en cada cambio publicado: las actualizaciones comparan esto
 UPDATE_URL=https://raw.githubusercontent.com/Jassett/edgeos-app-store/edgerouter/er-apps.sh
 OLD=/config/tailscale   # instalacion manual anterior
 OLD_BOOT=/config/scripts/post-config.d/tailscale.sh
@@ -223,6 +223,7 @@ diagnose() {
     if [ -x $BASE/bin/tailscale ]; then
         echo "Tailscale:"; check_tailscale
     fi
+    ping_test
     echo "Libre en /config: $(df -Pm /config | awk 'NR==2{print $4}') MB"
     echo "Memoria disponible: $(free -m | awk '/^Mem:/{print $7}') MB"
     echo
@@ -428,6 +429,17 @@ connect_tailscale() {
     echo "  - Disable key expiry, para que no se desconecte en unos meses"
     printf 'Pulsa Enter cuando lo hayas hecho: '; read -r a
     check_tailscale
+    ping_test
+}
+
+# ping_test : salida a internet usando la IP de la LAN como origen
+ping_test() {
+    ip=$(lan_ip)
+    if ping -c3 -W2 -I "$ip" google.com >/dev/null 2>&1; then
+        echo "Ping a google.com desde $LAN_IF ($ip): OK"
+    else
+        echo "Ping a google.com desde $LAN_IF ($ip): FALLA"
+    fi
 }
 
 ts_running() { $BASE/bin/tailscale status --json 2>/dev/null | grep -q '"BackendState": *"Running"'; }
@@ -484,6 +496,7 @@ migrate_switch() {
         [ ! -f $OLD_BOOT ] || mv $OLD_BOOT $BASE/legacy-boot.sh
         rm -f $BASE/migrating
         echo "Conectado. Anunciando: ${ROUTES:-ninguna red}"
+        ping_test
         if [ $DEL = 1 ]; then
             touch $BASE/migrate-clean
             schedule_clean
