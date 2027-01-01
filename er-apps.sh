@@ -40,7 +40,7 @@ choose_lan() {
     wan=$(ip -4 route show default | awk '{for(i=1;i<NF;i++) if($i=="dev"){print $(i+1); exit}}')
     ifs=$(ip -4 -o addr show | awk -v w="$wan" '$2!=w && $2!="lo" && $2!="tailscale0" {print $2}')
     def=
-    for i in eth1 switch0 $ifs; do
+    for i in eth1 switch0 br0 $ifs; do
         if [ "$i" != "$wan" ] && [ -n "$(if_ip $i)" ]; then def=$i; break; fi
     done
     echo "Interfaces con IPv4:"
