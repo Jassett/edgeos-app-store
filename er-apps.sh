@@ -3,7 +3,7 @@
 # Uso: sudo sh er-apps.sh
 set -eu
 
-VERSION=4   # subir en cada cambio publicado: las actualizaciones comparan esto
+VERSION=5   # subir en cada cambio publicado: las actualizaciones comparan esto
 UPDATE_URL=https://raw.githubusercontent.com/Jassett/edgeos-app-store/edgerouter/er-apps.sh
 OLD=/config/tailscale   # instalacion manual anterior
 OLD_BOOT=/config/scripts/post-config.d/tailscale.sh
@@ -394,8 +394,10 @@ choose_routes() {
     [ "$was_exit" != true ] || on="$on$((count + 1)) "
     n=0   # las opciones extra pasan al final, ya marcadas
     while [ $n -lt $extra ]; do
-        set -- "$@" "$1"; shift; n=$((n + 1))
-        on="$on$((count + 1 + n)) "
+        n=$((n + 1)); mark=1
+        case "$1" in Aceptar*) [ ! -f $BASE/no-accept-routes ] || mark= ;; esac
+        [ -z "$mark" ] || on="$on$((count + 1 + n)) "
+        set -- "$@" "$1"; shift
     done
     checklist "Tailscale: revisa antes de aplicar" "$on" "$@" || return 1
     routes=; n=0
@@ -403,6 +405,7 @@ choose_routes() {
         n=$((n + 1)); if has $n; then routes=${routes:+$routes,}$net; fi
     done
     exit_node=false; if has $((count + 1)); then exit_node=true; fi
+    accept=false; if has $((count + 2)); then accept=true; fi
 }
 
 connect_tailscale() {
@@ -414,7 +417,7 @@ connect_tailscale() {
         *) old_routes=; old_exit=${1:-false} ;;
     esac
     [ -n "$old_routes" ] || old_routes=$(lan_nets | awk -F: -v i="$LAN_IF" '$2==i{print $1}')
-    choose_routes "$old_routes" "$old_exit" || return 0
+    choose_routes "$old_routes" "$old_exit" "Aceptar redes de otros routers (accept-routes)" || return 0
     host=$(hostname | tr 'A-Z' 'a-z')
     printf 'Nombre en Tailscale [%s]: ' "$host"; read -r a
     host=${a:-$host}
@@ -422,7 +425,8 @@ connect_tailscale() {
     echo "Redes: ${routes:-ninguna} | exit node: $exit_node | nombre: $host"
     ask "Aplicar" s || return 0
     echo "Si aparece un enlace, abrelo e inicia sesion."
-    $ts up --reset --accept-dns=false --advertise-routes="$routes" --advertise-exit-node=$exit_node --hostname="$host"
+    $ts up --reset --accept-dns=false --advertise-routes="$routes" --advertise-exit-node=$exit_node --accept-routes=$accept --hostname="$host"
+    remember_accept $accept
     echo
     echo "Conectado. En https://login.tailscale.com/admin/machines, en este equipo:"
     echo "  - Edit route settings: aprueba las redes y el exit node"
@@ -452,6 +456,33 @@ net_test() {
     done
 }
 
+# ---- redes de otros routers (accept-routes) ----
+accepting() { $BASE/bin/tailscale debug prefs 2>/dev/null | grep -q '"RouteAll": *true'; }
+remember_accept() { if [ "$1" = true ]; then rm -f $BASE/no-accept-routes; else touch $BASE/no-accept-routes; fi; }
+
+# clashes : redes de otros routers que pisan una red local de este
+clashes() {
+    local_nets=$(ip -4 route show proto kernel scope link | awk '$3!="tailscale0" {print $1}')
+    $BASE/bin/tailscale status --json 2>/dev/null | perl -MJSON::PP -e '
+        sub net { my ($a, $l) = split m{/}, shift; (unpack("N", pack("C4", split /\./, $a)), defined $l ? $l : 32) }
+        my %seen;
+        for my $p (values %{ decode_json(do { local $/; <STDIN> })->{Peer} || {} }) {
+            for my $r (@{ $p->{PrimaryRoutes} || [] }) {
+                next if $r =~ /:/ || $r =~ m{/0$};
+                for my $loc (@ARGV) {
+                    my ($x, $i) = net($r); my ($y, $j) = net($loc);
+                    my $m = $i < $j ? $i : $j;
+                    my $mask = $m ? (0xffffffff << (32 - $m)) & 0xffffffff : 0;
+                    $seen{$r} = 1 if ($x & $mask) == ($y & $mask);
+                }
+            }
+        }
+        print join(" ", sort keys %seen);
+    ' $local_nets 2>/dev/null || true
+}
+
+accept_routes() { $BASE/bin/tailscale set --accept-routes=$1 && remember_accept $1; }
+
 ts_running() { $BASE/bin/tailscale status --json 2>/dev/null | grep -q '"BackendState": *"Running"'; }
 
 # ---- migrar la instalacion manual (/config/tailscale) ----
@@ -465,7 +496,7 @@ migrate() {
         2) old_routes=$1; old_exit=$2 ;;
         1) old_exit=$1 ;;
     esac
-    choose_routes "$old_routes" "$old_exit" "Borrar la instalacion anterior a los 5 minutos" || return 0
+    choose_routes "$old_routes" "$old_exit" "Aceptar redes de otros routers (accept-routes)" "Borrar la instalacion anterior a los 5 minutos" || return 0
     del=0; if has $PICKED_LAST; then del=1; fi
     echo
     echo "Se anunciara: ${routes:-ninguna red} | exit node: $exit_node"
@@ -475,10 +506,11 @@ migrate() {
     echo "Si estas conectado por Tailscale, la sesion se cortara un momento; el cambio sigue solo."
     ask "Continuar" n || return 0
     prepare
+    remember_accept $accept
     touch $BASE/migrating
     NOSTART=1
     install_tailscale
-    printf "ROUTES='%s'\nEXIT=%s\nDEL=%s\nNAME='%s'\n" "$routes" $exit_node $del "$name" > $BASE/migrate.conf
+    printf "ROUTES='%s'\nEXIT=%s\nDEL=%s\nNAME='%s'\nACCEPT=%s\n" "$routes" $exit_node $del "$name" $accept > $BASE/migrate.conf
     : > $BASE/migrate.log
     setsid nohup sh $BASE/er-apps.sh migrate-switch >$BASE/migrate.log 2>&1 &
     job=$!   # el tail de busybox no tiene --pid
@@ -501,7 +533,7 @@ migrate_switch() {
     systemctl restart er-tailscale
     sleep 5
     echo "Conectando. Si aparece un enlace, abrelo e inicia sesion (10 min)."
-    if $BASE/bin/tailscale up --reset --accept-dns=false --advertise-routes="$ROUTES" --advertise-exit-node=$EXIT ${NAME:+--hostname=$NAME} --timeout=10m && ts_running; then
+    if $BASE/bin/tailscale up --reset --accept-dns=false --advertise-routes="$ROUTES" --advertise-exit-node=$EXIT --accept-routes=$ACCEPT ${NAME:+--hostname=$NAME} --timeout=10m && ts_running; then
         systemctl enable er-tailscale
         [ ! -f $OLD_BOOT ] || mv $OLD_BOOT $BASE/legacy-boot.sh
         rm -f $BASE/migrating
@@ -779,8 +811,36 @@ menu_adguard() {
     done
 }
 
+# al entrar en Tailscale se activa accept-routes, salvo que se haya
+# desactivado a mano o que otro router anuncie una red que ya se usa aqui
+auto_accept() {
+    note=
+    installed tailscaled || return 0
+    [ ! -f $BASE/no-accept-routes ] || return 0
+    ! accepting || return 0
+    clash=$(clashes)
+    if [ -n "$clash" ]; then note="Sin aceptar redes: otro router anuncia $clash, que ya usas aqui"
+    elif accept_routes true >/dev/null 2>&1; then note="Activado: aceptar redes de otros routers"; fi
+}
+
+toggle_accept() {
+    note=
+    if accepting; then
+        accept_routes false >/dev/null 2>&1 || note="No se pudo cambiar"
+        return 0
+    fi
+    clash=$(clashes)
+    if [ -n "$clash" ]; then
+        NOTE="Otro router anuncia $clash, que ya usas aqui: podrias perder el acceso"
+        pick 1 "#Confirmar|" "No, volver" "Activar de todas formas||$RED"
+        [ "$CHOICE" = 2 ] || return 0
+    fi
+    accept_routes true >/dev/null 2>&1 || note="No se pudo cambiar"
+}
+
 menu_tailscale() {
     last=1
+    auto_accept
     while :; do
         if ! installed tailscaled; then
             NOTE="Tailscale: entra a tu red desde fuera"
@@ -788,12 +848,14 @@ menu_tailscale() {
             [ "$CHOICE" = 1 ] || return 0
             run install-tailscale; continue
         fi
-        NOTE=
-        pick $last "#Tailscale|Instalado" "Conectar o configurar" "Actualizar" "Quitar Tailscale||$RED" "Volver"
+        NOTE=$note
+        if accepting; then acc=Si; else acc=No; fi
+        pick $last "#Tailscale|Instalado" "Conectar o configurar" "Aceptar redes de otros routers · $acc" "Actualizar" "Quitar Tailscale||$RED" "Volver"
         case "$CHOICE" in
             1) run connect-tailscale ;;
-            2) run install-tailscale ;;
-            3) if confirm "Quitar Tailscale"; then run remove-tailscale; fi ;;
+            2) toggle_accept ;;
+            3) run install-tailscale ;;
+            4) if confirm "Quitar Tailscale"; then run remove-tailscale; fi ;;
             *) return 0 ;;
         esac
         last=$CHOICE
