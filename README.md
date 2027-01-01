@@ -2,7 +2,7 @@
 
 AdGuard Home y Tailscale en EdgeRouter (EdgeOS 3.x).
 
-> **Estado: en pruebas.** En un EdgeRouter 4 funcionan la instalación, el filtrado DNS (toda la red o un equipo) y el respaldo al DNS del router si AdGuard se para o se cuelga. El reinicio se probó con la versión anterior. Las actualizaciones automáticas, la migración y las listas de casillas aún no se han probado en un router, y el ER-X-SFP tampoco.
+> **Estado: en pruebas.** En un EdgeRouter 4 funcionan la instalación, el filtrado DNS (toda la red o un equipo) y el respaldo al DNS del router si AdGuard se para o se cuelga. El reinicio se probó con la versión anterior. En el ER4 también pasaron la actualización con vuelta atrás, las listas de casillas y la migración de una instalación manual simulada. Falta repetir el reinicio y probar el ER-X-SFP.
 
 | Equipo | Arquitectura |
 |---|---|
