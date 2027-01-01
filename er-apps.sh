@@ -3,7 +3,7 @@
 # Uso: sudo sh er-apps.sh
 set -eu
 
-VERSION=2   # subir en cada cambio publicado: las actualizaciones comparan esto
+VERSION=3   # subir en cada cambio publicado: las actualizaciones comparan esto
 UPDATE_URL=https://raw.githubusercontent.com/Jassett/edgeos-app-store/edgerouter/er-apps.sh
 OLD=/config/tailscale   # instalacion manual anterior
 OLD_BOOT=/config/scripts/post-config.d/tailscale.sh
@@ -35,14 +35,28 @@ lan_nets() {
     ip -4 route show proto kernel scope link | awk -v w="$wan" '!/linkdown/ && $3!=w && $3!="tailscale0" && $3!="lo" {print $1 ":" $3}'
 }
 
+# La LAN no siempre es eth1: propone una interfaz con IPv4 y repite si no vale
+choose_lan() {
+    wan=$(ip -4 route show default | awk '{for(i=1;i<NF;i++) if($i=="dev"){print $(i+1); exit}}')
+    ifs=$(ip -4 -o addr show | awk -v w="$wan" '$2!=w && $2!="lo" && $2!="tailscale0" {print $2}')
+    def=
+    for i in eth1 switch0 $ifs; do
+        if [ "$i" != "$wan" ] && [ -n "$(if_ip $i)" ]; then def=$i; break; fi
+    done
+    echo "Interfaces con IPv4:"
+    ip -4 -o addr show | awk -v w="$wan" '$2!="lo" && $2!="tailscale0" {print "  " $2 "  " $4 ($2==w ? "  (WAN)" : "")}'
+    while :; do
+        printf 'Interfaz LAN [%s]: ' "$def"; read -r ans || die "no se eligio interfaz LAN"
+        LAN_IF=${ans:-$def}
+        if [ -n "$LAN_IF" ] && [ -n "$(lan_ip)" ]; then return 0; fi
+        echo "'$LAN_IF' no tiene IPv4; elige una de la lista."
+    done
+}
+
 prepare() {
     free=$(df -Pm /config | awk 'NR==2{print $4}')
     [ "$free" -ge $NEED ] || die "faltan $NEED MB libres en /config (hay $free)"
-    if [ ! -f $BASE/conf ]; then
-        printf 'Interfaz LAN [%s]: ' "$LAN_IF"; read -r ans
-        LAN_IF=${ans:-$LAN_IF}
-    fi
-    [ -n "$(lan_ip)" ] || die "$LAN_IF no tiene IPv4"
+    [ -f $BASE/conf ] && [ -n "$(lan_ip)" ] || choose_lan
     [ -f $BASE/conf ] || { mkdir -p $BASE; touch $BASE/auto-update; }
     mkdir -p $BASE/bin $TMP $BASE/adguard $BASE/tailscale /config/scripts/post-config.d
     echo "LAN_IF=$LAN_IF" > $BASE/conf
