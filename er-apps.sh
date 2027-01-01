@@ -161,7 +161,7 @@ redirect() {
 
 redirected() { iptables -t nat -S ER_DNS 2>/dev/null | grep -q REDIRECT; }
 
-# resolves PUERTO : hay respuesta real en ese puerto de la IP LAN
+# resolves PUERTO [IP] : hay respuesta real en ese puerto (por defecto, IP LAN)
 resolves() {
     for n in cloudflare.com google.com; do
         # consulta A con perl: el "host" de EdgeOS no permite elegir puerto
@@ -174,7 +174,7 @@ resolves() {
             defined $s->recv(my $r, 512) or exit 1;
             my ($rid, $flags, $q, $answers) = unpack("n4", $r);
             exit(defined $answers && $rid == $id && !($flags & 15) && $answers ? 0 : 1);
-        ' "$(lan_ip)" "$1" $n 2>/dev/null && return 0
+        ' "${2:-$(lan_ip)}" "$1" $n 2>/dev/null && return 0
     done
     return 1
 }
@@ -223,7 +223,7 @@ diagnose() {
     if [ -x $BASE/bin/tailscale ]; then
         echo "Tailscale:"; check_tailscale
     fi
-    ping_test
+    net_test
     echo "Libre en /config: $(df -Pm /config | awk 'NR==2{print $4}') MB"
     echo "Memoria disponible: $(free -m | awk '/^Mem:/{print $7}') MB"
     echo
@@ -429,17 +429,27 @@ connect_tailscale() {
     echo "  - Disable key expiry, para que no se desconecte en unos meses"
     printf 'Pulsa Enter cuando lo hayas hecho: '; read -r a
     check_tailscale
-    ping_test
+    net_test
 }
 
-# ping_test : salida a internet usando la IP de la LAN como origen
-ping_test() {
-    ip=$(lan_ip)
-    if ping -c3 -W2 -I "$ip" google.com >/dev/null 2>&1; then
-        echo "Ping a google.com desde $LAN_IF ($ip): OK"
-    else
-        echo "Ping a google.com desde $LAN_IF ($ip): FALLA"
-    fi
+# net_test : en cada red, salida a internet (con su IP como origen) y que el
+# reenvio DNS del router siga escuchando en ella
+net_test() {
+    wan=$(ip -4 route show default | awk '{for(i=1;i<NF;i++) if($i=="dev"){print $(i+1); exit}}')
+    listen=$(cat /etc/dnsmasq.conf /etc/dnsmasq.d/*.conf 2>/dev/null | grep '^interface=' || true)
+    echo "Comprobacion de redes:"
+    for item in $(ip -4 -o addr show | awk -v w="$wan" '$2!=w && $2!="lo" && $2!="tailscale0" {print $2 ":" $4}'); do
+        i=${item%%:*}; ip=${item#*:}; ip=${ip%/*}
+        if ! ip link show "$i" | grep -q LOWER_UP; then echo "  $i ($ip): sin cable"; continue; fi
+        if ping -c2 -W2 -I "$ip" google.com >/dev/null 2>&1; then net="OK"
+        elif ping -c2 -W2 -I "$ip" 8.8.8.8 >/dev/null 2>&1; then net="FALLA la resolucion (hay internet)"
+        else net="FALLA, sin internet"; fi
+        if [ -n "$listen" ] && ! echo "$listen" | grep -qxF "interface=$i"; then
+            dns="AVISO: el router no escucha DNS en $i (service dns forwarding listen-on)"
+        elif resolves 53 "$ip"; then dns="OK"
+        else dns="FALLA"; fi
+        echo "  $i ($ip): ping google.com $net | DNS del router: $dns"
+    done
 }
 
 ts_running() { $BASE/bin/tailscale status --json 2>/dev/null | grep -q '"BackendState": *"Running"'; }
@@ -496,7 +506,7 @@ migrate_switch() {
         [ ! -f $OLD_BOOT ] || mv $OLD_BOOT $BASE/legacy-boot.sh
         rm -f $BASE/migrating
         echo "Conectado. Anunciando: ${ROUTES:-ninguna red}"
-        ping_test
+        net_test
         if [ $DEL = 1 ]; then
             touch $BASE/migrate-clean
             schedule_clean
