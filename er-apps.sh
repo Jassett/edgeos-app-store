@@ -18,8 +18,8 @@ die() { echo "ERROR: $*" >&2; exit 1; }
 [ "$(id -u)" = 0 ] || die "ejecuta con sudo"
 
 case "$(dpkg --print-architecture)/$(uname -m)" in
-    mipsel/*)    AGH_ARCH=mipsle_softfloat; TS_ARCH=mipsle ;;
-    mips/mips64) AGH_ARCH=mips64_softfloat; TS_ARCH=mips ;;   # tailscale mips64 falla al crear el TUN en big-endian
+    mipsel/*)    AGH_ARCH=mipsle_softfloat; TS_ARCH=mipsle; NEED=70; TMP=/tmp/er-apps ;;
+    mips/mips64) AGH_ARCH=mips64_softfloat; TS_ARCH=mips; NEED=150; TMP=/config/er-apps/tmp ;; # tailscale mips64 falla al crear el TUN en big-endian
     *) die "arquitectura no soportada" ;;
 esac
 
@@ -37,14 +37,14 @@ lan_nets() {
 
 prepare() {
     free=$(df -Pm /config | awk 'NR==2{print $4}')
-    [ "$free" -ge 150 ] || die "faltan 150 MB libres en /config (hay $free)"
+    [ "$free" -ge $NEED ] || die "faltan $NEED MB libres en /config (hay $free)"
     if [ ! -f $BASE/conf ]; then
         printf 'Interfaz LAN [%s]: ' "$LAN_IF"; read -r ans
         LAN_IF=${ans:-$LAN_IF}
     fi
     [ -n "$(lan_ip)" ] || die "$LAN_IF no tiene IPv4"
     [ -f $BASE/conf ] || { mkdir -p $BASE; touch $BASE/auto-update; }
-    mkdir -p $BASE/bin $BASE/tmp $BASE/adguard $BASE/tailscale /config/scripts/post-config.d
+    mkdir -p $BASE/bin $TMP $BASE/adguard $BASE/tailscale /config/scripts/post-config.d
     echo "LAN_IF=$LAN_IF" > $BASE/conf
     [ "$(readlink -f "$0")" = $BASE/er-apps.sh ] || install -m 755 "$0" $BASE/er-apps.sh
     printf '#!/bin/sh\nexec sh %s/er-apps.sh boot\n' $BASE > $BOOT
@@ -223,12 +223,12 @@ install_adguard() {
     url=https://github.com/AdguardTeam/AdGuardHome/releases/download/$AGH_VER
     sum=$(curl -fsSL "$url/checksums.txt" | awk -v f="./$f" '$2==f{print $1}')
     [ -n "$sum" ] || die "no hay checksum para $f"
-    fetch "$url/$f" $BASE/tmp/$f "$sum"
-    tar -xzf $BASE/tmp/$f -C $BASE/tmp
-    $BASE/tmp/AdGuardHome/AdGuardHome --version || die "el binario no arranca en este equipo"
+    fetch "$url/$f" $TMP/$f "$sum"
+    tar -xzf $TMP/$f -C $TMP
+    $TMP/AdGuardHome/AdGuardHome --version || die "el binario no arranca en este equipo"
     systemctl stop er-adguard 2>/dev/null || true
-    install -m 755 $BASE/tmp/AdGuardHome/AdGuardHome $BASE/bin/AdGuardHome
-    rm -rf $BASE/tmp/*
+    install -m 755 $TMP/AdGuardHome/AdGuardHome $BASE/bin/AdGuardHome
+    rm -rf $TMP/*
     units
     systemctl enable er-adguard er-dns.timer
     systemctl restart er-adguard er-dns.timer
@@ -245,13 +245,13 @@ install_tailscale() {
     f=tailscale_${TS_VER}_$TS_ARCH.tgz
     url=https://pkgs.tailscale.com/stable/$f
     sum=$(curl -fsSL "$url.sha256")
-    fetch "$url" $BASE/tmp/$f "$sum"
-    tar -xzf $BASE/tmp/$f -C $BASE/tmp
-    d=$BASE/tmp/tailscale_${TS_VER}_$TS_ARCH
+    fetch "$url" $TMP/$f "$sum"
+    tar -xzf $TMP/$f -C $TMP
+    d=$TMP/tailscale_${TS_VER}_$TS_ARCH
     $d/tailscale version || die "el binario no arranca en este equipo"
     systemctl stop er-tailscale 2>/dev/null || true
     install -m 755 $d/tailscale $d/tailscaled $BASE/bin/
-    rm -rf $BASE/tmp/*
+    rm -rf $TMP/*
     [ -z "${NOSTART:-}" ] || return 0
     units
     systemctl enable er-tailscale
@@ -422,6 +422,7 @@ ts_running() { $BASE/bin/tailscale status --json 2>/dev/null | grep -q '"Backend
 migrate() {
     legacy || die "no hay instalacion manual en $OLD"
     old_routes=$(sed -n 's/.*--advertise-routes=\([0-9./,]*\).*/\1/p' $OLD_BOOT 2>/dev/null | tail -1)
+    name=$($OLD/tailscale debug prefs 2>/dev/null | sed -n 's/.*"Hostname": *"\([A-Za-z0-9-]*\)".*/\1/p')
     set -- $(prefs $OLD/tailscale)
     old_exit=false
     case $# in
@@ -441,7 +442,7 @@ migrate() {
     touch $BASE/migrating
     NOSTART=1
     install_tailscale
-    printf "ROUTES='%s'\nEXIT=%s\nDEL=%s\n" "$routes" $exit_node $del > $BASE/migrate.conf
+    printf "ROUTES='%s'\nEXIT=%s\nDEL=%s\nNAME='%s'\n" "$routes" $exit_node $del "$name" > $BASE/migrate.conf
     : > $BASE/migrate.log
     setsid nohup sh $BASE/er-apps.sh migrate-switch >$BASE/migrate.log 2>&1 &
     tail -n +1 -f --pid=$! $BASE/migrate.log
@@ -460,7 +461,7 @@ migrate_switch() {
     systemctl restart er-tailscale
     sleep 5
     echo "Conectando. Si aparece un enlace, abrelo e inicia sesion (10 min)."
-    if $BASE/bin/tailscale up --reset --accept-dns=false --advertise-routes="$ROUTES" --advertise-exit-node=$EXIT --timeout=10m && ts_running; then
+    if $BASE/bin/tailscale up --reset --accept-dns=false --advertise-routes="$ROUTES" --advertise-exit-node=$EXIT ${NAME:+--hostname=$NAME} --timeout=10m && ts_running; then
         systemctl enable er-tailscale
         [ ! -f $OLD_BOOT ] || mv $OLD_BOOT $BASE/legacy-boot.sh
         rm -f $BASE/migrating
@@ -491,16 +492,18 @@ migrate_clean() {
 }
 
 # ---- actualizaciones ----
+keep() { [ "$TS_ARCH" = mipsle ] || cp -p $BASE/bin/$1 $BASE/bin/$1.prev; }
+
 # Reinstala lo que no coincida con las versiones de este script y comprueba.
 apply() {
     APPLY=1
     if [ -x $BASE/bin/AdGuardHome ] && ! $BASE/bin/AdGuardHome --version | grep -qF "$AGH_VER"; then
-        cp -p $BASE/bin/AdGuardHome $BASE/bin/AdGuardHome.prev
+        keep AdGuardHome
         install_adguard >/dev/null
     fi
     if [ -x $BASE/bin/tailscaled ] && [ "$($BASE/bin/tailscale version | head -1)" != "$TS_VER" ]; then
-        cp -p $BASE/bin/tailscale $BASE/bin/tailscale.prev
-        cp -p $BASE/bin/tailscaled $BASE/bin/tailscaled.prev
+        keep tailscale
+        keep tailscaled
         install_tailscale >/dev/null
     fi
     boot
@@ -511,8 +514,8 @@ apply() {
 
 update() {
     trap '' HUP
-    new=$BASE/tmp/er-apps.new
-    mkdir -p $BASE/tmp
+    new=$TMP/er-apps.new
+    mkdir -p $TMP
     curl -fsSL --proto '=https' -o $new "$UPDATE_URL" || die "no se pudo descargar la actualizacion"
     v=$(sed -n 's/^VERSION=\([0-9]*\).*/\1/p' $new | head -1)
     if [ "${v:-0}" -le $VERSION ]; then rm -f $new; echo "Ya tienes la ultima version ($VERSION)."; return 0; fi
@@ -758,6 +761,27 @@ menu_tailscale() {
 
 confirm() { NOTE="$1?"; pick 1 "#Confirmar|" "No, volver" "Si, quitar||$RED"; [ "$CHOICE" = 2 ]; }
 
+menu_updates() {
+    sel=2   # empieza en Cancelar
+    while :; do
+        if [ -f $BASE/auto-update ]; then state=SI; action=Desactivar; else state=NO; action=Activar; fi
+        header
+        printf '  %s%-40s%s%s%25s%s\n' "$BLUE$B" "Actualizaciones automaticas" "$RS" "$GRAY" "$state" "$RS"
+        printf '  Revisa cada 24 horas si hay version nueva del store y de sus apps.\n\n'
+        if [ $sel = 1 ]; then printf '  %s%s › %s %s     Cancelar\n' "$SEL" "$B" "$action" "$RS"
+        else printf '     %s      %s%s › Cancelar %s\n' "$action" "$SEL" "$B" "$RS"; fi
+        printf '  %s← → Elegir    Enter Confirmar    q Cancelar%s\n' "$GRAY" "$RS"
+        [ -t 0 ] || return 0
+        readkey
+        case "$key" in
+            "$esc[D"|"$esc"OD|h) sel=1 ;;
+            "$esc[C"|"$esc"OC|l) sel=2 ;;
+            q|Q|"$esc") return 0 ;;
+            "") [ $sel != 1 ] || auto_toggle; return 0 ;;
+        esac
+    done
+}
+
 menu_maintenance() {
     while :; do
         NOTE="Version $VERSION"
@@ -790,7 +814,7 @@ menu() {
             1) if [ "$TS_ARCH" != mipsle ]; then menu_adguard; fi ;;
             2) menu_tailscale ;;
             3) run migrate ;;
-            4) if [ -f $BASE/conf ]; then auto_toggle; fi ;;
+            4) if [ -f $BASE/conf ]; then menu_updates; fi ;;
             5) run diagnose ;;
             6) menu_maintenance ;;
             *) break ;;
