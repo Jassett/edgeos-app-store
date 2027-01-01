@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.8.20 - 2027-01-01 (UDM edition)
+
+- Offer only AdGuard Home and Tailscale in the menus.
+- Optional: accept routes from other sites (Tailscale interface instead of userspace).
+- Downloads and updates come from Jassett/edgeos-app-store.
+
 ## [1.8.19](https://github.com/jcastro/unifi-app-store/releases/tag/v1.8.19) · 2027-01-01
 
 **Safer filter updates and independent recovery checks**

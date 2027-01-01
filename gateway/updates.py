@@ -616,7 +616,7 @@ def save_status(ok,message,name='last-update.json'):
     except OSError:
         print('Update status could not be saved. Check free space and write access.',file=sys.stderr)
 
-REPOSITORY='jcastro/unifi-app-store'
+REPOSITORY='Jassett/edgeos-app-store'
 RELEASES='https://api.github.com/repos/'+REPOSITORY+'/releases?per_page=100'
 
 

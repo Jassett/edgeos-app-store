@@ -28,7 +28,7 @@ from profile_import import load_profile, merge, enabled_ids
 ROOT = Path(__file__).resolve().parent
 CACHE = ROOT / ".cache"
 GATEWAY = ROOT / "gateway"
-VERSION = "1.8.19"
+VERSION = "1.8.20"
 generated_password = None
 HELPER_SHA = PLATFORMS["arm64"].helper_digest
 FILTERS = [
@@ -805,6 +805,8 @@ def main(argv=None, connection=None):
         ("ts-info", "show Tailscale node preferences only"),
         ("ts-pause", "pause Tailscale and keep the node identity"),
         ("ts-resume", "resume Tailscale with the saved settings"),
+        ("ts-routes-on", "accept routes from other sites"),
+        ("ts-routes-off", "stop accepting routes from other sites"),
         ("updates-check", "check for stable versions without installing"),
         ("updates-apply", "check for and install verified app updates"),
         ("updates-on", "enable daily stable updates for the store and all apps"),

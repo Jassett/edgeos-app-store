@@ -418,7 +418,7 @@ def beta_cards(arch,model):
 
 
 def visible_betas(facts):
-    if facts.custom or facts.saved_only or REGISTRY.local or not facts.gateway_python:
+    if OFFERED or facts.custom or facts.saved_only or REGISTRY.local or not facts.gateway_python:
         return {}
     cards=beta_cards(facts.arch,facts.model)
     if not facts.existing:
@@ -427,7 +427,16 @@ def visible_betas(facts):
             if getattr(facts,key+'_beta','') in ('available','installed')}
 
 
+# This UDM edition offers only these apps in its menus. The entry points set it,
+# so the full logic (and saved profiles with other apps) keeps working.
+UDM_APPS=('adguard','tailscale')
+OFFERED=None
+
+
 def catalog(registry=REGISTRY,*,betas=None):
+    if OFFERED:
+        cards=tuple(card for card in registry.cards if card.key in OFFERED or card.key in registry.local)
+        return selector.catalog(ink,cards,registry=registry,single=True)
     if not betas or registry.local:
         return selector.catalog(ink,registry.cards,registry=registry,single=True)
     return selector.catalog(ink,registry.cards+tuple(betas.values()),single=True,
@@ -2710,7 +2719,7 @@ def available_apps(facts, registry=None):
     installed = registry.members(facts.apps)
     choices = []
     for key in registry.keys:
-        if key in installed:
+        if key in installed or (OFFERED and key not in OFFERED and key not in registry.local):
             continue
         try:
             registry.encode((*installed,key))
@@ -2946,6 +2955,9 @@ def tailscale_actions(facts,can_activate):
     items=[]
     if facts.ts_options:items.append(('View status and advertised routes','ts-info',''))
     items.append(('Configure account, subnets and exit node','ts',''))
+    if OFFERED:
+        items.append(('Accept routes from other sites','ts-routes-on',''))
+        items.append(('Stop accepting routes from other sites','ts-routes-off',''))
     return items
 
 
@@ -3131,7 +3143,7 @@ def maintenance_choice(facts,offline,can_activate,*,terminal=None):
         sections={}
         groups={'netbird-clear':'Removal','netbird-info':'Connection','netbird-link':'Connection','stopliga-clear':'Removal','movistar-clear':'Removal','dashboard':'Dashboard','panel-access':'Dashboard','edit-dns':'DNS filtering',
                 'ipv6':'DNS filtering','activate':'DNS filtering','dns-off':'DNS filtering','ts-info':'Connection',
-                'ts':'Connection','app-update':'Updates','remove-app':'Removal',
+                'ts':'Connection','ts-routes-on':'Connection','ts-routes-off':'Connection','app-update':'Updates','remove-app':'Removal',
                 'purge':'Removal','uninstall':'Removal'}
         for i,(_,code,_) in enumerate(items,1):
             group=groups.get(code)
@@ -3645,6 +3657,13 @@ def maintenance(ssh,run,facts,host,offline=False,dns_setup=None,*,terminal=None)
         detail('Access',access)
         note('Sign in with your saved credentials.')
         return
+    if act in ('ts-routes-on','ts-routes-off'):
+        if act=='ts-routes-on':
+            note('Tailscale will use a network interface so this gateway can reach other sites.',tone='gold')
+            note('Remote access over Tailscale drops for a few seconds. Keep local access.',tone='gold')
+            if not actions('Accept routes',safe_default=True):return
+        run(act)
+        return
     if act=='ts-info':
         try:settings=run('ts-info')
         except (ValueError,TypeError,KeyError,OSError,sp.SubprocessError,RecursionError) as exc:
@@ -3955,6 +3974,7 @@ def main(argv=None):
             if result=='purged':note('All apps and the manager were removed.',tone='green')
 
 if __name__=='__main__':
+    OFFERED=UDM_APPS
     try:
         with screen():main()
     except (KeyboardInterrupt,EOFError):

@@ -581,6 +581,59 @@ dns_check() {
     ' _ "$1" "${2:-block}" "${3:-00000000}" "$DNS_PORT"
 }
 ts() { "$C/tailscale" --socket="$SOCK" "$@"; }
+# Reaching other sites needs the tailscale0 interface; without this flag the
+# service keeps the original userspace mode (see tailscale.service).
+ROUTES_FLAG=/data/ucg-fiber/ts/accept-routes
+accept_routes() { if [[ -f $ROUTES_FLAG ]]; then echo true; else echo false; fi; }
+# The shipped unit stays userspace without capabilities. Only an opted-in
+# gateway gets the tailscale0 interface and the two network capabilities.
+place_ts() {
+    if [[ -f $ROUTES_FLAG ]]; then
+        sed -e 's/ --tun=userspace-networking / --tun=tailscale0 /' \
+            -e 's/^CapabilityBoundingSet=$/CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW/' \
+            "$C/tailscale.service" > "$D/ts/tailscale.service"
+        place "$D/ts/tailscale.service" "$UNITS/$TS" 644
+    else
+        place "$C/tailscale.service" "$UNITS/$TS" 644
+    fi
+}
+routes_ready() {
+    local attempt
+    for attempt in {1..20}; do
+        [[ $(state || true) = Running ]] && ip link show tailscale0 >/dev/null 2>&1 && return 0
+        sleep 1
+    done
+    return 1
+}
+ts_routes() {
+    [[ $(state) = Running ]] || die 'Sign in to Tailscale first'
+    if [[ $1 = on ]]; then
+        [[ -c /dev/net/tun ]] || die 'This gateway has no /dev/net/tun. Routes cannot be accepted.'
+        # Finish even if this SSH session travels over Tailscale and drops.
+        trap '' HUP
+        : > "$ROUTES_FLAG"
+        place_ts
+        systemctl daemon-reload
+        if systemctl restart "$TS" && ts set --accept-routes=true && routes_ready; then
+            log 'Accepting routes from other sites'
+        else
+            rm -f -- "$ROUTES_FLAG"
+            place_ts
+            systemctl daemon-reload
+            systemctl restart "$TS"
+            ts set --accept-routes=false || true
+            die 'Could not start the Tailscale interface. Previous mode restored.'
+        fi
+    else
+        trap '' HUP
+        ts set --accept-routes=false
+        rm -f -- "$ROUTES_FLAG"
+        place_ts
+        systemctl daemon-reload
+        systemctl restart "$TS"
+        log 'No longer accepting routes from other sites'
+    fi
+}
 state() {
     [[ -S $SOCK ]] || return 1
     local data
@@ -602,7 +655,7 @@ ts_policy() {
     # preserve the operator's explicit announcements and inbound policy.
     local backend attempt
     # Only the project updater may replace the paired binaries and their manifest.
-    local -a prefs=(--accept-routes=false --netfilter-mode=off --ssh=false --auto-update=false)
+    local -a prefs=(--accept-routes="$(accept_routes)" --netfilter-mode=off --ssh=false --auto-update=false)
     for attempt in {1..15}; do
         backend=$(state || true)
         if [[ -n $backend && $backend != NoState && -f $D/ts/pending-profile ]]; then
@@ -1580,7 +1633,7 @@ restore_units() {
     for key in "${EXTRAS[@]}"; do
         place "$C/local/$key.service" "$UNITS/ucgf-app-$key.service" 644
     done
-    if has_ts; then place "$C/tailscale.service" "$UNITS/$TS" 644; fi
+    if has_ts; then place_ts; fi
     if [[ $TEST = 0 && -f $C/updates.service ]] && updates_needed; then
         place "$C/updates.service" "$UNITS/$UPD" 644
     fi
@@ -2999,7 +3052,7 @@ case "${1:-}" in
         fi ;;
 esac
 case "${1:-}" in
-    login|ts-enroll|routes|ts-options|ts-info|ts-check|ts-pause|ts-resume|ts-policy) has_ts || die 'Tailscale is not installed' ;;
+    login|ts-enroll|routes|ts-options|ts-info|ts-check|ts-pause|ts-resume|ts-routes-on|ts-routes-off|ts-policy) has_ts || die 'Tailscale is not installed' ;;
     dns-on|dns-off|lan-on|lan-finish|lan-preview|watch|clear|edit-dns|panel-set|ipv6-info|ipv6-test|ipv6-apply|check-lan)
         has_ag || die 'AdGuard is not installed'
         APPS=adguard; parse_apps ;;
@@ -3190,13 +3243,14 @@ case "${1:-}" in
         [[ $(state) == NeedsLogin ]] || die 'Node already linked or not ready. Check status.'
         [[ ${2:-ucg-fiber} =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] || die 'Invalid node name'
         ts up --login-server=https://controlplane.tailscale.com \
-            --accept-routes=false --netfilter-mode=off --shields-up=true --ssh=false \
+            --accept-routes="$(accept_routes)" --netfilter-mode=off --shields-up=true --ssh=false \
             --hostname="${2:-ucg-fiber}" --advertise-exit-node=false --advertise-routes= --timeout=15m
         ts set --auto-update=false ;;
     # routed-subnets-v1
     ts-info|ts-check)
         need python3
         python3 -IB "$C/ts_options.py" "$1" ;;
+    ts-routes-on|ts-routes-off) lock; platform; ts_routes "${1#ts-routes-}" ;;
     ts-enroll|routes|ts-options|ts-pause|ts-resume)
         lock; platform
         need python3

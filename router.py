@@ -685,6 +685,7 @@ def main():
         os.execv('/bin/bash',['bash',str(OFFLINE)])
 
 if __name__=='__main__':
+    w.OFFERED=w.UDM_APPS
     try:main()
     except (EOFError,KeyboardInterrupt):sys.exit('\nInterrupted. Reopen the menu to check status.')
     except sp.CalledProcessError:
