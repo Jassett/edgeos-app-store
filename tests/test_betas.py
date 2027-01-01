@@ -250,7 +250,7 @@ class Releases(unittest.TestCase):
             if case=='wrong-url':row['assets'][0]['browser_download_url']='https://example.org/beta'
             def download(url,path=None,maximum=None):
                 if url==up.RELEASES:return json.dumps([row]).encode()
-                self.assertTrue(url.startswith('https://github.com/jcastro/unifi-app-store/releases/download/store-v'))
+                self.assertTrue(url.startswith('https://github.com/Jassett/edgeos-app-store/releases/download/store-v'))
                 if url.endswith('.sha256'):
                     path.write_bytes(b'bad' if case=='bad-check' else f'{PIN}  {path.stem}\n'.encode())
                 else:

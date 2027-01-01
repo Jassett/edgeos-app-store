@@ -81,7 +81,7 @@ class PublicInstaller(unittest.TestCase):
         source=(pack.ROOT/'install.sh').read_text()
         version=re.search(r'^version=([0-9.]+)$',source,re.M)[1]
         name='UniFi-App-Store-'+version
-        self.tag='https://github.com/jcastro/unifi-app-store/releases/tag/v'+version
+        self.tag='https://github.com/Jassett/edgeos-app-store/releases/tag/v'+version
         self.zip_url=self.tag.replace('/tag/','/download/')+'/'+name+'.zip'
         self.pin_url=self.zip_url+'.sha256'
         with tempfile.TemporaryDirectory() as tmp:
