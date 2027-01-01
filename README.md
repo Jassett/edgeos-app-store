@@ -2,7 +2,7 @@
 
 AdGuard Home y Tailscale en EdgeRouter (EdgeOS 3.x).
 
-> **Estado: en pruebas.** En un EdgeRouter 4 funcionan la instalación, el filtrado DNS (toda la red o un equipo) y el respaldo al DNS del router si AdGuard se para o se cuelga. Falta probar un reinicio y el ER-X-SFP.
+> **Estado: en pruebas.** En un EdgeRouter 4 funcionan la instalación, el filtrado DNS (toda la red o un equipo) y el respaldo al DNS del router si AdGuard se para o se cuelga. El reinicio se probó con la versión anterior. Las actualizaciones automáticas, la migración y las listas de casillas aún no se han probado en un router, y el ER-X-SFP tampoco.
 
 | Equipo | Arquitectura |
 |---|---|
@@ -32,9 +32,17 @@ Para quitar el filtrado sin el menú: `sudo er-apps dns-off`
 
 **Tailscale > Instalar** y después **Conectar o configurar**: elige qué redes compartir, el nodo de salida y el nombre. Después aprueba las rutas en la consola de Tailscale.
 
+## Actualizaciones
+
+Con **Actualizaciones automáticas · Si**, el router revisa una vez al día la rama `edgerouter` de este repositorio y, si hay una versión más nueva, la instala **como root**. Quien pueda publicar en la rama puede ejecutar código en el router: protege la cuenta de GitHub o déjalas en `No`. Si la versión nueva falla la comprobación, vuelve a la anterior.
+
+## Migrar una instalación manual de Tailscale
+
+Si existe `/config/tailscale`, el menú muestra **Migrar Tailscale manual**. Conserva la identidad, deja marcadas las redes que ya anunciabas y, 5 minutos después de conectar, borra la instalación anterior. Si no logra conectar, vuelve a arrancar la anterior.
+
 ## Límites
 
-- Solo se filtra el DNS IPv4 que va al router por la interfaz LAN elegida.
+- Solo se filtra el DNS IPv4 que va al router por las redes elegidas.
 - Para sincronizar listas entre equipos, usa [adguardhome-sync](https://github.com/bakito/adguardhome-sync) en otro equipo (no publica binarios MIPS).
 
 ## Origen
