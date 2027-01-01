@@ -46,11 +46,11 @@ python3 ucg.py --host 192.168.1.1 ts-info
 python3 ucg.py --host 192.168.1.1 updates-check
 ```
 
-Use the [Tailscale guide](https://github.com/jcastro/unifi-app-store/blob/main/docs/tailscale.md) before advertising a network. Run `python3 ucg.py routes --help` for explicit route options. Route changes replace previous advertisements.
+Use the [Tailscale guide](https://github.com/Jassett/edgeos-app-store/blob/main/docs/tailscale.md) before advertising a network. Run `python3 ucg.py routes --help` for explicit route options. Route changes replace previous advertisements.
 
 On an unlinked node, add `--login-server https://headscale.example.com` to the `login` command to use Headscale. Add `--preauth-key` to request a hidden prompt instead of a private sign-in link. Never enter a key on the command line. Use the menu to change a linked node’s control server.
 
-For a new app alongside an installation use **Install** in the [menu](https://github.com/jcastro/unifi-app-store/blob/main/docs/maintenance.md). The advanced `add` action accepts one missing app with an explicit `--apps` value. The manager must match the installed version. The `both` profile remains available to automation and recovery for existing deployments.
+For a new app alongside an installation use **Install** in the [menu](https://github.com/Jassett/edgeos-app-store/blob/main/docs/maintenance.md). The advanced `add` action accepts one missing app with an explicit `--apps` value. The manager must match the installed version. The `both` profile remains available to automation and recovery for existing deployments.
 
 ## Add an app
 

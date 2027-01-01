@@ -27,7 +27,7 @@
 <details>
 <summary>Try it without a gateway</summary>
 
-Extract the [latest release ZIP](https://github.com/jcastro/unifi-app-store/releases/latest). With Python 3.9 or later installed, run `sh setup.sh --demo-wizard` in the extracted folder. The preview uses sample data and stops before installation.
+Extract the [latest release ZIP](https://github.com/Jassett/edgeos-app-store/releases/latest). With Python 3.9 or later installed, run `sh setup.sh --demo-wizard` in the extracted folder. The preview uses sample data and stops before installation.
 
 | Preview | Command |
 | --- | --- |

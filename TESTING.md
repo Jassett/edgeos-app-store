@@ -4,15 +4,15 @@
 
 Check [compatibility](COMPATIBILITY.md), back up UniFi and keep local access to the gateway. Follow the [quick start](README.md#quick-start) for **one app**.
 
-- **AdGuard Home** — Type **a**, press **Enter** and choose **Test on this computer only**. Limit dashboard access to that device. Open the HTTPS dashboard and [run both DNS checks](https://github.com/jcastro/unifi-app-store/blob/main/docs/installation.md#check-dns-before-changing-dhcp) from that computer. Expect `0.0.0.0` for `dns-healthcheck.test` and a normal address for `example.org`. Leave DHCP unchanged.
-- **Tailscale** — Leave subnets and the exit node off. Sign in and [verify the device on your control server](https://github.com/jcastro/unifi-app-store/blob/main/docs/tailscale.md#check-approvals).
+- **AdGuard Home** — Type **a**, press **Enter** and choose **Test on this computer only**. Limit dashboard access to that device. Open the HTTPS dashboard and [run both DNS checks](https://github.com/Jassett/edgeos-app-store/blob/main/docs/installation.md#check-dns-before-changing-dhcp) from that computer. Expect `0.0.0.0` for `dns-healthcheck.test` and a normal address for `example.org`. Leave DHCP unchanged.
+- **Tailscale** — Leave subnets and the exit node off. Sign in and [verify the device on your control server](https://github.com/Jassett/edgeos-app-store/blob/main/docs/tailscale.md#check-approvals).
 - **Movistar Triple VLAN** — On a spare line, verify the VLAN 6 port before choosing TV or phone. [Check real service and removal](docs/movistar.md).
 - **StopLiga** — Select one test device and an existing VPN. Use **Sync now** and compare the reported state with the UniFi policy table. With no active blocks, a new installation should have no route.
 - **NetBird** — Use [Client only](docs/netbird.md) with a restricted group. Verify a permitted destination through the local proxy, pause, then resume and check the same peer reconnects. Test routing with a second peer on an isolated network.
 
-Confirm that [Site Manager](https://unifi.ui.com/) shows the gateway online. If you already have a restart planned, repeat the checks afterward. See [Recovery](https://github.com/jcastro/unifi-app-store/blob/main/docs/recovery.md#restore-an-installation) if an app stays offline.
+Confirm that [Site Manager](https://unifi.ui.com/) shows the gateway online. If you already have a restart planned, repeat the checks afterward. See [Recovery](https://github.com/Jassett/edgeos-app-store/blob/main/docs/recovery.md#restore-an-installation) if an app stays offline.
 
-**[Share your results](https://github.com/jcastro/unifi-app-store/issues/new?template=gateway-test.yml)** even if everything worked or setup stopped at the compatibility check. Reports are public. Omit credentials, login links, IP addresses, device names, screenshots and raw logs.
+**[Share your results](https://github.com/Jassett/edgeos-app-store/issues/new?template=gateway-test.yml)** even if everything worked or setup stopped at the compatibility check. Reports are public. Omit credentials, login links, IP addresses, device names, screenshots and raw logs.
 
 ## Checking an upgrade
 
@@ -20,7 +20,7 @@ Check the app list, update preference and running services before and after the 
 
 Compare the same settings, routes and selected networks before and after the upgrade. Check DNS over UDP and TCP from a client throughout the change. Verify that StopLiga still uses the selected VPN. When measuring resource use, compare equal time windows under similar traffic and record filter refreshes separately.
 
-For [#22](https://github.com/jcastro/unifi-app-store/issues/22), upgrade an AdGuard-only store with the 1.7.12 updater. Reopen the installed menu and add Tailscale. Repeat in reverse. Check the isolated test and the merged installation, including the original app’s files. NetBird should remain uninstalled.
+For [#22](https://github.com/Jassett/edgeos-app-store/issues/22), upgrade an AdGuard-only store with the 1.7.12 updater. Reopen the installed menu and add Tailscale. Repeat in reverse. Check the isolated test and the merged installation, including the original app’s files. NetBird should remain uninstalled.
 
 ### Service continuity
 
@@ -99,7 +99,7 @@ On Network 11.1.65, a local build running StopLiga 0.1.1 completed a live feed s
 
 Linux ARM64 CI creates an isolated network with a pre-existing firewall policy. It removes the TV routing rules, checks recovery twice for duplicates, adds a conflicting higher-priority route and compares the network with its original state after removal. See [the field test](docs/movistar.md#test-a-routing-refresh) for the WireGuard case.
 
-[Heriberto tested detection on a UCG Fiber](https://github.com/jcastro/unifi-app-store/issues/3) using PPPoE on a switch port. Offline tests cover direct and switch ports, multiple candidates, inactive VLANs, bridges and bonds.
+[Heriberto tested detection on a UCG Fiber](https://github.com/Jassett/edgeos-app-store/issues/3) using PPPoE on a switch port. Offline tests cover direct and switch ports, multiple candidates, inactive VLANs, bridges and bonds.
 
 ## Local checks
 
@@ -125,7 +125,7 @@ The build also runs the test suite from the extracted ZIP. An existing ZIP for t
 
 ## What GitHub tests
 
-[Installer checks](https://github.com/jcastro/unifi-app-store/actions/workflows/checks.yml) run on Linux ARM64 for pushes, pull requests, tags, releases and manual runs. Python 3.9 checks minimum compatibility. Python 3.12 also runs the service tests. The package and publishing jobs use ARM64.
+[Installer checks](https://github.com/Jassett/edgeos-app-store/actions/workflows/checks.yml) run on Linux ARM64 for pushes, pull requests, tags, releases and manual runs. Python 3.9 checks minimum compatibility. Python 3.12 also runs the service tests. The package and publishing jobs use ARM64.
 
 | Area | Coverage |
 | --- | --- |

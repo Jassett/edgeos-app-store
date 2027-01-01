@@ -53,7 +53,7 @@ AdGuard sizes its memory limit automatically. Open **Status and diagnostics → 
 
 - Resolve conflicting routes, unknown zones, duplicate addresses or port conflicts before continuing. Keep local console access.
 - IPv4 fallback works without the `conntrack` tool. If it is missing or fails, a client that reuses a UDP port may keep the previous DNS path until the session expires or the client reconnects.
-- If filtering must never be bypassed, review the [DNS fallback](https://github.com/jcastro/unifi-app-store/blob/main/docs/recovery.md#dns-fallback) first. External and encrypted resolvers can bypass filtering.
+- If filtering must never be bypassed, review the [DNS fallback](https://github.com/Jassett/edgeos-app-store/blob/main/docs/recovery.md#dns-fallback) first. External and encrypted resolvers can bypass filtering.
 
 ### AdGuard IPv6
 

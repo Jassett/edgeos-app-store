@@ -51,7 +51,7 @@ If setup reports `No valid phone lease`, update the store to **1.7.2 or later** 
 
 The gateway needs IPv4 forwarding, iproute2 with JSON support and iptables. TV needs improxy or igmpproxy. Phone needs udhcpc and preloaded SIP connection tracking and NAT support. Conflicting VLANs, routes, policy tables or multicast proxies block setup.
 
-The [Fiber switch port fix by Heriberto](https://github.com/jcastro/unifi-app-store/pull/4) allows VLAN 6 on a built-in switch port. If no port appears, check the Internet link and VLAN 6 in Network. Bridges, bonds, their members and inactive links are excluded. Leave working PPPoE settings in place.
+The [Fiber switch port fix by Heriberto](https://github.com/Jassett/edgeos-app-store/pull/4) allows VLAN 6 on a built-in switch port. If no port appears, check the Internet link and VLAN 6 in Network. Bridges, bonds, their members and inactive links are excluded. Leave working PPPoE settings in place.
 
 If a service stops, the existing recovery schedule checks it again. If cleanup reports an error, keep the runtime record and review the service journal before retrying. Never flush firewall tables or delete existing VLANs. Ownership checks protect interfaces created by other tools.
 
@@ -60,9 +60,9 @@ If a service stops, the existing recovery schedule checks it again. If cleanup r
 An isolated ARM64 Linux guest used two virtual Ethernet ports connected only to each other. The provider endpoint, LAN clients and UniFi model and version responses were simulated. The kernel, VLANs, bridges, firewall, policy routes, systemd, igmpproxy and BusyBox DHCP were real.
 
 - TV alone, phone alone and both together passed. Multicast reached the decoder network only. A SIP OPTIONS request and response crossed NAT.
-- The lab reproduced [the routing loss reported by Heriberto](https://github.com/jcastro/unifi-app-store/issues/7) by deleting one to six rules at a time. All 24 rounds recovered without a service restart. Both iptables backends passed the routing and cleanup checks. An existing deny still blocked traffic.
+- The lab reproduced [the routing loss reported by Heriberto](https://github.com/Jassett/edgeos-app-store/issues/7) by deleting one to six rules at a time. All 24 rounds recovered without a service restart. Both iptables backends passed the routing and cleanup checks. An existing deny still blocked traffic.
 - An upgrade from 1.7.2 with all six rules missing restored the routes. Upgrade and rollback kept the saved settings identical. A separate test removed a firewall rule and verified that the recovery task restored it.
-- With `/run` mounted `noexec`, the lab reproduced [the phone setup failure](https://github.com/jcastro/unifi-app-store/issues/5) and verified [Heriberto's fix](https://github.com/jcastro/unifi-app-store/pull/6), including service restart and removal. The updated handler also passed DHCP renewal tests.
+- With `/run` mounted `noexec`, the lab reproduced [the phone setup failure](https://github.com/Jassett/edgeos-app-store/issues/5) and verified [Heriberto's fix](https://github.com/Jassett/edgeos-app-store/pull/6), including service restart and removal. The updated handler also passed DHCP renewal tests.
 - TV and phone stayed active through DHCP renewals beyond the old five-minute limit. Both returned after a virtual gateway reboot.
 - The gateway menu applied, cleared and reconfigured the services. After **Remove configuration**, a second reboot left both services off and the app available.
 - All six installation orders passed in an offline ARM64 Linux guest with simulated UniFi interfaces. Adding and removing an app preserved the other services and their settings.

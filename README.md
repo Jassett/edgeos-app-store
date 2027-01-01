@@ -16,7 +16,7 @@ Your gateway must run UniFi Network. Back up UniFi first. This community install
 
 **3.** Choose an app with **↑ ↓** and **Enter**. Review its settings and select **Continue → Install**.
 
-[Setup and troubleshooting guide](https://github.com/jcastro/unifi-app-store/blob/main/docs/README.md)
+[Setup and troubleshooting guide](https://github.com/Jassett/edgeos-app-store/blob/main/docs/README.md)
 
 ![UniFi App Store terminal tour showing how to find beta apps, choose AdGuard Home networks, share a routed subnet through Tailscale and manage automatic updates](https://raw.githubusercontent.com/jcastro/unifi-app-store/main/docs/screenshots/menu-tour.gif)
 
@@ -62,7 +62,7 @@ The store and installed stable apps update every 24 hours by default.
 
 ✅ On the UCG Fiber, apps stayed online during a Network update and restarted automatically after a UniFi OS upgrade.
 
-✅ In a [community test on the UDR7](https://github.com/jcastro/unifi-app-store/issues/25), AdGuard Home worked on all networks.
+✅ In a [community test on the UDR7](https://github.com/Jassett/edgeos-app-store/issues/25), AdGuard Home worked on all networks.
 
 ## But can it run DOOM?
 
